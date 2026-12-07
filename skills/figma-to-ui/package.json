@@ -1,0 +1,13 @@
+{
+  "name": "figma-to-ui-skill",
+  "version": "1.0.0",
+  "description": "Zero-vision, 100% open-source, cross-platform (Android / iOS / HarmonyOS) Figma-to-UI skill with Dual-Layer Orthogonal Gate.",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "figma-developer-mcp": "^0.13.2",
+    "jimp": "^2.2.2",
+    "pixelmatch": "^8.0.0",
+    "ssim.js": "^3.5.0"
+  }
+}

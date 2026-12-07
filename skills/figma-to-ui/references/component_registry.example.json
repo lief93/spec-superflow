@@ -1,0 +1,65 @@
+{
+  "description": "Platform-agnostic Component Registry for deterministic Figma-to-Code reuse (supports both Business Composite Components and Atomic Base Components).",
+  "matching_priority": [
+    "1. Top-down exact match on Figma componentKey (cross-file Library) or componentId (in-file) — stops descending when a Business Composite Component matches!",
+    "2. Structural child_component_ids fingerprint for detached/grouped business frames (advisory match).",
+    "3. Case-insensitive figma_name_fallback for detached atomic instances."
+  ],
+  "components": [
+    {
+      "name": "PaymentMethodCard",
+      "tier": "business_composite",
+      "import": "com.bank.demo.nexkart.components.PaymentMethodCard",
+      "signature": "PaymentMethodCard(cardNumber: String, iconRes: Int, onClick: () -> Unit)",
+      "figma_component_keys": [],
+      "figma_component_ids": ["0:2291"],
+      "child_component_ids": ["0:2745", "0:2816"],
+      "figma_name_fallback": ["payment method"]
+    },
+    {
+      "name": "ShippingAddressCard",
+      "tier": "business_composite",
+      "import": "com.bank.demo.nexkart.components.ShippingAddressCard",
+      "signature": "ShippingAddressCard(title: String, address: String, onChangeClick: () -> Unit)",
+      "figma_component_keys": [],
+      "figma_component_ids": ["0:2282"],
+      "figma_name_fallback": ["shipping address"]
+    },
+    {
+      "name": "NexkartPrimaryButton",
+      "tier": "atomic",
+      "import": "com.bank.demo.nexkart.components.NexkartPrimaryButton",
+      "signature": "NexkartPrimaryButton(text: String, modifier: Modifier, useGradient: Boolean = false)",
+      "figma_component_keys": [],
+      "figma_component_ids": ["0:2223"],
+      "figma_name_fallback": ["button/primary"]
+    },
+    {
+      "name": "NexkartOutlinedInputField",
+      "tier": "atomic",
+      "import": "com.bank.demo.nexkart.components.NexkartOutlinedInputField",
+      "signature": "NexkartOutlinedInputField(value: String, label: String?, trailingContent: (@Composable () -> Unit)? = null)",
+      "figma_component_keys": [],
+      "figma_component_ids": ["0:3026"],
+      "figma_name_fallback": ["input", "text field"]
+    },
+    {
+      "name": "NexkartStatusBar",
+      "tier": "atomic",
+      "import": "com.bank.demo.nexkart.components.NexkartStatusBar",
+      "signature": "NexkartStatusBar(statusBarRes: Int)",
+      "figma_component_keys": [],
+      "figma_component_ids": ["0:2201"],
+      "figma_name_fallback": ["status bar"]
+    },
+    {
+      "name": "NexkartHomeIndicator",
+      "tier": "atomic",
+      "import": "com.bank.demo.nexkart.components.NexkartHomeIndicator",
+      "signature": "NexkartHomeIndicator()",
+      "figma_component_keys": [],
+      "figma_component_ids": ["0:2348"],
+      "figma_name_fallback": ["home indicator"]
+    }
+  ]
+}

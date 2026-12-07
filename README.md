@@ -172,6 +172,7 @@ npx spec-superflow list          # 或通过 npx 使用
 | 6 | `bug-investigator` | 调试 | 4 阶段根因分析，3+ 修复失败 → 质疑架构 |
 | 7 | `code-reviewer` | 审查 | 结构化审查，三级问题分级 |
 | 8 | `release-archivist` | 收口 | 验证前完成铁律 + 归档 + 风险总结 |
+| 9 | `figma-to-ui` | UI 还原 | 零视觉跨端（Android/iOS/鸿蒙）Figma 还原 + 双层正交门禁 + 两段式 Review |
 | 9 | `spec-merger` | 同步 | Delta Spec → 主规范智能合并 |
 
 ---
