@@ -1,0 +1,131 @@
+{
+  "name": "jira-copilot-runner",
+  "displayName": "Jira Copilot Runner",
+  "description": "Headless Jira-to-PR automation inside VS Code using official vscode.lm (GitHub Copilot) API + isolated git worktree + Draft PR.",
+  "version": "0.2.0",
+  "publisher": "local-dev",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "jiraCopilotRunner.smokeTest",
+        "title": "Jira Copilot Runner: Smoke Test (vscode.lm + Tool Calling)"
+      },
+      {
+        "command": "jiraCopilotRunner.startWebhook",
+        "title": "Jira Copilot Runner: Start Local Jira Webhook"
+      },
+      {
+        "command": "jiraCopilotRunner.stopWebhook",
+        "title": "Jira Copilot Runner: Stop Local Jira Webhook"
+      },
+      {
+        "command": "jiraCopilotRunner.pollNow",
+        "title": "Jira Copilot Runner: Poll Jira Now"
+      },
+      {
+        "command": "jiraCopilotRunner.togglePolling",
+        "title": "Jira Copilot Runner: Toggle Jira Auto-Polling"
+      }
+    ],
+    "configuration": {
+      "title": "Jira Copilot Runner",
+      "properties": {
+        "jiraCopilotRunner.webhookPort": {
+          "type": "number",
+          "default": 43111,
+          "description": "Local HTTP port for Jira webhook & status endpoints."
+        },
+        "jiraCopilotRunner.preferredModelFamily": {
+          "type": "string",
+          "default": "",
+          "description": "Optional preferred Copilot model family/id substring (e.g. 'claude', 'gpt-4.1', 'auto'). Empty = first Copilot model."
+        },
+        "jiraCopilotRunner.maxTurns": {
+          "type": "number",
+          "default": 12,
+          "description": "Maximum headless tool-calling turns per Jira issue."
+        },
+        "jiraCopilotRunner.useWorktree": {
+          "type": "boolean",
+          "default": true,
+          "description": "Isolate each Jira task in a dedicated git worktree branch (ai/<issue-key>)."
+        },
+        "jiraCopilotRunner.baseBranch": {
+          "type": "string",
+          "default": "main",
+          "description": "Base branch for worktree creation and Draft PR target."
+        },
+        "jiraCopilotRunner.jiraBaseUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Jira base URL (e.g. https://jira.company.internal)."
+        },
+        "jiraCopilotRunner.jiraToken": {
+          "type": "string",
+          "default": "",
+          "description": "Jira Personal Access Token (Bearer) or email:apiToken (Basic if contains ':')."
+        },
+        "jiraCopilotRunner.jiraJql": {
+          "type": "string",
+          "default": "assignee = currentUser() AND labels = \"ai-ready\" AND statusCategory != Done ORDER BY updated DESC",
+          "description": "JQL query used when polling Jira."
+        },
+        "jiraCopilotRunner.pollIntervalSeconds": {
+          "type": "number",
+          "default": 0,
+          "description": "Auto-poll interval in seconds (0 = disabled until toggled)."
+        },
+        "jiraCopilotRunner.autoPushAndPr": {
+          "type": "boolean",
+          "default": false,
+          "description": "Push branch and open a Draft PR/MR automatically after commit."
+        },
+        "jiraCopilotRunner.gitProvider": {
+          "type": "string",
+          "enum": ["github", "gitlab"],
+          "default": "github",
+          "description": "Git host API used for opening Draft PRs/MRs."
+        },
+        "jiraCopilotRunner.gitApiBase": {
+          "type": "string",
+          "default": "https://api.github.com",
+          "description": "GitHub Enterprise or GitLab API base URL (e.g. https://gitlab.company.internal/api/v4)."
+        },
+        "jiraCopilotRunner.gitRepoSlug": {
+          "type": "string",
+          "default": "",
+          "description": "Repository slug (owner/repo for GitHub, or URL-encoded project path/id for GitLab)."
+        },
+        "jiraCopilotRunner.gitToken": {
+          "type": "string",
+          "default": "",
+          "description": "Personal Access Token for opening Draft PRs/MRs."
+        },
+        "jiraCopilotRunner.allowedCommandPrefixes": {
+          "type": "array",
+          "default": [
+            "node ",
+            "npm ",
+            "bun ",
+            "git status",
+            "git diff",
+            "git log",
+            "./gradlew "
+          ],
+          "description": "Command prefixes allowed for headless run_command tool."
+        }
+      }
+    }
+  }
+}
