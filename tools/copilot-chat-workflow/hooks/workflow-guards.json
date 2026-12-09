@@ -1,0 +1,32 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "command": "node \"$HOME/.copilot/scripts/signature-and-quality-gate.mjs\" --mode=vscode-hook",
+        "timeout": 15
+      }
+    ],
+    "PostToolUse": [
+      {
+        "type": "command",
+        "command": "node \"$HOME/.copilot/scripts/signature-and-quality-gate.mjs\" --mode=vscode-hook",
+        "timeout": 15
+      }
+    ],
+    "SubagentStop": [
+      {
+        "type": "command",
+        "command": "node \"$HOME/.copilot/scripts/signature-and-quality-gate.mjs\" --mode=vscode-hook",
+        "timeout": 15
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node \"$HOME/.copilot/scripts/signature-and-quality-gate.mjs\" --mode=vscode-hook",
+        "timeout": 15
+      }
+    ]
+  }
+}

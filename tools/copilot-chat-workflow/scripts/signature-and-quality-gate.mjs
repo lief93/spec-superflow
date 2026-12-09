@@ -1,0 +1,526 @@
+#!/usr/bin/env node
+/**
+ * signature-and-quality-gate.mjs
+ * Deterministic AST Signature Freeze & Complexity/Sprout-Class Ratchet Gate.
+ *
+ * Modes:
+ *   --mode=post-impl   : Run after Stage 3a (business implementation). Enforces diff-only OOP
+ *                        complexity ratchet (<=40 lines/fn, <=3 nesting, <=8 cyclomatic, <=4 params,
+ *                        >400-line legacy file net addition <=30 lines -> Sprout Class), then snapshots
+ *                        all production class constructors & public signatures and locks TEST_AUTHORING phase.
+ *   --mode=guard-test  : Run during/after Stage 3b (unit test authoring). Verifies 0 mutations to any
+ *                        production class constructor or public signature (--restore rolls back tampering).
+ *   --mode=unlock      : Marks TEST_AUTHORING complete and transitions state to VERIFICATION.
+ *   --mode=vscode-hook : Native VS Code Copilot Chat Hook handler (PreToolUse / PostToolUse / SubagentStop / Stop).
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { execSync } from "node:child_process";
+import { computeWorkspaceRunRoot } from "./jira-fetch.mjs";
+import { isTestFile } from "./pick-golden-refs.mjs";
+import {
+  isSupportedAstFile,
+  extractSignatureContract,
+  diffSignatureContracts,
+  analyzeFunctionMetrics,
+} from "./ast-engine.mjs";
+
+const THRESHOLDS = {
+  maxBusinessFnLines: 40,
+  maxDeclarativeUiFnLines: 65,
+  maxNestingDepth: 3,
+  maxCyclomaticComplexity: 8,
+  maxBusinessFnParams: 4,
+  legacyGodFileThresholdLines: 400,
+  legacyGodFileMaxNetAddedLines: 30,
+};
+
+function parseArgs(argv) {
+  const args = {
+    mode: "post-impl",
+    repo: process.cwd(),
+    base: "HEAD",
+    issue: "",
+    restore: false,
+  };
+  for (let i = 2; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--mode=")) args.mode = a.split("=")[1];
+    else if (a === "--mode" && argv[i + 1]) args.mode = argv[++i];
+    else if (a === "--repo" && argv[i + 1]) args.repo = path.resolve(argv[++i]);
+    else if (a === "--base" && argv[i + 1]) args.base = argv[++i];
+    else if (a === "--issue" && argv[i + 1]) args.issue = argv[++i];
+    else if (a === "--restore") args.restore = true;
+  }
+  return args;
+}
+
+function getGitTop(repoDir) {
+  try {
+    const top = execSync("git rev-parse --show-toplevel", {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return fs.existsSync(top) ? fs.realpathSync(top) : top;
+  } catch {
+    return fs.existsSync(repoDir) ? fs.realpathSync(repoDir) : repoDir;
+  }
+}
+
+function realResolve(baseDir, targetPath) {
+  const raw = path.resolve(baseDir, targetPath);
+  if (fs.existsSync(raw)) return fs.realpathSync(raw);
+  const parent = path.dirname(raw);
+  if (fs.existsSync(parent)) return path.join(fs.realpathSync(parent), path.basename(raw));
+  return raw;
+}
+
+function resolveBaseRef(gitTop, requestedBase) {
+  for (const candidate of [requestedBase, "HEAD", "main", "master"]) {
+    if (!candidate) continue;
+    try {
+      execSync(`git rev-parse --verify ${candidate}`, { cwd: gitTop, stdio: "ignore" });
+      return candidate;
+    } catch {}
+  }
+  return "HEAD";
+}
+
+function getFileAtRef(gitTop, ref, relPath) {
+  try {
+    return execSync(`git show ${ref}:${relPath}`, {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function getChangedFilesWithHunks(gitTop, baseRef) {
+  const changed = new Map(); // relPath -> Set of modified new-file line numbers
+  let diffOut = "";
+  try {
+    diffOut = execSync(`git diff -U0 ${baseRef} --`, {
+      cwd: gitTop,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {}
+
+  let curFile = null;
+  for (const line of diffOut.split(/\r?\n/)) {
+    if (line.startsWith("+++ b/")) {
+      curFile = line.slice(6).trim();
+      if (!changed.has(curFile)) changed.set(curFile, new Set());
+    } else if (curFile && line.startsWith("@@ ")) {
+      const m = line.match(/\+(\d+)(?:,(\d+))?/);
+      if (m) {
+        const start = Number(m[1]);
+        const count = m[2] !== undefined ? Number(m[2]) : 1;
+        const set = changed.get(curFile);
+        for (let ln = start; ln < start + Math.max(count, 1); ln++) set.add(ln);
+      }
+    }
+  }
+
+  // Also include untracked new source files!
+  try {
+    const untracked = execSync("git ls-files --others --exclude-standard", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    for (const rel of untracked.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+      const abs = path.join(gitTop, rel);
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        const lineCount = fs.readFileSync(abs, "utf8").split(/\r?\n/).length;
+        const set = new Set();
+        for (let ln = 1; ln <= lineCount; ln++) set.add(ln);
+        changed.set(rel, set);
+      }
+    }
+  } catch {}
+
+  return changed;
+}
+
+function listAllProductionAstFiles(gitTop) {
+  try {
+    const tracked = execSync("git ls-files", { cwd: gitTop, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const untracked = execSync("git ls-files --others --exclude-standard", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    return [...new Set([...tracked, ...untracked])].filter((f) => isSupportedAstFile(f) && !isTestFile(f));
+  } catch {
+    return [];
+  }
+}
+
+export async function runPostImplGate({ repo, base = "HEAD", issue = "" }) {
+  const gitTop = getGitTop(repo);
+  const baseRef = resolveBaseRef(gitTop, base);
+  const runRoot = computeWorkspaceRunRoot(gitTop);
+  fs.mkdirSync(runRoot, { recursive: true });
+
+  const statePath = path.join(runRoot, "state.json");
+  const prevState = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : {};
+  const issueKey = issue || prevState.activeIssueKey || "CURRENT";
+  const issueDir = path.join(runRoot, issueKey);
+  fs.mkdirSync(issueDir, { recursive: true });
+
+  const changedMap = getChangedFilesWithHunks(gitTop, baseRef);
+  const violations = [];
+
+  for (const [relPath, touchedLines] of changedMap.entries()) {
+    if (!isSupportedAstFile(relPath) || isTestFile(relPath)) continue;
+    const abs = path.join(gitTop, relPath);
+    if (!fs.existsSync(abs)) continue;
+    const newContent = fs.readFileSync(abs, "utf8");
+    const oldContent = getFileAtRef(gitTop, baseRef, relPath);
+
+    const newContract = await extractSignatureContract(relPath, newContent);
+    const oldContract = oldContent !== null ? await extractSignatureContract(relPath, oldContent) : { backdoors: [] };
+
+    // 1. Check test backdoors added during implementation
+    if (newContract && newContract.backdoors.length > (oldContract?.backdoors?.length || 0)) {
+      for (const b of newContract.backdoors) {
+        violations.push(`[Test Backdoor Forbidden] ${relPath}:${b.line} contains ${b.kind}: ${b.snippet}`);
+      }
+    }
+
+    // 2. Check Legacy God-Class Anti-Bloat (>400 lines in base -> max +30 net code lines; force Sprout Class!)
+    const newMetrics = await analyzeFunctionMetrics(relPath, newContent);
+    if (oldContent !== null) {
+      const oldMetrics = await analyzeFunctionMetrics(relPath, oldContent);
+      const netAdded = newMetrics.totalCodeLines - oldMetrics.totalCodeLines;
+      if (
+        oldMetrics.totalCodeLines > THRESHOLDS.legacyGodFileThresholdLines &&
+        netAdded > THRESHOLDS.legacyGodFileMaxNetAddedLines
+      ) {
+        violations.push(
+          `[God-Class Anti-Bloat / Sprout Class Required] ${relPath} already had ${oldMetrics.totalCodeLines} code lines (>${THRESHOLDS.legacyGodFileThresholdLines}) and gained +${netAdded} net code lines (limit +${THRESHOLDS.legacyGodFileMaxNetAddedLines}). Do NOT bloat legacy God classes: extract a cohesive new domain collaborator class (Sprout Class) and delegate to it in 2-3 lines.`
+        );
+      }
+    }
+
+    // 3. Function-level OOP Complexity Ratchet (only functions overlapping touched lines!)
+    for (const fn of newMetrics.functions) {
+      let overlapsDiff = false;
+      for (let ln = fn.startLine; ln <= fn.endLine; ln++) {
+        if (touchedLines.has(ln)) {
+          overlapsDiff = true;
+          break;
+        }
+      }
+      if (!overlapsDiff) continue;
+
+      const maxLines = fn.isDeclarativeUi ? THRESHOLDS.maxDeclarativeUiFnLines : THRESHOLDS.maxBusinessFnLines;
+      if (fn.codeLines > maxLines) {
+        violations.push(
+          `[God-Method Line Limit] ${relPath}:${fn.startLine} function '${fn.name}' has ${fn.codeLines} code lines (max ${maxLines}). Split responsibilities into cohesive domain methods/collaborators.`
+        );
+      }
+      if (fn.maxNestingDepth > THRESHOLDS.maxNestingDepth) {
+        violations.push(
+          `[Deep Nesting Smell] ${relPath}:${fn.startLine} function '${fn.name}' reaches control-flow nesting depth ${fn.maxNestingDepth} (max ${THRESHOLDS.maxNestingDepth}). Use guard clauses (early return), polymorphism, or state/strategy objects.`
+        );
+      }
+      if (fn.cyclomaticComplexity > THRESHOLDS.maxCyclomaticComplexity) {
+        violations.push(
+          `[High Cyclomatic Complexity] ${relPath}:${fn.startLine} function '${fn.name}' has cyclomatic complexity ${fn.cyclomaticComplexity} (max ${THRESHOLDS.maxCyclomaticComplexity}). Replace sprawling if/switch chains with domain state machine, strategy dispatch, or cohesive value objects.`
+        );
+      }
+      if (!fn.isCtor && !fn.isDeclarativeUi && fn.paramCount > THRESHOLDS.maxBusinessFnParams) {
+        violations.push(
+          `[Data Clump Parameter Limit] ${relPath}:${fn.startLine} function '${fn.name}' takes ${fn.paramCount} parameters (max ${THRESHOLDS.maxBusinessFnParams}). Encapsulate related arguments into a typed domain parameter/value object.`
+        );
+      }
+    }
+  }
+
+  if (violations.length > 0) {
+    return { ok: false, phase: "POST_IMPL_QUALITY_GATE", violations };
+  }
+
+  // Snapshot ALL production AST files so test-worker cannot mutate ANY production class constructor!
+  const prodFiles = listAllProductionAstFiles(gitTop);
+  const snapshot = {
+    createdAt: new Date().toISOString(),
+    gitTop,
+    baseRef,
+    files: {},
+  };
+  for (const rel of prodFiles) {
+    const abs = path.join(gitTop, rel);
+    if (!fs.existsSync(abs)) continue;
+    const content = fs.readFileSync(abs, "utf8");
+    const contract = await extractSignatureContract(rel, content);
+    if (contract) {
+      snapshot.files[rel] = { contract, rawContent: content };
+    }
+  }
+
+  const snapFile = path.join(issueDir, "prod-signatures.json");
+  fs.writeFileSync(snapFile, JSON.stringify(snapshot, null, 2), "utf8");
+  fs.writeFileSync(
+    statePath,
+    JSON.stringify(
+      {
+        activeIssueKey: issueKey,
+        activePhase: "TEST_AUTHORING",
+        issueDir,
+        snapshotFile: snapFile,
+        baseRef,
+        updatedAt: new Date().toISOString(),
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+
+  return {
+    ok: true,
+    phase: "TEST_AUTHORING_LOCKED",
+    snapshotFile: snapFile,
+    protectedProductionFiles: Object.keys(snapshot.files).length,
+  };
+}
+
+export async function runTestSignatureGuard({ repo, issue = "", restore = false }) {
+  const gitTop = getGitTop(repo);
+  const runRoot = computeWorkspaceRunRoot(gitTop);
+  const statePath = path.join(runRoot, "state.json");
+  if (!fs.existsSync(statePath)) {
+    return { ok: true, skipped: true, reason: "No active run state found." };
+  }
+  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  const issueKey = issue || state.activeIssueKey || "CURRENT";
+  const snapFile = state.snapshotFile || path.join(runRoot, issueKey, "prod-signatures.json");
+  if (!fs.existsSync(snapFile)) {
+    return { ok: false, violations: [`Missing signature snapshot at ${snapFile}. Run --mode=post-impl first.`] };
+  }
+
+  const snapshot = JSON.parse(fs.readFileSync(snapFile, "utf8"));
+  const violations = [];
+  const restoredFiles = [];
+
+  const currentProdFiles = listAllProductionAstFiles(gitTop);
+  for (const rel of currentProdFiles) {
+    const abs = path.join(gitTop, rel);
+    const snapEntry = snapshot.files[rel];
+    if (!snapEntry) {
+      violations.push(
+        `[New Production File Forbidden in Test Phase] ${rel}: test authoring cannot create new production source files.`
+      );
+      if (restore && fs.existsSync(abs)) {
+        fs.unlinkSync(abs);
+        restoredFiles.push(rel);
+      }
+      continue;
+    }
+    if (!fs.existsSync(abs)) {
+      violations.push(`[Production File Deleted in Test Phase] ${rel}`);
+      if (restore) {
+        fs.writeFileSync(abs, snapEntry.rawContent, "utf8");
+        restoredFiles.push(rel);
+      }
+      continue;
+    }
+    const curContent = fs.readFileSync(abs, "utf8");
+    if (curContent === snapEntry.rawContent) continue;
+
+    const curContract = await extractSignatureContract(rel, curContent);
+    const diffs = diffSignatureContracts(snapEntry.contract, curContract, rel);
+    if (diffs.length > 0) {
+      violations.push(...diffs);
+      if (restore) {
+        fs.writeFileSync(abs, snapEntry.rawContent, "utf8");
+        restoredFiles.push(rel);
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    phase: state.activePhase,
+    violations,
+    restoredFiles,
+  };
+}
+
+async function handleVsCodeHook() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  if (!raw) process.exit(0);
+
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    process.exit(0);
+  }
+
+  const cwd = payload.cwd || process.cwd();
+  const gitTop = getGitTop(cwd);
+  const runRoot = computeWorkspaceRunRoot(gitTop);
+  const statePath = path.join(runRoot, "state.json");
+  if (!fs.existsSync(statePath)) process.exit(0);
+
+  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  if (state.activePhase !== "TEST_AUTHORING") process.exit(0);
+
+  const eventName = payload.hook_event_name || payload.hookEventName || "";
+  const toolName = String(payload.tool_name || payload.toolName || "");
+  const input = payload.tool_input || payload.toolInput || payload.parameters || {};
+
+  // 1. PreToolUse: intercept file-edit or terminal write attempts on production constructors BEFORE disk write!
+  if (/^preToolUse$/i.test(eventName)) {
+    // Check terminal side-door writes during test authoring
+    if (/terminal|bash|shell|command/i.test(toolName)) {
+      const cmd = String(input.command || input.cmd || "");
+      if (/(sed\s+-i|perl\s+-i|python3?\s+-c|node\s+-e|git\s+checkout|git\s+reset|>>?|(\|\s*tee\b))/.test(cmd)) {
+        const msg =
+          "Signature Freeze Active (TEST_AUTHORING): shell file-mutation commands are blocked during unit test authoring. Edit test files directly via file editing tools.";
+        console.log(
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: msg,
+            },
+          })
+        );
+        process.exit(0);
+      }
+    }
+
+    // Check file-edit tool calls targeting production files
+    const targetPathRaw = input.filePath || input.path || input.file || "";
+    if (targetPathRaw) {
+      const absTarget = realResolve(cwd, targetPathRaw);
+      const relTarget = path.relative(gitTop, absTarget).replace(/\\/g, "/");
+      if (!relTarget.startsWith("..") && isSupportedAstFile(relTarget) && !isTestFile(relTarget)) {
+        const snapFile = state.snapshotFile;
+        if (snapFile && fs.existsSync(snapFile)) {
+          const snapshot = JSON.parse(fs.readFileSync(snapFile, "utf8"));
+          const snapEntry = snapshot.files[relTarget];
+          if (!snapEntry) {
+            console.log(
+              JSON.stringify({
+                hookSpecificOutput: {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  permissionDecisionReason: `PERMISSION_DENIED [Signature Freeze]: Cannot create new production file '${relTarget}' during unit test phase.`,
+                },
+              })
+            );
+            process.exit(0);
+          }
+
+          let proposedContent = null;
+          if (typeof input.content === "string") {
+            proposedContent = input.content;
+          } else if (typeof input.oldString === "string" && typeof input.newString === "string") {
+            const diskContent = fs.existsSync(absTarget) ? fs.readFileSync(absTarget, "utf8") : snapEntry.rawContent;
+            if (diskContent.includes(input.oldString)) {
+              proposedContent = diskContent.replace(input.oldString, input.newString);
+            }
+          }
+
+          if (proposedContent !== null) {
+            const proposedContract = await extractSignatureContract(relTarget, proposedContent);
+            const diffs = diffSignatureContracts(snapEntry.contract, proposedContract, relTarget);
+            if (diffs.length > 0) {
+              console.log(
+                JSON.stringify({
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse",
+                    permissionDecision: "deny",
+                    permissionDecisionReason:
+                      `PERMISSION_DENIED [AST Signature Freeze]: Test phase cannot alter production constructors or public signatures.\n` +
+                      diffs.join("\n") +
+                      `\nTest through the pre-agreed public seam, or extract a package-private/internal pure helper function without changing any class constructor.`,
+                  },
+                })
+              );
+              process.exit(0);
+            }
+          }
+        }
+      }
+    }
+    process.exit(0);
+  }
+
+  // 2. PostToolUse / SubagentStop / Stop: verify disk state & auto-rollback any side-door constructor mutation!
+  if (/^(postToolUse|subagentStop|agentStop|stop)$/i.test(eventName)) {
+    const check = await runTestSignatureGuard({ repo: gitTop, restore: true });
+    if (!check.ok) {
+      console.log(
+        JSON.stringify({
+          decision: "block",
+          reason:
+            `AST Signature Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
+            check.violations.join("\n") +
+            `\nKeep all production constructors and public signatures untouched.`,
+        })
+      );
+      process.exit(0);
+    }
+  }
+  process.exit(0);
+}
+
+async function main() {
+  const args = parseArgs(process.argv);
+  if (args.mode === "vscode-hook") {
+    await handleVsCodeHook();
+    return;
+  }
+  if (args.mode === "post-impl") {
+    const res = await runPostImplGate(args);
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 1);
+  }
+  if (args.mode === "guard-test") {
+    const res = await runTestSignatureGuard(args);
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 1);
+  }
+  if (args.mode === "unlock") {
+    const check = await runTestSignatureGuard({ ...args, restore: false });
+    if (!check.ok) {
+      console.log(JSON.stringify(check, null, 2));
+      process.exit(1);
+    }
+    const gitTop = getGitTop(args.repo);
+    const runRoot = computeWorkspaceRunRoot(gitTop);
+    const statePath = path.join(runRoot, "state.json");
+    if (fs.existsSync(statePath)) {
+      const st = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      st.activePhase = "VERIFICATION";
+      st.updatedAt = new Date().toISOString();
+      fs.writeFileSync(statePath, JSON.stringify(st, null, 2), "utf8");
+    }
+    console.log(JSON.stringify({ ok: true, phase: "VERIFICATION" }, null, 2));
+    process.exit(0);
+  }
+  console.error(`Unknown --mode=${args.mode}`);
+  process.exit(1);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main();
+}
