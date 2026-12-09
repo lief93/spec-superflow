@@ -34,7 +34,8 @@ export function computeWorkspaceRunRoot(repoDir) {
   if (fs.existsSync(gitTop)) gitTop = fs.realpathSync(gitTop);
   const hash = crypto.createHash("sha1").update(gitTop).digest("hex").slice(0, 10);
   const slug = path.basename(gitTop).replace(/[^a-zA-Z0-9._-]/g, "_");
-  return path.join(os.homedir(), ".copilot", "runs", `${slug}-${hash}`);
+  const baseRuns = process.env.AGENT_WORKFLOW_RUNS_DIR || path.join(os.homedir(), ".agent-workflow", "runs");
+  return path.join(baseRuns, `${slug}-${hash}`);
 }
 
 function extractIssueKey(input) {

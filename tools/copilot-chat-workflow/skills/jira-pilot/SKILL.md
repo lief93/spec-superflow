@@ -1,0 +1,72 @@
+---
+name: jira-pilot
+description: "Universal Jira-to-PR production workflow for enterprise repositories (Claude Code, Cursor, Codex, Antigravity, OpenCode, and GitHub Copilot Chat). Zero repo docs, git-recency reference discovery, OOP anti-God-class Sprout Class design, offline Tree-sitter AST constructor signature freeze, blast-radius proof, and dual-axis blind review."
+---
+
+# Jira-Pilot (Universal Enterprise Jira -> Zero-Defect PR Workflow)
+
+Works identically across **Claude Code, Cursor, Codex, Antigravity, OpenCode, and VS Code Copilot Chat**.
+
+Deterministic scripts & offline Tree-sitter WASM grammars live at `~/.agent-workflow/scripts/` (mirrored at `~/.copilot/scripts/`). All temporary run state lives outside the repository under `~/.agent-workflow/runs/` (`~/.copilot/runs/`).
+
+## Non-Negotiable Principles
+
+1. **Guard the Context Window:** This main thread is the **Coordinator**. Delegate scouting, OOP architecture, implementation, unit test authoring, comment cleaning, live blast-radius verification, and dual-axis blind reviews to **fresh subagents** (`Task` / `invoke_subagent` / `runSubagent`), passing the matching brief under `roles/<role>.md` alongside this skill file.
+2. **Zero Repository Pollution:** Never create `.md`, `.scratch/`, `CONTEXT.md`, `ADR`, `.out-of-scope/`, or `.log` files inside the target Git repository, and never alter `.gitignore` for AI artifacts.
+3. **Never Guess Ambiguous Requirements:** If Stage 1 surfaces missing acceptance criteria, conflicting comment overrides, or ambiguous edge cases, **stop immediately and ask the user** before Stage 2.
+4. **Legacy Code Sanctity (Chesterton's Fence):** Never delete existing legacy null checks, `try/catch` blocks, fallback branches, or legacy comments unless the Jira ticket explicitly requires removing them. Never reformat untouched lines. Shared APIs must stay backward-compatible (`0` edits to unrelated callers).
+
+---
+
+## 5-Stage Universal Pipeline
+
+Track these 5 stages in your todo/steps tool and execute in strict sequence.
+
+### Stage 1: Read-Only Scouting & Git-Recency Reference Discovery
+Spawn a **read-only subagent** instructed to follow [`roles/scout.md`](roles/scout.md):
+1. Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo <repoRoot> --issue "<ticket>"` (or `--text "<pasted-ticket>"`).
+2. Run `node ~/.agent-workflow/scripts/pick-golden-refs.mjs --repo <repoRoot> --target "<target-module>"` to identify `<6m` **`[Golden Reference Pairs]`** (`productionFile` + `companionTestFile`) and `>18m` **`[Legacy Denylist]`** files.
+3. Return the `<45`-line subsystem mental model, golden reference conventions, legacy file line counts, and any requirement blind spots.
+- **Gate 1:** Pause to ask the user if blind spots exist. For multi-PR cross-system tasks, show a `<15`-line Unit dependency checklist and wait for `go`.
+
+### Stage 2: Scientific Red-Loop (for Bugs) & OOP Architecture Card
+1. **If Bug Fix:** Spawn a verifier subagent with `bug-scientific-loop` to construct and run **one fast, deterministic command/test that fails in RED** on the exact symptom. Paste the failing output. No RED command = no code edits.
+2. Spawn a **read-only subagent** instructed to follow [`roles/architect.md`](roles/architect.md) (applying `legacy-oop-discipline`):
+   - Sketch **Shape A** vs **Shape B** (`Design It Twice`) and pick the deeper module;
+   - Replace `>=2` synced booleans with a Sealed State Machine, and multi-branch `if/when/switch` ladders with Polymorphism / Strategy objects;
+   - Enforce **Sprout Class** when touching any legacy file `> 400` code lines (new cohesive package-local domain class + `2–3` line delegation in the legacy file);
+   - Lock the **`Pre-agreed Test Seam`** reusing existing public seams and `[Golden Reference Test]` (`0` test-induced constructor params).
+
+### Stage 3: Physically Separated Implementation & Signature-Frozen Unit Testing
+1. **Stage 3a — Production Implementation Only (`roles/impl-worker.md`):**
+   - Spawn a fresh coding subagent. Write **only production code** (`0` unit test edits; if Figma URLs exist, run `figma-to-ui` dual gates).
+   - Compile/typecheck green, then run:
+     ```bash
+     node ~/.agent-workflow/scripts/signature-and-quality-gate.mjs --mode=post-impl --repo <repoRoot>
+     ```
+   - Must exit `0` (`<=40` lines/business fn, `<=65` UI fn, `<=3` nesting, `<=8` cyclomatic complexity, `<=4` params, `<=30` net added lines on `>400`-line legacy files, and snapshots all production constructors into `prod-signatures.json`).
+2. **Stage 3b — Signature-Frozen Unit Test Authoring (`roles/test-worker.md`):**
+   - Spawn a **separate fresh subagent** to write behavioral tests at the `Pre-agreed Seam`.
+   - All production class constructors (`public` and `internal`/`init`) and public method signatures are **FROZEN**. Only stateless package-private / `internal` / non-exported pure helper extraction is permitted if a legacy framework shell cannot be instantiated.
+   - Run unit tests green, then verify & unlock:
+     ```bash
+     node ~/.agent-workflow/scripts/signature-and-quality-gate.mjs --mode=guard-test --repo <repoRoot> && \
+     node ~/.agent-workflow/scripts/signature-and-quality-gate.mjs --mode=unlock --repo <repoRoot>
+     ```
+
+### Stage 4: `+`-Line Comment De-Slop & Empirical Blast-Radius Proof
+1. Spawn a subagent following [`roles/comment-cleaner.md`](roles/comment-cleaner.md) to strip obvious narrative comments, `[DEBUG-xxxx]` probes, and dead wrappers **strictly on newly added `+` lines** (never touching pre-existing legacy comments).
+2. Spawn a verification subagent following [`roles/live-verifier.md`](roles/live-verifier.md) to:
+   - Prove live behavior on the matching surface;
+   - Prove **Blast Radius** safety (serialization, defaults, lifecycle, downstream callers) by executing real downstream tests/commands;
+   - Probe boundary/null/duplicate/flag-off inputs. Loop back to Stage 3 on any reproducible failure.
+
+### Stage 5: Static Diff Audit, Parallel Dual-Axis Blind Review & Handoff
+1. Run:
+   ```bash
+   node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo <repoRoot>
+   ```
+   (Catches test-only constructor params, hoisted concrete-in-prod internal helpers even when production callers were updated, 1-implementation fake test interfaces, debug residue, and untracked repo clutter.)
+2. Spawn **two parallel read-only subagents** ([`roles/spec-reviewer.md`](roles/spec-reviewer.md) and [`roles/standards-reviewer.md`](roles/standards-reviewer.md)).
+   - Fix and re-verify any `FAIL` verdict from either axis.
+3. Once both return `PASS`, organize into 1–4 atomic commits matching the repo's commit style and output a `<40`-line unslopped PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`).

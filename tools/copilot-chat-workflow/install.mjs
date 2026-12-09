@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 /**
  * install.mjs
- * Installs (or uninstalls) the zero-repo-pollution Enterprise Copilot Chat Workflow
- * into ~/.copilot/{agents,skills,hooks,scripts}, plus copies the sibling figma-to-ui skill.
+ * Universal Multi-Agent Workflow Installer (Zero Business Repo Pollution).
+ *
+ * Installs the workflow across all standard local agent harnesses:
+ *   - Universal runtime & offline Tree-sitter AST gates : ~/.agent-workflow/{scripts,runs}
+ *   - Universal Agent Skills (Antigravity/Codex/OpenCode): ~/.agents/skills/{jira-pilot,legacy-oop-discipline,bug-scientific-loop,figma-to-ui}
+ *   - Claude Code                                       : ~/.claude/skills/*
+ *   - Cursor                                            : ~/.cursor/skills/*
+ *   - VS Code GitHub Copilot Chat                       : ~/.copilot/{agents,skills,hooks,scripts}
+ *   - Optional untracked local Git pre-commit guard     : --git-hook <repoDir>
  *
  * Usage:
- *   node install.mjs              # install / update ~/.copilot
- *   node install.mjs --target DIR # install to custom root (for isolated testing)
- *   node install.mjs --uninstall  # cleanly remove only files installed by this workflow
+ *   node install.mjs                      # install across all local agent harnesses
+ *   node install.mjs --target DIR         # install into a single isolated root (for testing)
+ *   node install.mjs --git-hook REPO_DIR  # also wire untracked .git/hooks/pre-commit AST audit
+ *   node install.mjs --uninstall          # cleanly remove installed files
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -18,16 +26,35 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 function parseArgs(argv) {
-  const defaultTarget = path.join(os.homedir(), ".copilot");
-  const args = { target: defaultTarget, uninstall: false, configureVscode: true };
+  const args = {
+    singleTarget: "",
+    gitHookRepo: "",
+    uninstall: false,
+    configureVscode: true,
+  };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === "--target" && argv[i + 1]) {
-      args.target = path.resolve(argv[++i]);
+      args.singleTarget = path.resolve(argv[++i]);
       args.configureVscode = false;
-    } else if (argv[i] === "--uninstall") args.uninstall = true;
-    else if (argv[i] === "--no-vscode-settings") args.configureVscode = false;
+    } else if (argv[i] === "--git-hook" && argv[i + 1]) {
+      args.gitHookRepo = path.resolve(argv[++i]);
+    } else if (argv[i] === "--uninstall") {
+      args.uninstall = true;
+    } else if (argv[i] === "--no-vscode-settings") {
+      args.configureVscode = false;
+    }
   }
   return args;
+}
+
+function copyDirRecursive(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) copyDirRecursive(s, d);
+    else fs.copyFileSync(s, d);
+  }
 }
 
 function getVsCodeUserSettingsPath() {
@@ -48,7 +75,7 @@ function ensureVsCodeSettings() {
     try {
       obj = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
     } catch {
-      return { updated: false, settingsPath, warning: "Could not parse settings.json (JSONC comments?); set chat.useHooks & chat.useAgentSkills manually." };
+      return { updated: false, settingsPath };
     }
   }
   obj["chat.useAgentSkills"] = true;
@@ -63,38 +90,41 @@ function ensureVsCodeSettings() {
   return { updated: true, settingsPath };
 }
 
-function copyDirRecursive(src, dest) {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) copyDirRecursive(s, d);
-    else fs.copyFileSync(s, d);
+function installSkillsToDir(skillsDestRoot) {
+  fs.mkdirSync(skillsDestRoot, { recursive: true });
+  const skillsSrc = path.join(__dirname, "skills");
+  const installed = [];
+  for (const dir of fs.readdirSync(skillsSrc)) {
+    const s = path.join(skillsSrc, dir);
+    if (fs.statSync(s).isDirectory()) {
+      copyDirRecursive(s, path.join(skillsDestRoot, dir));
+      installed.push(dir);
+    }
   }
+  const siblingFigmaSkill = path.resolve(__dirname, "../../skills/figma-to-ui");
+  if (fs.existsSync(siblingFigmaSkill)) {
+    copyDirRecursive(siblingFigmaSkill, path.join(skillsDestRoot, "figma-to-ui"));
+    installed.push("figma-to-ui");
+  }
+  return installed;
 }
 
-function main() {
-  const { target, uninstall, configureVscode } = parseArgs(process.argv);
+function installIntoRoot(target, uninstall) {
   const manifestPath = path.join(target, ".enterprise-workflow-manifest.json");
-
   if (uninstall) {
-    if (!fs.existsSync(manifestPath)) {
-      console.log(`Nothing to uninstall at ${target}`);
-      return;
-    }
+    if (!fs.existsSync(manifestPath)) return { removed: 0 };
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     for (const rel of manifest.installedPaths || []) {
       const p = path.join(target, rel);
       if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
     }
     fs.unlinkSync(manifestPath);
-    console.log(`Uninstalled ${manifest.installedPaths?.length || 0} workflow items from ${target}`);
-    return;
+    return { removed: manifest.installedPaths?.length || 0 };
   }
 
   const installedPaths = [];
 
-  // 1. Copy agents/*.agent.md
+  // 1. Agents
   const agentsSrc = path.join(__dirname, "agents");
   const agentsDest = path.join(target, "agents");
   fs.mkdirSync(agentsDest, { recursive: true });
@@ -104,24 +134,13 @@ function main() {
     installedPaths.push(path.join("agents", f));
   }
 
-  // 2. Copy bundled skills + sibling figma-to-ui skill if present
-  const skillsSrc = path.join(__dirname, "skills");
+  // 2. Skills
   const skillsDest = path.join(target, "skills");
-  fs.mkdirSync(skillsDest, { recursive: true });
-  for (const dir of fs.readdirSync(skillsSrc)) {
-    const s = path.join(skillsSrc, dir);
-    if (fs.statSync(s).isDirectory()) {
-      copyDirRecursive(s, path.join(skillsDest, dir));
-      installedPaths.push(path.join("skills", dir));
-    }
-  }
-  const siblingFigmaSkill = path.resolve(__dirname, "../../skills/figma-to-ui");
-  if (fs.existsSync(siblingFigmaSkill)) {
-    copyDirRecursive(siblingFigmaSkill, path.join(skillsDest, "figma-to-ui"));
-    installedPaths.push(path.join("skills", "figma-to-ui"));
+  for (const dir of installSkillsToDir(skillsDest)) {
+    installedPaths.push(path.join("skills", dir));
   }
 
-  // 3. Copy hooks/workflow-guards.json
+  // 3. Hooks
   const hooksDest = path.join(target, "hooks");
   fs.mkdirSync(hooksDest, { recursive: true });
   fs.copyFileSync(
@@ -130,7 +149,7 @@ function main() {
   );
   installedPaths.push(path.join("hooks", "workflow-guards.json"));
 
-  // 4. Copy scripts/ (including offline grammars/)
+  // 4. Scripts + offline WASM grammars
   const scriptsDest = path.join(target, "scripts");
   copyDirRecursive(path.join(__dirname, "scripts"), scriptsDest);
   for (const f of fs.readdirSync(scriptsDest)) {
@@ -138,26 +157,92 @@ function main() {
   }
   installedPaths.push("scripts");
 
-  // 5. Ensure runs/ exists
   fs.mkdirSync(path.join(target, "runs"), { recursive: true });
-
   fs.writeFileSync(
     manifestPath,
     JSON.stringify({ installedAt: new Date().toISOString(), installedPaths }, null, 2),
     "utf8"
   );
 
-  const vscodeSettings = configureVscode ? ensureVsCodeSettings() : { updated: false };
+  return {
+    installedCount: installedPaths.length,
+    agents: fs.readdirSync(agentsDest).filter((f) => f.endsWith(".agent.md")),
+    skills: fs.readdirSync(skillsDest),
+  };
+}
+
+function installGitPreCommitHook(repoDir, scriptsDir) {
+  const gitDir = path.join(repoDir, ".git");
+  const hooksDir = fs.existsSync(gitDir) && fs.statSync(gitDir).isDirectory() ? path.join(gitDir, "hooks") : null;
+  if (!hooksDir) return null;
+  fs.mkdirSync(hooksDir, { recursive: true });
+  const hookFile = path.join(hooksDir, "pre-commit");
+  const script = [
+    "#!/usr/bin/env sh",
+    "# Auto-installed untracked local pre-commit AST & constructor-pollution gate (0 repo pollution)",
+    `node "${path.join(scriptsDir, "final-diff-audit.mjs")}" --repo "$(git rev-parse --show-toplevel)"`,
+    "",
+  ].join("\n");
+  fs.writeFileSync(hookFile, script, { mode: 0o755 });
+  return hookFile;
+}
+
+function main() {
+  const args = parseArgs(process.argv);
+
+  if (args.singleTarget) {
+    const res = installIntoRoot(args.singleTarget, args.uninstall);
+    console.log(JSON.stringify({ ok: true, target: args.singleTarget, ...res }, null, 2));
+    return;
+  }
+
+  const home = os.homedir();
+  const universalRoot = path.join(home, ".agent-workflow");
+  const copilotRoot = path.join(home, ".copilot");
+  const skillHarnesses = [
+    path.join(home, ".agents", "skills"),
+    path.join(home, ".claude", "skills"),
+    path.join(home, ".cursor", "skills"),
+  ];
+
+  if (args.uninstall) {
+    installIntoRoot(universalRoot, true);
+    const cop = installIntoRoot(copilotRoot, true);
+    for (const skRoot of skillHarnesses) {
+      for (const name of ["jira-pilot", "legacy-oop-discipline", "bug-scientific-loop"]) {
+        const p = path.join(skRoot, name);
+        if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
+      }
+    }
+    console.log(JSON.stringify({ ok: true, uninstalled: true, copilotRemoved: cop.removed }, null, 2));
+    return;
+  }
+
+  // Install universal runtime + Copilot harness + standard Agent Skills directories
+  installIntoRoot(universalRoot, false);
+  const copRes = installIntoRoot(copilotRoot, false);
+  const syncedSkillRoots = [];
+  for (const skRoot of skillHarnesses) {
+    installSkillsToDir(skRoot);
+    syncedSkillRoots.push(skRoot);
+  }
+
+  const vscodeSettings = args.configureVscode ? ensureVsCodeSettings() : { updated: false };
+  const gitHook = args.gitHookRepo
+    ? installGitPreCommitHook(args.gitHookRepo, path.join(universalRoot, "scripts"))
+    : null;
 
   console.log(
     JSON.stringify(
       {
         ok: true,
-        target,
-        installedCount: installedPaths.length,
-        agents: fs.readdirSync(agentsDest).filter((f) => f.endsWith(".agent.md")),
-        skills: fs.readdirSync(skillsDest),
+        universalRuntime: universalRoot,
+        copilotTarget: copilotRoot,
+        syncedSkillHarnesses: syncedSkillRoots,
+        agents: copRes.agents,
+        skills: copRes.skills,
         vscodeSettings,
+        gitHook,
       },
       null,
       2
