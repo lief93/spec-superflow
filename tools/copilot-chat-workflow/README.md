@@ -48,7 +48,7 @@ export JIRA_TOKEN="your-personal-access-token"
    ```text
    PROJ-4821 Support daily cross-border transfer quota validation (Figma: https://www.figma.com/design/...)
    ```
-4. `jira-pilot` runs all 5 stages via isolated subagents and deterministic AST gates, stopping immediately if requirements have ambiguity, and hands back clean atomic commits + a 40-line PR briefing for your final 2-minute review before push.
+4. `jira-pilot` runs all 5 stages via isolated subagents and deterministic AST gates, stopping immediately if requirements have ambiguity, and once dual-axis blind reviews pass, automatically pushes the feature branch and opens the GitHub / GitHub Enterprise Pull Request via `open-pr.mjs` (`gh` CLI or `GITHUB_TOKEN` REST API).
 
 ## Running the Fault-Injection Verification Suite
 

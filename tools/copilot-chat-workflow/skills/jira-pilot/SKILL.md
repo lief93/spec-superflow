@@ -69,4 +69,10 @@ Spawn a **read-only subagent** instructed to follow [`roles/scout.md`](roles/sco
    (Catches test-only constructor params, hoisted concrete-in-prod internal helpers even when production callers were updated, 1-implementation fake test interfaces, debug residue, and untracked repo clutter.)
 2. Spawn **two parallel read-only subagents** ([`roles/spec-reviewer.md`](roles/spec-reviewer.md) and [`roles/standards-reviewer.md`](roles/standards-reviewer.md)).
    - Fix and re-verify any `FAIL` verdict from either axis.
-3. Once both return `PASS`, organize into 1–4 atomic commits matching the repo's commit style and output a `<40`-line unslopped PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`).
+3. Once both return `PASS`:
+   - Organize into 1–4 atomic commits matching the repo's commit style (if still on `main`/`master`, `open-pr.mjs` will automatically cut `feat/<issue-key>` or `fix/<issue-key>`).
+   - Write a `<40`-line unslopped PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`) to the external run directory (`~/.agent-workflow/runs/<workspace>/<issue-key>/pr-body.md`) and automatically push & publish the GitHub Pull Request:
+     ```bash
+     node ~/.agent-workflow/scripts/open-pr.mjs --repo <repoRoot> --title "<PR Title>" --body-file "<externalPrBodyFile>"
+     ```
+   - Report the created/updated GitHub PR URL and verification summary.

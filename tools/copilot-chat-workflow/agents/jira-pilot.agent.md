@@ -65,4 +65,8 @@ Copy the 5 stages below into your todo tracker at task start and advance strictl
   - If either returns `FAIL`, route exact fixes back through `impl-worker` / `test-worker` and re-verify.
 - Once both return `PASS`:
   - Organize changes into 1–4 clean, atomic commits matching the repo's recent `git log` commit style (no AI filler words).
-  - Present a `<40`-line engineering PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`) and **stop before `git push`** so the developer can do a 2-minute final inspection.
+  - Write the `<40`-line engineering PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`) into the external run folder (`~/.agent-workflow/runs/.../pr-body.md`, never inside the repo!) and automatically push & open the GitHub PR via:
+    ```bash
+    node ~/.copilot/scripts/open-pr.mjs --repo <repoRoot> --title "<PR Title>" --body-file "<externalPrBodyFile>"
+    ```
+  - Return the live GitHub PR URL and concise verification summary to the developer.

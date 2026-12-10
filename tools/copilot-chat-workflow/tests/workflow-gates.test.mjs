@@ -11,6 +11,7 @@ import { extractSignatureContract, diffSignatureContracts } from "../scripts/ast
 import { runPostImplGate, runTestSignatureGuard } from "../scripts/signature-and-quality-gate.mjs";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
 import { computeWorkspaceRunRoot } from "../scripts/jira-fetch.mjs";
+import { parseGitHubRemote, resolveGitHubApiBase, publishPullRequest } from "../scripts/open-pr.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -386,5 +387,55 @@ test("5. install.mjs installs all 9 agents, 3 skills, hooks, and offline grammar
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "hooks/workflow-guards.json")));
   } finally {
     fs.rmSync(tempHomeCopilot, { recursive: true, force: true });
+  }
+});
+
+test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main, and blocks PR if final-diff-audit fails", async () => {
+  assert.deepEqual(parseGitHubRemote("git@github.com:acme/payments.git"), {
+    host: "github.com",
+    owner: "acme",
+    repo: "payments",
+  });
+  assert.deepEqual(parseGitHubRemote("https://ghe.corp.internal/mobile/compose-app.git"), {
+    host: "ghe.corp.internal",
+    owner: "mobile",
+    repo: "compose-app",
+  });
+  assert.equal(resolveGitHubApiBase("github.com"), "https://api.github.com");
+  assert.equal(resolveGitHubApiBase("ghe.corp.internal"), "https://ghe.corp.internal/api/v3");
+
+  const repo = makeTempGitRepo();
+  try {
+    execSync("git remote add origin git@github.com:acme/demo.git", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/App.kt"), "class App { fun ok() = true }\n");
+    commitWithDate(repo, "init main", "2026-11-01T10:00:00Z");
+
+    // 1. Pollute repo with leftover debug probe -> open-pr MUST block!
+    fs.writeFileSync(path.join(repo, "src/App.kt"), 'class App { fun ok(): Boolean { val d = "[DEBUG-1234]"; return true } }\n');
+    commitWithDate(repo, "bad debug commit", "2026-11-02T10:00:00Z");
+
+    const blocked = await publishPullRequest({ repo, base: "HEAD~1", dryRun: true });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.stage, "FINAL_DIFF_AUDIT_BLOCKED_PR");
+
+    // 2. Clean fix while still on `main` -> open-pr auto-cuts `feat/proj-909` off `main`!
+    fs.writeFileSync(path.join(repo, "src/App.kt"), "class App { fun ok() = true\n fun added() = 42 }\n");
+    commitWithDate(repo, "Add clean feature", "2026-11-03T10:00:00Z");
+
+    const ready = await publishPullRequest({
+      repo,
+      base: "main",
+      branch: "feat/proj-909",
+      title: "PROJ-909: Add clean feature",
+      body: "## Why\nNeeded feature.",
+      dryRun: true,
+    });
+    assert.equal(ready.ok, true);
+    assert.equal(ready.headBranch, "feat/proj-909");
+    const activeBranch = execSync("git symbolic-ref --short HEAD", { cwd: repo, encoding: "utf8" }).trim();
+    assert.equal(activeBranch, "feat/proj-909");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
   }
 });
