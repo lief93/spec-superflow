@@ -15,6 +15,7 @@ Deterministic scripts & offline Tree-sitter WASM grammars live at `~/.agent-work
 2. **Zero Repository Pollution:** Never create `.md`, `.scratch/`, `CONTEXT.md`, `ADR`, `.out-of-scope/`, or `.log` files inside the target Git repository, and never alter `.gitignore` for AI artifacts.
 3. **Never Guess Ambiguous Requirements:** If Stage 1 surfaces missing acceptance criteria, conflicting comment overrides, or ambiguous edge cases, **stop immediately and ask the user** before Stage 2.
 4. **Legacy Code Sanctity (Chesterton's Fence):** Never delete existing legacy null checks, `try/catch` blocks, fallback branches, or legacy comments unless the Jira ticket explicitly requires removing them. Never reformat untouched lines. Shared APIs must stay backward-compatible (`0` edits to unrelated callers).
+5. **Say-Once Project Memory (`project-memory`):** Whenever the user states or corrects a durable project convention (resource sync scripts, read-only files, Unit/UI/Screenshot test mandates, `CHANGELOG.md`, UI tokens), immediately persist it via `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=remember --repo <repoRoot> ...` so hooks and `final-diff-audit.mjs` enforce it automatically across all future sessions and subagents.
 
 ---
 
@@ -24,7 +25,7 @@ Track these 5 stages in your todo/steps tool and execute in strict sequence.
 
 ### Stage 1: Read-Only Scouting & Git-Recency Reference Discovery
 Spawn a **read-only subagent** instructed to follow [`roles/scout.md`](roles/scout.md):
-1. Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo <repoRoot> --issue "<ticket>"` (or `--text "<pasted-ticket>"`).
+1. Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo <repoRoot> --issue "<ticket>"` (or `--text "<pasted-ticket>"`) and `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>` to load any recorded project norms.
 2. Run `node ~/.agent-workflow/scripts/pick-golden-refs.mjs --repo <repoRoot> --target "<target-module>"` to identify `<6m` **`[Golden Reference Pairs]`** (`productionFile` + `companionTestFile`) and `>18m` **`[Legacy Denylist]`** files.
 3. Return the `<45`-line subsystem mental model, golden reference conventions, legacy file line counts, and any requirement blind spots.
 - **Gate 1:** Pause to ask the user if blind spots exist. For multi-PR cross-system tasks, show a `<15`-line Unit dependency checklist and wait for `go`.

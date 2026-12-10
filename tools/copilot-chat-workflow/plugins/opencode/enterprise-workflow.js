@@ -1,0 +1,267 @@
+/**
+ * enterprise-workflow.js
+ * Zero-Dependency OpenCode Global Plugin (~/.config/opencode/plugins/enterprise-workflow.js).
+ *
+ * Implements all 5 Claude-Code-style Anti-Forgetting Memory Timings + Offline Tree-sitter AST
+ * Constructor Signature Freeze, sharing the exact same `~/.agent-workflow/` store as VS Code Copilot:
+ *
+ *   1. `experimental.chat.system.transform`  : Injects <=200-line `MEMORY.md` index into main & subagents.
+ *   2. `experimental.chat.messages.transform`: Attaches <=5 matched memory cards to the latest user turn.
+ *   3. `tool.execute.before`                 : Hard-blocks `block-write` paths (e.g. Confluence `strings.xml`)
+ *                                              with sync-script instructions + enforces AST Signature Freeze.
+ *   4. `tool.execute.after`                  : Appends `<system-reminder>` path rules directly to `read`/`edit`
+ *                                              tool output (distance = 0 tokens) + stamps sync script runs.
+ *   5. `experimental.session.compacting`     : Preserves active project rules across `/compact`.
+ *   6. `event` (`session.idle`)              : Audits `require-companion` DoD rules after write turns.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const registeredContexts = new WeakSet();
+const callArgsCache = new Map();
+const sessionsEditedInTurn = new Set();
+const sessionIdleBounces = new Map();
+
+const WRITE_TOOL_RE =
+  /^(write|edit|multiedit|apply_patch|patch|write_file|edit_file|create_file)$/i;
+
+function resolveScriptsDir() {
+  if (process.env.AGENT_WORKFLOW_HOME) {
+    return path.join(path.resolve(process.env.AGENT_WORKFLOW_HOME), "scripts");
+  }
+  const candidates = [
+    path.join(os.homedir(), ".agent-workflow", "scripts"),
+    path.join(os.homedir(), ".config", "opencode", "agent-workflow", "scripts"),
+    path.join(os.homedir(), ".copilot", "scripts"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, "memory-engine.mjs"))) return c;
+  }
+  return candidates[0];
+}
+
+let cachedModulesPromise = null;
+async function loadWorkflowModules() {
+  if (!cachedModulesPromise) {
+    cachedModulesPromise = (async () => {
+      const scriptsDir = resolveScriptsDir();
+      const memUrl = pathToFileURL(path.join(scriptsDir, "memory-engine.mjs")).href;
+      const sigUrl = pathToFileURL(path.join(scriptsDir, "signature-and-quality-gate.mjs")).href;
+      const mem = await import(memUrl);
+      const sig = await import(sigUrl);
+      return { mem, sig };
+    })().catch((err) => {
+      cachedModulesPromise = null;
+      throw err;
+    });
+  }
+  return cachedModulesPromise;
+}
+
+function rememberCallArgs(callID, args) {
+  if (!callID) return;
+  callArgsCache.set(callID, args);
+  if (callArgsCache.size > 256) {
+    const oldest = callArgsCache.keys().next().value;
+    callArgsCache.delete(oldest);
+  }
+}
+
+export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
+  if (ctx && typeof ctx === "object") {
+    if (registeredContexts.has(ctx)) return {};
+    registeredContexts.add(ctx);
+  }
+
+  const getRepoDir = () => ctx?.worktree || ctx?.directory || process.cwd();
+
+  return {
+    // Timing 1: Session & Subagent System Prompt (<200-line MEMORY.md index)
+    "experimental.chat.system.transform": async (_input, output) => {
+      try {
+        if (!output || !Array.isArray(output.system)) return;
+        const { mem } = await loadWorkflowModules();
+        const res = mem.recallSession({ repo: getRepoDir() });
+        if (res?.context) {
+          output.system.push(res.context);
+        }
+      } catch {}
+    },
+
+    // Timing 2: Per-Turn User Prompt Relevance Recall (<=5 matched memory cards, zero DB mutation)
+    "experimental.chat.messages.transform": async (_input, output) => {
+      try {
+        const msgs = output?.messages;
+        if (!Array.isArray(msgs) || msgs.length === 0) return;
+
+        let lastUserIdx = -1;
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          if (msgs[i]?.info?.role === "user") {
+            lastUserIdx = i;
+            break;
+          }
+        }
+        if (lastUserIdx < 0) return;
+
+        const targetMsg = msgs[lastUserIdx];
+        const parts = Array.isArray(targetMsg.parts) ? targetMsg.parts : [];
+        const textIdx = parts.findIndex((p) => p && p.type === "text" && typeof p.text === "string" && !p.synthetic);
+        if (textIdx < 0) return;
+
+        const promptText = parts[textIdx].text;
+        if (promptText.includes("<system-reminder>\nRelevant project memory")) return;
+
+        const { mem } = await loadWorkflowModules();
+        // Do NOT pass sessionId here because messages.transform runs on every step within a turn;
+        // statelessly attaching <=5 matched cards to the transient LLM payload ensures every step in the turn sees it!
+        const rec = mem.recallForPrompt({ repo: getRepoDir(), prompt: promptText, sessionId: "" });
+        if (!rec?.reminder) return;
+
+        const clonedParts = parts.slice();
+        clonedParts[textIdx] = {
+          ...clonedParts[textIdx],
+          text: `${promptText}\n\n${rec.reminder}`,
+        };
+        msgs[lastUserIdx] = {
+          ...targetMsg,
+          parts: clonedParts,
+        };
+      } catch {}
+    },
+
+    // Timing 3a: Pre-Tool Hard Blocking (`block-write` paths + AST Constructor Signature Freeze)
+    "tool.execute.before": async (input, output) => {
+      const toolName = String(input?.tool || "");
+      const sessionID = String(input?.sessionID || "");
+      const args = output?.args || {};
+      rememberCallArgs(input?.callID, args);
+
+      const { mem, sig } = await loadWorkflowModules();
+      const repoDir = getRepoDir();
+      const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
+
+      // 1. Check Project Memory `block-write` rules (e.g. Confluence-managed strings.xml)
+      const memCheck = mem.checkFileAccess({
+        repo: repoDir,
+        event: "before",
+        toolName,
+        targetFile,
+        commandLine,
+        sessionId: sessionID,
+      });
+      if (!memCheck.ok && memCheck.decision === "deny") {
+        throw new Error(memCheck.reason);
+      }
+
+      // 2. Check Stage 3b Offline Tree-sitter AST Signature Freeze
+      const sigCheck = await sig.evaluatePreToolSignatureFreeze({
+        repoDir,
+        toolName,
+        input: args,
+      });
+      if (sigCheck.blocked) {
+        throw new Error(sigCheck.reason);
+      }
+
+      if (WRITE_TOOL_RE.test(toolName) && sessionID) {
+        sessionsEditedInTurn.add(sessionID);
+      }
+    },
+
+    // Timing 3b: Post-Tool 0-Token-Distance `<system-reminder>` Injection + Sync Script Stamping
+    "tool.execute.after": async (input, output) => {
+      try {
+        const toolName = String(input?.tool || "");
+        const sessionID = String(input?.sessionID || "");
+        const args = input?.args || callArgsCache.get(input?.callID) || {};
+        callArgsCache.delete(input?.callID);
+
+        const { mem, sig } = await loadWorkflowModules();
+        const repoDir = getRepoDir();
+        const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
+
+        const memPost = mem.checkFileAccess({
+          repo: repoDir,
+          event: "after",
+          toolName,
+          targetFile,
+          commandLine,
+          sessionId: sessionID,
+        });
+
+        if (memPost?.reminder && output && typeof output.output === "string") {
+          output.output = `${output.output}\n\n${memPost.reminder}`;
+        }
+
+        const { active } = sig.isTestAuthoringActive(repoDir);
+        if (active) {
+          const check = await sig.runTestSignatureGuard({ repo: repoDir, restore: true });
+          if (!check.ok && output && typeof output.output === "string") {
+            output.output =
+              `${output.output}\n\n<system-reminder>\n` +
+              `AST Signature Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
+              check.violations.join("\n") +
+              `\nKeep all production constructors and public signatures untouched.\n</system-reminder>`;
+          }
+        }
+      } catch {}
+    },
+
+    // Timing 4: Context Compaction Survival (`/compact`)
+    "experimental.session.compacting": async (_input, output) => {
+      try {
+        if (!output || !Array.isArray(output.context)) return;
+        const { mem } = await loadWorkflowModules();
+        const comp = mem.recallForCompaction({ repo: getRepoDir() });
+        if (comp?.context) {
+          output.context.push(comp.context);
+        }
+      } catch {}
+    },
+
+    // Timing 5: Completion Audit on `session.idle` after write turns
+    event: async ({ event }) => {
+      try {
+        if (!event?.type) return;
+        const isIdle =
+          event.type === "session.idle" ||
+          (event.type === "session.status" && event.properties?.status?.type === "idle");
+        if (!isIdle) return;
+
+        const sessionID = event.properties?.sessionID;
+        if (!sessionID || !sessionsEditedInTurn.has(sessionID)) return;
+        sessionsEditedInTurn.delete(sessionID);
+
+        const prevBounces = sessionIdleBounces.get(sessionID) || 0;
+        if (prevBounces >= 2) return;
+
+        const { mem, sig } = await loadWorkflowModules();
+        const repoDir = getRepoDir();
+        if (sig.isTestAuthoringActive(repoDir).active) return;
+
+        const audit = mem.auditDiffAgainstMemory({ repo: repoDir });
+        if (audit.ok || !ctx?.client?.session?.prompt) return;
+
+        sessionIdleBounces.set(sessionID, prevBounces + 1);
+        const nudgeText =
+          `<system-reminder>\nProject Memory Definition-of-Done check failed before completion:\n` +
+          audit.violations.join("\n") +
+          `\nPlease satisfy the required companion/resource rules above before concluding.\n</system-reminder>`;
+
+        await ctx.client.session
+          .prompt({
+            path: { id: sessionID },
+            body: { parts: [{ type: "text", text: nudgeText }] },
+          })
+          .catch(() => {});
+      } catch {}
+    },
+  };
+};
+
+export default {
+  id: "enterprise-workflow",
+  server: EnterpriseWorkflowPlugin,
+};

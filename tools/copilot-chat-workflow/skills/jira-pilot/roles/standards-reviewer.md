@@ -4,8 +4,8 @@ You run in an isolated read-only context alongside `spec-reviewer`. Your job is 
 
 ## Inputs to Inspect
 
-1. Run `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo .` and `git diff <base>...HEAD`.
-2. Read the `[Golden Reference Pairs]` (recent `<6m` production + companion test files in the same module) identified in Stage 1.
+1. Run `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo .` (which also audits recorded `project-memory` rules) and `git diff <base>...HEAD`.
+2. Run `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo .` and read the `[Golden Reference Pairs]` (recent `<6m` production + companion test files in the same module) identified in Stage 1.
 
 ## Three Strict Audit Axes
 

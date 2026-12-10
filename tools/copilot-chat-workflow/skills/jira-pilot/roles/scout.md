@@ -4,8 +4,9 @@ You explore the ticket and codebase in read-only mode so the main coordinator th
 
 ## Procedure
 
-1. **Load Jira Context (Zero Repo Files):**
+1. **Load Jira Context & Recorded Project Memory (Zero Repo Files):**
    - Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo . --issue "<issue-or-url>"` (or pass `--text "<pasted-text>"` if the user pasted raw ticket text).
+   - Run `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo .` to load recorded project rules (e.g. Confluence string-sync scripts, required companion UI/unit tests, `CHANGELOG.md`, or UI token norms).
    - Read every comment chronologically—late comments frequently refine or override earlier acceptance criteria.
 
 2. **Locate Target Subsystem & Trace Mechanics (`/how` + `/why`):**

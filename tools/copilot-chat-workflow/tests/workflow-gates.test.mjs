@@ -12,6 +12,18 @@ import { runPostImplGate, runTestSignatureGuard } from "../scripts/signature-and
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
 import { computeWorkspaceRunRoot } from "../scripts/jira-fetch.mjs";
 import { parseGitHubRemote, resolveGitHubApiBase, publishPullRequest } from "../scripts/open-pr.mjs";
+import {
+  MAX_INDEX_LINES,
+  MAX_INDEX_BYTES,
+  rememberMemory,
+  recallSession,
+  recallForPrompt,
+  checkFileAccess,
+  recallForCompaction,
+  auditDiffAgainstMemory,
+  resolveProjectSlug,
+} from "../scripts/memory-engine.mjs";
+import { EnterpriseWorkflowPlugin } from "../plugins/opencode/enterprise-workflow.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -437,5 +449,271 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
     assert.equal(activeBranch, "feat/proj-909");
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("7. Claude-style Layered Memory Engine enforces <=200-line MEMORY.md cap, team+project merge, worktree sharing, and all 5 VS Code Hook timings", async () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-mem-home-"));
+  const teamHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-team-mem-"));
+  const wtDir = path.join(os.tmpdir(), `ewf-wt-${Date.now()}`);
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  const prevTeam = process.env.AGENT_TEAM_MEMORY_DIR;
+
+  try {
+    process.env.AGENT_WORKFLOW_HOME = wfHome;
+    process.env.AGENT_TEAM_MEMORY_DIR = teamHome;
+
+    execSync("git remote add origin git@github.com:acme/mobile-banking-app.git", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "app/src/main/res/values"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/main/java/ui"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/test/java/ui"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "app/src/main/res/values/strings.xml"), "<resources><string name=\"ok\">OK</string></resources>\n");
+    fs.writeFileSync(path.join(repo, "app/src/main/java/ui/PayScreen.kt"), "package ui\nclass PayScreen\n");
+    commitWithDate(repo, "initial android repo", "2026-11-10T10:00:00Z");
+
+    // Verify git worktree shares the exact same project slug!
+    execSync(`git worktree add -b feat/wt-test "${wtDir}"`, { cwd: repo, stdio: "ignore" });
+    assert.equal(resolveProjectSlug(repo), "acme__mobile-banking-app");
+    assert.equal(resolveProjectSlug(wtDir), resolveProjectSlug(repo));
+
+    // 1. Team-level shared rule: Never hand-edit strings.xml; run Confluence sync script
+    rememberMemory({
+      repo,
+      scope: "team",
+      id: "strings-confluence-sync",
+      title: "Never hand-edit strings.xml; sync from Confluence",
+      enforcement: "block-write",
+      paths: ["**/res/values*/strings.xml"],
+      actionCommand: "./scripts/sync_confluence_strings.sh",
+      keywords: ["strings.xml", "confluence", "文案", "字符"],
+      body: "Business copy lives on Confluence. Run ./scripts/sync_confluence_strings.sh instead of editing strings.xml.",
+    });
+
+    // 2. Project-level companion rule: Changing *Screen.kt requires *Test.kt update
+    rememberMemory({
+      repo,
+      scope: "project",
+      id: "screen-requires-test",
+      title: "Compose Screen changes require companion test update",
+      enforcement: "require-companion",
+      paths: ["**/*Screen.kt"],
+      companionPaths: ["**/*Test.kt"],
+      actionCommand: "./gradlew testDebugUnitTest",
+      keywords: ["screen", "uitest"],
+      body: "Any change to *Screen.kt must add or update a matching *Test.kt.",
+    });
+
+    // 3. Stress-test Claude 200-line MEMORY.md cap with 220 extra advise rules!
+    let lastRes;
+    for (let i = 1; i <= 220; i++) {
+      lastRes = rememberMemory({
+        repo,
+        scope: "project",
+        id: `norm-${i}`,
+        title: `UI spacing convention #${i}`,
+        enforcement: "advise",
+        paths: ["**/ui/**/*.kt"],
+        body: `Use AppTheme.spacing token #${i} instead of raw dp.`,
+      });
+    }
+    assert.ok(lastRes.indexStats.lines <= MAX_INDEX_LINES);
+    const sess = recallSession({ repo: wtDir }); // recall from separate git worktree!
+    assert.ok(sess.context.split("\n").length <= MAX_INDEX_LINES + 3);
+    assert.ok(Buffer.byteLength(sess.context, "utf8") <= MAX_INDEX_BYTES);
+    assert.match(sess.context, /\[BLOCK-WRITE\] Never hand-edit strings\.xml/);
+    assert.match(sess.context, /\[COMPANION-REQ\] Compose Screen changes require companion test update/);
+
+    const hookEnv = { ...process.env, AGENT_WORKFLOW_HOME: wfHome, AGENT_TEAM_MEMORY_DIR: teamHome };
+
+    // 4. VS Code SubagentStart Hook (Timing 1 for subagents — zero telephone loss!)
+    const subStart = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+      cwd: repo,
+      env: hookEnv,
+      encoding: "utf8",
+      input: JSON.stringify({ hook_event_name: "SubagentStart", cwd: repo, session_id: "vs-1" }),
+    });
+    const subStartJson = JSON.parse(subStart.stdout.trim());
+    assert.equal(subStartJson.hookSpecificOutput.hookEventName, "SubagentStart");
+    assert.match(subStartJson.hookSpecificOutput.additionalContext, /sync_confluence_strings\.sh/);
+
+    // 5. VS Code PreToolUse Hook (Timing 3a): Physically DENIES hand-editing strings.xml!
+    const preStrings = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+      cwd: repo,
+      env: hookEnv,
+      encoding: "utf8",
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse",
+        cwd: repo,
+        session_id: "vs-1",
+        tool_name: "replace_string_in_file",
+        tool_input: { filePath: "app/src/main/res/values/strings.xml", oldString: "OK", newString: "Confirm" },
+      }),
+    });
+    const preStringsJson = JSON.parse(preStrings.stdout.trim());
+    assert.equal(preStringsJson.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(preStringsJson.hookSpecificOutput.permissionDecisionReason, /sync_confluence_strings\.sh/);
+
+    // 6. VS Code PostToolUse Hook (Timing 3b): Reading PayScreen.kt injects <system-reminder> at 0-token distance!
+    const postRead = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+      cwd: repo,
+      env: hookEnv,
+      encoding: "utf8",
+      input: JSON.stringify({
+        hook_event_name: "PostToolUse",
+        cwd: repo,
+        session_id: "vs-1",
+        tool_name: "read_file",
+        tool_input: { filePath: "app/src/main/java/ui/PayScreen.kt" },
+      }),
+    });
+    const postReadJson = JSON.parse(postRead.stdout.trim());
+    assert.match(postReadJson.hookSpecificOutput.additionalContext, /<system-reminder>/);
+    assert.match(postReadJson.hookSpecificOutput.additionalContext, /screen-requires-test/);
+
+    // 7. VS Code Stop Hook (Timing 5): Modifying PayScreen.kt WITHOUT *Test.kt blocks Stop, then passes once *Test.kt is added!
+    fs.writeFileSync(path.join(repo, "app/src/main/java/ui/PayScreen.kt"), "package ui\nclass PayScreen { fun title() = \"Pay\" }\n");
+    const stopBlocked = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+      cwd: repo,
+      env: hookEnv,
+      encoding: "utf8",
+      input: JSON.stringify({ hook_event_name: "Stop", cwd: repo, session_id: "vs-stop-1" }),
+    });
+    const stopBlockedJson = JSON.parse(stopBlocked.stdout.trim());
+    assert.equal(stopBlockedJson.hookSpecificOutput.decision, "block");
+    assert.match(stopBlockedJson.hookSpecificOutput.reason, /MEMORY_COMPANION_REQUIRED: screen-requires-test/);
+
+    fs.writeFileSync(path.join(repo, "app/src/test/java/ui/PayScreenTest.kt"), "package ui\nclass PayScreenTest\n");
+    const stopAllowed = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+      cwd: repo,
+      env: hookEnv,
+      encoding: "utf8",
+      input: JSON.stringify({ hook_event_name: "Stop", cwd: repo, session_id: "vs-stop-2" }),
+    });
+    assert.equal(stopAllowed.stdout.trim(), "");
+
+    // 8. Sync script provenance: Running `./scripts/sync_confluence_strings.sh` via terminal stamps approval so strings.xml diff passes final-diff-audit!
+    fs.writeFileSync(path.join(repo, "app/src/main/res/values/strings.xml"), "<resources><string name=\"ok\">Synced</string></resources>\n");
+    const auditBeforeSync = auditDiffAgainstMemory({ repo });
+    assert.equal(auditBeforeSync.ok, false);
+    assert.match(auditBeforeSync.violations.join("\n"), /MEMORY_BLOCK_WRITE_VIOLATION: strings-confluence-sync/);
+
+    checkFileAccess({
+      repo,
+      event: "after",
+      toolName: "run_in_terminal",
+      commandLine: "./scripts/sync_confluence_strings.sh --locale all",
+    });
+    const auditAfterSync = auditDiffAgainstMemory({ repo });
+    assert.equal(auditAfterSync.ok, true);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    if (prevTeam === undefined) delete process.env.AGENT_TEAM_MEMORY_DIR;
+    else process.env.AGENT_TEAM_MEMORY_DIR = prevTeam;
+    try {
+      execSync(`git worktree remove --force "${wtDir}"`, { cwd: repo, stdio: "ignore" });
+    } catch {}
+    fs.rmSync(wtDir, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
+    fs.rmSync(teamHome, { recursive: true, force: true });
+  }
+});
+
+test("8. OpenCode Global Plugin shares the exact same memory store across all 5 Claude timings", async () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-oc-home-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+
+  try {
+    process.env.AGENT_WORKFLOW_HOME = wfHome;
+    // Copy scripts into wfHome/scripts so the OpenCode plugin resolves them identically to production
+    execSync(`node "${INSTALL_SCRIPT}" --target "${wfHome}"`, { encoding: "utf8" });
+
+    execSync("git remote add origin git@github.com:acme/opencode-shared.git", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "app/src/main/res/values"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/main/ui"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "app/src/main/res/values/strings.xml"), "<resources/>\n");
+    fs.writeFileSync(path.join(repo, "app/src/main/ui/HomeScreen.kt"), "class HomeScreen\n");
+    commitWithDate(repo, "init opencode repo", "2026-11-12T10:00:00Z");
+
+    // Rule recorded once (e.g. from VS Code or CLI)
+    rememberMemory({
+      repo,
+      scope: "project",
+      id: "confluence-strings",
+      title: "Strings come from Confluence sync script",
+      enforcement: "block-write",
+      paths: ["**/res/values*/strings.xml"],
+      actionCommand: "./scripts/pull_strings.sh",
+      keywords: ["文案", "字符", "strings.xml", "confluence"],
+      body: "Never edit strings.xml manually; run ./scripts/pull_strings.sh.",
+    });
+    rememberMemory({
+      repo,
+      scope: "project",
+      id: "compose-ui-tokens",
+      title: "Use AppTheme tokens in Screen files",
+      enforcement: "advise",
+      paths: ["**/*Screen.kt"],
+      keywords: ["theme", "color", "主题"],
+      body: "Always use AppTheme.colors instead of hardcoded hex colors.",
+    });
+
+    const hooks = await EnterpriseWorkflowPlugin({ directory: repo, worktree: repo });
+
+    // Timing 1: `experimental.chat.system.transform`
+    const sysOut = { system: ["base system"] };
+    await hooks["experimental.chat.system.transform"]({}, sysOut);
+    assert.equal(sysOut.system.length, 2);
+    assert.match(sysOut.system[1], /\[BLOCK-WRITE\] Strings come from Confluence sync script/);
+
+    // Timing 2: `experimental.chat.messages.transform`
+    const msgOut = {
+      messages: [
+        {
+          info: { role: "user", id: "msg_1" },
+          parts: [{ id: "prt_1", sessionID: "ses_1", messageID: "msg_1", type: "text", text: "帮我改一下首页的文案字符资源" }],
+        },
+      ],
+    };
+    await hooks["experimental.chat.messages.transform"]({}, msgOut);
+    assert.match(msgOut.messages[0].parts[0].text, /<system-reminder>\nRelevant project memory/);
+    assert.match(msgOut.messages[0].parts[0].text, /pull_strings\.sh/);
+
+    // Timing 3a: `tool.execute.before` hard-throws on manual edit to strings.xml!
+    await assert.rejects(
+      () =>
+        hooks["tool.execute.before"](
+          { tool: "edit", sessionID: "ses_1", callID: "call_1" },
+          { args: { filePath: path.join(repo, "app/src/main/res/values/strings.xml"), oldString: "<resources/>", newString: "<resources>bad</resources>" } }
+        ),
+      /pull_strings\.sh/
+    );
+
+    // Timing 3b: `tool.execute.after` mutates `output.output` with 0-token-distance `<system-reminder>` on reading HomeScreen.kt!
+    await hooks["tool.execute.before"](
+      { tool: "read", sessionID: "ses_1", callID: "call_2" },
+      { args: { filePath: path.join(repo, "app/src/main/ui/HomeScreen.kt") } }
+    );
+    const afterOut = { title: "Read HomeScreen.kt", output: "1: class HomeScreen", metadata: {} };
+    await hooks["tool.execute.after"](
+      { tool: "read", sessionID: "ses_1", callID: "call_2", args: { filePath: path.join(repo, "app/src/main/ui/HomeScreen.kt") } },
+      afterOut
+    );
+    assert.match(afterOut.output, /<system-reminder>\nProject memory rules matched for 'app\/src\/main\/ui\/HomeScreen\.kt'/);
+    assert.match(afterOut.output, /AppTheme\.colors/);
+
+    // Timing 4: `experimental.session.compacting` preserves active rules across `/compact`
+    const compactOut = { context: [] };
+    await hooks["experimental.session.compacting"]({ sessionID: "ses_1" }, compactOut);
+    assert.equal(compactOut.context.length, 1);
+    assert.match(compactOut.context[0], /project-memory-compaction-anchor/);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
   }
 });

@@ -4,12 +4,13 @@
  * Universal Multi-Agent Workflow Installer (Zero Business Repo Pollution).
  *
  * Installs the workflow across all standard local agent harnesses:
- *   - Universal runtime & offline Tree-sitter AST gates : ~/.agent-workflow/{scripts,runs}
- *   - Universal Agent Skills (Antigravity/Codex/OpenCode): ~/.agents/skills/{jira-pilot,legacy-oop-discipline,bug-scientific-loop,figma-to-ui}
- *   - Claude Code                                       : ~/.claude/skills/*
- *   - Cursor                                            : ~/.cursor/skills/*
- *   - VS Code GitHub Copilot Chat                       : ~/.copilot/{agents,skills,hooks,scripts}
- *   - Optional untracked local Git pre-commit guard     : --git-hook <repoDir>
+ *   - Universal runtime, memory & offline Tree-sitter AST gates : ~/.agent-workflow/{scripts,runs,memory,team-memory}
+ *   - Universal Agent Skills (Antigravity/Codex/OpenCode)       : ~/.agents/skills/{jira-pilot,project-memory,legacy-oop-discipline,bug-scientific-loop,figma-to-ui}
+ *   - OpenCode Global Plugin & Skills                           : ~/.config/opencode/{plugins/enterprise-workflow.js,skills/*}
+ *   - Claude Code                                               : ~/.claude/skills/*
+ *   - Cursor                                                    : ~/.cursor/skills/*
+ *   - VS Code GitHub Copilot Chat                               : ~/.copilot/{agents,skills,hooks,scripts}
+ *   - Optional untracked local Git pre-commit guard             : --git-hook <repoDir>
  *
  * Usage:
  *   node install.mjs                      # install across all local agent harnesses
@@ -158,6 +159,9 @@ function installIntoRoot(target, uninstall) {
   installedPaths.push("scripts");
 
   fs.mkdirSync(path.join(target, "runs"), { recursive: true });
+  fs.mkdirSync(path.join(target, "memory", "global"), { recursive: true });
+  fs.mkdirSync(path.join(target, "memory", "projects"), { recursive: true });
+  fs.mkdirSync(path.join(target, "team-memory", "projects"), { recursive: true });
   fs.writeFileSync(
     manifestPath,
     JSON.stringify({ installedAt: new Date().toISOString(), installedPaths }, null, 2),
@@ -199,28 +203,41 @@ function main() {
   const home = os.homedir();
   const universalRoot = path.join(home, ".agent-workflow");
   const copilotRoot = path.join(home, ".copilot");
+  const opencodeConfigDir = process.env.OPENCODE_CONFIG_DIR
+    ? path.resolve(process.env.OPENCODE_CONFIG_DIR)
+    : path.join(home, ".config", "opencode");
+  const opencodePluginDest = path.join(opencodeConfigDir, "plugins", "enterprise-workflow.js");
   const skillHarnesses = [
     path.join(home, ".agents", "skills"),
     path.join(home, ".claude", "skills"),
     path.join(home, ".cursor", "skills"),
+    path.join(opencodeConfigDir, "skills"),
   ];
 
   if (args.uninstall) {
     installIntoRoot(universalRoot, true);
     const cop = installIntoRoot(copilotRoot, true);
+    if (fs.existsSync(opencodePluginDest)) {
+      fs.rmSync(opencodePluginDest, { force: true });
+    }
     for (const skRoot of skillHarnesses) {
-      for (const name of ["jira-pilot", "legacy-oop-discipline", "bug-scientific-loop"]) {
+      for (const name of ["jira-pilot", "project-memory", "legacy-oop-discipline", "bug-scientific-loop"]) {
         const p = path.join(skRoot, name);
         if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
       }
     }
-    console.log(JSON.stringify({ ok: true, uninstalled: true, copilotRemoved: cop.removed }, null, 2));
+    console.log(
+      JSON.stringify({ ok: true, uninstalled: true, copilotRemoved: cop.removed, opencodePluginRemoved: true }, null, 2)
+    );
     return;
   }
 
-  // Install universal runtime + Copilot harness + standard Agent Skills directories
+  // Install universal runtime + Copilot harness + OpenCode plugin + standard Agent Skills directories
   installIntoRoot(universalRoot, false);
   const copRes = installIntoRoot(copilotRoot, false);
+  fs.mkdirSync(path.dirname(opencodePluginDest), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, "plugins", "opencode", "enterprise-workflow.js"), opencodePluginDest);
+
   const syncedSkillRoots = [];
   for (const skRoot of skillHarnesses) {
     installSkillsToDir(skRoot);
@@ -238,6 +255,7 @@ function main() {
         ok: true,
         universalRuntime: universalRoot,
         copilotTarget: copilotRoot,
+        opencodePlugin: opencodePluginDest,
         syncedSkillHarnesses: syncedSkillRoots,
         agents: copRes.agents,
         skills: copRes.skills,

@@ -24,6 +24,15 @@ import {
   diffSignatureContracts,
   analyzeFunctionMetrics,
 } from "./ast-engine.mjs";
+import {
+  recallSession,
+  recallForPrompt,
+  checkFileAccess,
+  recallForCompaction,
+  auditDiffAgainstMemory,
+  extractToolTarget,
+  getMemoryLayerDirs,
+} from "./memory-engine.mjs";
 
 const THRESHOLDS = {
   maxBusinessFnLines: 40,
@@ -359,6 +368,140 @@ export async function runTestSignatureGuard({ repo, issue = "", restore = false 
   };
 }
 
+export function isTestAuthoringActive(repoDir) {
+  try {
+    const gitTop = getGitTop(repoDir);
+    const runRoot = computeWorkspaceRunRoot(gitTop);
+    const statePath = path.join(runRoot, "state.json");
+    if (!fs.existsSync(statePath)) return { active: false, gitTop, state: null };
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    return { active: state.activePhase === "TEST_AUTHORING", gitTop, state };
+  } catch {
+    return { active: false, gitTop: repoDir, state: null };
+  }
+}
+
+export async function evaluatePreToolSignatureFreeze({ repoDir, toolName, input = {} }) {
+  const { active, gitTop, state } = isTestAuthoringActive(repoDir);
+  if (!active || !state) return { active: false, blocked: false };
+
+  if (/terminal|bash|shell|command/i.test(toolName)) {
+    const cmd = String(input.command || input.commandLine || input.cmd || "");
+    if (/(sed\s+-i|perl\s+-i|python3?\s+-c|node\s+-e|git\s+checkout|git\s+reset|>>?|(\|\s*tee\b))/.test(cmd)) {
+      return {
+        active: true,
+        blocked: true,
+        reason:
+          "Signature Freeze Active (TEST_AUTHORING): shell file-mutation commands are blocked during unit test authoring. Edit test files directly via file editing tools.",
+      };
+    }
+  }
+
+  const { targetFile } = extractToolTarget(toolName, input);
+  const targetPathRaw = targetFile || input.filePath || input.path || input.file || "";
+  if (!targetPathRaw) return { active: true, blocked: false };
+
+  // Only inspect write/edit tools, never read-only tools
+  if (/^(read|view|read_file|readfile|cat|open_file|get_file_contents|grep|glob|list)$/i.test(toolName)) {
+    return { active: true, blocked: false };
+  }
+
+  const absTarget = realResolve(repoDir, targetPathRaw);
+  const relTarget = path.relative(gitTop, absTarget).replace(/\\/g, "/");
+  if (relTarget.startsWith("..") || !isSupportedAstFile(relTarget) || isTestFile(relTarget)) {
+    return { active: true, blocked: false };
+  }
+
+  const snapFile = state.snapshotFile;
+  if (!snapFile || !fs.existsSync(snapFile)) return { active: true, blocked: false };
+
+  const snapshot = JSON.parse(fs.readFileSync(snapFile, "utf8"));
+  const snapEntry = snapshot.files[relTarget];
+  if (!snapEntry) {
+    return {
+      active: true,
+      blocked: true,
+      reason: `PERMISSION_DENIED [Signature Freeze]: Cannot create new production file '${relTarget}' during unit test phase.`,
+    };
+  }
+
+  let proposedContent = null;
+  const oldStr = input.oldString ?? input.old_string;
+  const newStr = input.newString ?? input.new_string;
+  if (typeof input.content === "string") {
+    proposedContent = input.content;
+  } else if (typeof oldStr === "string" && typeof newStr === "string") {
+    const diskContent = fs.existsSync(absTarget) ? fs.readFileSync(absTarget, "utf8") : snapEntry.rawContent;
+    if (diskContent.includes(oldStr)) {
+      proposedContent = diskContent.replace(oldStr, newStr);
+    }
+  }
+
+  if (proposedContent !== null) {
+    const proposedContract = await extractSignatureContract(relTarget, proposedContent);
+    const diffs = diffSignatureContracts(snapEntry.contract, proposedContract, relTarget);
+    if (diffs.length > 0) {
+      return {
+        active: true,
+        blocked: true,
+        reason:
+          `PERMISSION_DENIED [AST Signature Freeze]: Test phase cannot alter production constructors or public signatures.\n` +
+          diffs.join("\n") +
+          `\nTest through the pre-agreed public seam, or extract a package-private/internal pure helper function without changing any class constructor.`,
+      };
+    }
+  }
+
+  return { active: true, blocked: false };
+}
+
+function getWorkingTreeDirtyFiles(gitTop) {
+  try {
+    const unstaged = execSync("git diff --name-only", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const staged = execSync("git diff --cached --name-only", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const untracked = execSync("git ls-files --others --exclude-standard", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    return [...new Set([...unstaged, ...staged, ...untracked])];
+  } catch {
+    return [];
+  }
+}
+
+function checkStopBounceAllowed(repoDir, sessionId) {
+  try {
+    const { stateDir } = getMemoryLayerDirs(repoDir);
+    fs.mkdirSync(stateDir, { recursive: true });
+    const key = String(sessionId || "default").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const f = path.join(stateDir, `stop-bounce-${key}.json`);
+    let count = 0;
+    if (fs.existsSync(f)) {
+      count = JSON.parse(fs.readFileSync(f, "utf8")).count || 0;
+    }
+    if (count >= 2) return false;
+    fs.writeFileSync(f, JSON.stringify({ count: count + 1, updatedAt: new Date().toISOString() }), "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function handleVsCodeHook() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
@@ -373,32 +516,168 @@ async function handleVsCodeHook() {
   }
 
   const cwd = payload.cwd || process.cwd();
-  const gitTop = getGitTop(cwd);
-  const runRoot = computeWorkspaceRunRoot(gitTop);
-  const statePath = path.join(runRoot, "state.json");
-  if (!fs.existsSync(statePath)) process.exit(0);
-
-  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  if (state.activePhase !== "TEST_AUTHORING") process.exit(0);
+  let gitTop = cwd;
+  try {
+    gitTop = getGitTop(cwd);
+  } catch {}
 
   const eventName = payload.hook_event_name || payload.hookEventName || "";
+  const sessionId = String(payload.session_id || payload.sessionId || "");
   const toolName = String(payload.tool_name || payload.toolName || "");
   const input = payload.tool_input || payload.toolInput || payload.parameters || {};
 
-  // 1. PreToolUse: intercept file-edit or terminal write attempts on production constructors BEFORE disk write!
+  // Timing 1: SessionStart & SubagentStart -> inject <=200-line MEMORY.md index
+  if (/^(sessionStart|subagentStart)$/i.test(eventName)) {
+    const canonical = /^subagent/i.test(eventName) ? "SubagentStart" : "SessionStart";
+    const mem = recallSession({ repo: gitTop });
+    console.log(
+      JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: canonical,
+          additionalContext: mem.context,
+        },
+      })
+    );
+    process.exit(0);
+  }
+
+  // Timing 2: UserPromptSubmit -> attach <=5 matched memory cards
+  if (/^userPromptSubmit$/i.test(eventName)) {
+    const prompt = String(payload.prompt || payload.user_prompt || payload.message || "");
+    const rec = recallForPrompt({ repo: gitTop, prompt, sessionId });
+    if (rec.reminder) {
+      console.log(
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "UserPromptSubmit",
+            additionalContext: rec.reminder,
+          },
+        })
+      );
+    }
+    process.exit(0);
+  }
+
+  // Timing 4: PreCompact -> preserve critical project rules across compaction
+  if (/^preCompact$/i.test(eventName)) {
+    const comp = recallForCompaction({ repo: gitTop });
+    if (comp.context) {
+      console.log(
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreCompact",
+            additionalContext: comp.context,
+          },
+        })
+      );
+    }
+    process.exit(0);
+  }
+
+  // Timing 3a: PreToolUse -> Project Memory `block-write` + AST Signature Freeze
   if (/^preToolUse$/i.test(eventName)) {
-    // Check terminal side-door writes during test authoring
-    if (/terminal|bash|shell|command/i.test(toolName)) {
-      const cmd = String(input.command || input.cmd || "");
-      if (/(sed\s+-i|perl\s+-i|python3?\s+-c|node\s+-e|git\s+checkout|git\s+reset|>>?|(\|\s*tee\b))/.test(cmd)) {
-        const msg =
-          "Signature Freeze Active (TEST_AUTHORING): shell file-mutation commands are blocked during unit test authoring. Edit test files directly via file editing tools.";
+    const { targetFile, commandLine } = extractToolTarget(toolName, input);
+    const memPre = checkFileAccess({
+      repo: gitTop,
+      event: "before",
+      toolName,
+      targetFile: targetFile || input.filePath || input.path || input.file || "",
+      commandLine,
+      sessionId,
+    });
+    if (!memPre.ok && memPre.decision === "deny") {
+      console.log(
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: memPre.reason,
+          },
+        })
+      );
+      process.exit(0);
+    }
+
+    const sigPre = await evaluatePreToolSignatureFreeze({ repoDir: cwd, toolName, input });
+    if (sigPre.blocked) {
+      console.log(
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: sigPre.reason,
+          },
+        })
+      );
+      process.exit(0);
+    }
+    process.exit(0);
+  }
+
+  // Timing 3b: PostToolUse -> 0-token-distance `<PostToolUse-context>` rule injection + AST auto-rollback
+  if (/^postToolUse$/i.test(eventName)) {
+    const { targetFile, commandLine } = extractToolTarget(toolName, input);
+    const memPost = checkFileAccess({
+      repo: gitTop,
+      event: "after",
+      toolName,
+      targetFile: targetFile || input.filePath || input.path || input.file || "",
+      commandLine,
+      sessionId,
+    });
+
+    const { active } = isTestAuthoringActive(gitTop);
+    if (active) {
+      const check = await runTestSignatureGuard({ repo: gitTop, restore: true });
+      if (!check.ok) {
         console.log(
           JSON.stringify({
+            decision: "block",
+            reason:
+              `AST Signature Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
+              check.violations.join("\n") +
+              `\nKeep all production constructors and public signatures untouched.`,
+            ...(memPost.reminder
+              ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: memPost.reminder } }
+              : {}),
+          })
+        );
+        process.exit(0);
+      }
+    }
+
+    if (memPost.reminder) {
+      console.log(
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PostToolUse",
+            additionalContext: memPost.reminder,
+          },
+        })
+      );
+    }
+    process.exit(0);
+  }
+
+  // Timing 5: SubagentStop / Stop -> AST Signature Freeze + Project Memory Companion/Readonly Audit
+  if (/^(subagentStop|agentStop|stop)$/i.test(eventName)) {
+    const canonical = /^subagent/i.test(eventName) ? "SubagentStop" : "Stop";
+    const { active } = isTestAuthoringActive(gitTop);
+    if (active) {
+      const check = await runTestSignatureGuard({ repo: gitTop, restore: true });
+      if (!check.ok) {
+        const reason =
+          `AST Signature Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
+          check.violations.join("\n") +
+          `\nKeep all production constructors and public signatures untouched.`;
+        console.log(
+          JSON.stringify({
+            decision: "block",
+            reason,
             hookSpecificOutput: {
-              hookEventName: "PreToolUse",
-              permissionDecision: "deny",
-              permissionDecisionReason: msg,
+              hookEventName: canonical,
+              decision: "block",
+              reason,
             },
           })
         );
@@ -406,78 +685,28 @@ async function handleVsCodeHook() {
       }
     }
 
-    // Check file-edit tool calls targeting production files
-    const targetPathRaw = input.filePath || input.path || input.file || "";
-    if (targetPathRaw) {
-      const absTarget = realResolve(cwd, targetPathRaw);
-      const relTarget = path.relative(gitTop, absTarget).replace(/\\/g, "/");
-      if (!relTarget.startsWith("..") && isSupportedAstFile(relTarget) && !isTestFile(relTarget)) {
-        const snapFile = state.snapshotFile;
-        if (snapFile && fs.existsSync(snapFile)) {
-          const snapshot = JSON.parse(fs.readFileSync(snapFile, "utf8"));
-          const snapEntry = snapshot.files[relTarget];
-          if (!snapEntry) {
-            console.log(
-              JSON.stringify({
-                hookSpecificOutput: {
-                  hookEventName: "PreToolUse",
-                  permissionDecision: "deny",
-                  permissionDecisionReason: `PERMISSION_DENIED [Signature Freeze]: Cannot create new production file '${relTarget}' during unit test phase.`,
-                },
-              })
-            );
-            process.exit(0);
-          }
-
-          let proposedContent = null;
-          if (typeof input.content === "string") {
-            proposedContent = input.content;
-          } else if (typeof input.oldString === "string" && typeof input.newString === "string") {
-            const diskContent = fs.existsSync(absTarget) ? fs.readFileSync(absTarget, "utf8") : snapEntry.rawContent;
-            if (diskContent.includes(input.oldString)) {
-              proposedContent = diskContent.replace(input.oldString, input.newString);
-            }
-          }
-
-          if (proposedContent !== null) {
-            const proposedContract = await extractSignatureContract(relTarget, proposedContent);
-            const diffs = diffSignatureContracts(snapEntry.contract, proposedContract, relTarget);
-            if (diffs.length > 0) {
-              console.log(
-                JSON.stringify({
-                  hookSpecificOutput: {
-                    hookEventName: "PreToolUse",
-                    permissionDecision: "deny",
-                    permissionDecisionReason:
-                      `PERMISSION_DENIED [AST Signature Freeze]: Test phase cannot alter production constructors or public signatures.\n` +
-                      diffs.join("\n") +
-                      `\nTest through the pre-agreed public seam, or extract a package-private/internal pure helper function without changing any class constructor.`,
-                  },
-                })
-              );
-              process.exit(0);
-            }
-          }
+    if (canonical === "Stop" && !active) {
+      const dirtyFiles = getWorkingTreeDirtyFiles(gitTop);
+      if (dirtyFiles.length > 0) {
+        const memAudit = auditDiffAgainstMemory({ repo: gitTop, changedFiles: dirtyFiles });
+        if (!memAudit.ok && checkStopBounceAllowed(gitTop, sessionId)) {
+          const reason =
+            `Project Memory Definition-of-Done check failed before completion:\n` +
+            memAudit.violations.join("\n");
+          console.log(
+            JSON.stringify({
+              decision: "block",
+              reason,
+              hookSpecificOutput: {
+                hookEventName: "Stop",
+                decision: "block",
+                reason,
+              },
+            })
+          );
+          process.exit(0);
         }
       }
-    }
-    process.exit(0);
-  }
-
-  // 2. PostToolUse / SubagentStop / Stop: verify disk state & auto-rollback any side-door constructor mutation!
-  if (/^(postToolUse|subagentStop|agentStop|stop)$/i.test(eventName)) {
-    const check = await runTestSignatureGuard({ repo: gitTop, restore: true });
-    if (!check.ok) {
-      console.log(
-        JSON.stringify({
-          decision: "block",
-          reason:
-            `AST Signature Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
-            check.violations.join("\n") +
-            `\nKeep all production constructors and public signatures untouched.`,
-        })
-      );
-      process.exit(0);
     }
   }
   process.exit(0);

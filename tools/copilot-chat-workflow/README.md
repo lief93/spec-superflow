@@ -1,6 +1,6 @@
-# Enterprise Copilot Chat Production Workflow (`Jira -> Zero-Defect PR`)
+# Universal Enterprise Production Workflow (`Jira -> Zero-Defect PR`)
 
-A zero-repo-pollution, deterministic production engineering workflow built natively for **VS Code Desktop GitHub Copilot Chat (`v1.123+`)**.
+A zero-repo-pollution, deterministic production engineering workflow running across **VS Code Desktop GitHub Copilot Chat (`v1.123+`)**, **OpenCode (`v1.14+`)**, **Claude Code**, **Cursor**, **Codex**, and **Antigravity**.
 
 Combines the empirical verification & context-isolation architecture of **`pstack`** with the deep-module OOP design, pre-agreed testing seams, and dual-axis blind review of **Matt Pocock's skills**, specifically hardened for legacy enterprise repositories.
 
@@ -17,6 +17,9 @@ Combines the empirical verification & context-isolation architecture of **`pstac
    - Enforces `<= 40` lines/business function (`<= 65` declarative UI), `<= 3` control-flow nesting, `<= 8` cyclomatic complexity, `<= 4` parameters, and forces the **Sprout Class** pattern whenever a `> 400`-line legacy file would otherwise grow by `> 30` lines.
 5. **Empirical Blast-Radius & Dual-Axis Blind Review:**
    - Runs live surface proofs (including zero-vision `figma-to-ui` dual pixel/SSIM gates for Figma tasks and red-to-green loop proofs for bugs), downstream blast-radius checks, `+`-line-only AI comment stripping, and parallel `spec-reviewer` + `standards-reviewer` (Fowler 12 OOP smells) blind reviews.
+6. **Claude-Style 5-Timing Layered Project Memory (`memory-engine.mjs` + `project-memory`):**
+   - Say a project convention once in plain language (e.g., Confluence string sync scripts, read-only files, UI/unit test mandates, `CHANGELOG.md` updates, UI tokens) and both **VS Code Copilot Hooks** (`~/.copilot/hooks/workflow-guards.json`) and **OpenCode Global Plugin** (`~/.config/opencode/plugins/enterprise-workflow.js`) share and enforce it across all 5 timings (`<=200`-line `MEMORY.md` session/subagent start index, per-turn `<=5` topic recall, 0-token-distance `read`/`edit` `<system-reminder>` injection + `block-write` physical denial, `/compact` survival, and pre-Stop / pre-PR `require-companion` diff audit) with **zero files added to the business repository**.
+   - Supports optional team-shared rules directory via `AGENT_TEAM_MEMORY_DIR` alongside per-developer project memory under `~/.agent-workflow/memory/`.
 
 ## Installation (100% Offline Intranet Ready)
 

@@ -17,6 +17,7 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 import { isTestFile } from "./pick-golden-refs.mjs";
 import { isSupportedAstFile, extractSignatureContract } from "./ast-engine.mjs";
+import { auditDiffAgainstMemory } from "./memory-engine.mjs";
 
 function parseArgs(argv) {
   const args = { repo: process.cwd(), base: "main" };
@@ -303,10 +304,19 @@ export async function runFinalDiffAudit({ repo, base = "main" }) {
     }
   }
 
+  // 5. Project Memory Rule Enforcement (`block-write` & `require-companion`)
+  const memAudit = auditDiffAgainstMemory({ repo: gitTop, base, changedFiles });
+  if (!memAudit.ok) {
+    for (const v of memAudit.violations) {
+      hardFailures.push(v);
+    }
+  }
+
   return {
     ok: hardFailures.length === 0,
     baseSha,
     changedFilesCount: changedFiles.length,
+    memoryRulesChecked: memAudit.checkedRules,
     hardFailures,
     legacyDeletionWarnings,
   };

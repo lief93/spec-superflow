@@ -1,0 +1,1038 @@
+#!/usr/bin/env node
+/**
+ * memory-engine.mjs
+ * Claude-Code-style Layered Project Memory & Path-Scoped Rule Engine (Zero Repo Pollution).
+ *
+ * Implements all 5 anti-forgetting timings shared across VS Code Copilot Chat, OpenCode,
+ * Claude Code, Cursor, Codex, and Antigravity:
+ *   1. Session / Subagent Start (`recall-session`):
+ *      Loads merged `MEMORY.md` index strictly capped at <= 200 lines / <= 25KB.
+ *   2. User Message Turn Recall (`recall-prompt`):
+ *      Selects <= 5 highest-scoring topic memories matching prompt keywords/paths/modules.
+ *   3. Just-in-Time File Read/Write Path Rule Injection & Blocking (`check-file`):
+ *      - `block-write`: Physically blocks direct manual edits to script-managed or frozen files
+ *        (e.g. Confluence-managed `strings.xml`) and instructs the agent which sync command to run.
+ *      - `advise` / `require-companion`: Appends `<system-reminder>` at 0-token distance whenever
+ *        a matching file path is read or edited (works identically in main agent & subagents).
+ *   4. Context Compaction Survival (`recall-compact`):
+ *      Re-injects active project rules during `/compact` so long sessions never lose constraints.
+ *   5. Pre-Stop & Pre-PR Diff Audit (`audit-diff`):
+ *      Verifies `require-companion` rules (e.g. touching `*Screen.kt` requires UI test or `CHANGELOG.md`)
+ *      and `block-write` script-provenance rules against actual `git diff`.
+ *
+ * Storage Layers (0 files inside target business repository):
+ *   - Global personal : <WORKFLOW_HOME>/memory/global/
+ *   - Team shared     : <TEAM_MEMORY_DIR>/projects/<projectSlug>/
+ *   - Project local   : <WORKFLOW_HOME>/memory/projects/<projectSlug>/
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execSync } from "node:child_process";
+
+export const MAX_INDEX_LINES = 200;
+export const MAX_INDEX_BYTES = 25_000;
+export const MAX_PROMPT_RECALL = 5;
+
+const WRITE_TOOL_RE =
+  /^(write|edit|multiedit|apply_patch|patch|write_file|edit_file|create_file|createfile|editfiles|edit_notebook|replacestringinfile|replace_string_in_file|multireplacestringinfile|multi_replace_string_in_file|insert_edit_into_file|notebook_edit)$/i;
+
+const READ_TOOL_RE =
+  /^(read|view|read_file|readfile|cat|open_file|get_file_contents)$/i;
+
+const BASH_TOOL_RE =
+  /^(bash|sh|zsh|run_command|run_in_terminal|runinterminal|terminal|shell|exec)$/i;
+
+export function getWorkflowHome() {
+  if (process.env.AGENT_WORKFLOW_HOME) {
+    return path.resolve(process.env.AGENT_WORKFLOW_HOME);
+  }
+  return path.join(os.homedir(), ".agent-workflow");
+}
+
+export function getTeamMemoryRoot() {
+  if (process.env.AGENT_TEAM_MEMORY_DIR) {
+    return path.resolve(process.env.AGENT_TEAM_MEMORY_DIR);
+  }
+  return path.join(getWorkflowHome(), "team-memory");
+}
+
+export function realPathSafe(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+export function getGitTopOrNull(repoDir) {
+  if (!repoDir) return null;
+  try {
+    const startDir = fs.existsSync(repoDir) && !fs.statSync(repoDir).isDirectory()
+      ? path.dirname(repoDir)
+      : repoDir;
+    const raw = execSync("git rev-parse --show-toplevel", {
+      cwd: startDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return raw ? realPathSafe(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes a stable project slug shared across git worktrees of the same repository.
+ * Prefers normalized `origin` remote `owner__repo`; falls back to git common-dir hash.
+ */
+export function resolveProjectSlug(repoDir) {
+  const gitTop = getGitTopOrNull(repoDir);
+  const baseDir = gitTop || realPathSafe(repoDir || process.cwd());
+
+  if (gitTop) {
+    try {
+      const remoteUrl = execSync("git config --get remote.origin.url", {
+        cwd: gitTop,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (remoteUrl) {
+        const cleaned = remoteUrl
+          .replace(/\.git$/i, "")
+          .replace(/^ssh:\/\/[^@]+@[^/]+\//i, "")
+          .replace(/^https?:\/\/(?:[^@]+@)?[^/]+\//i, "")
+          .replace(/^git@[^:]+:/i, "")
+          .replace(/[^a-zA-Z0-9._/-]+/g, "-")
+          .replace(/\//g, "__")
+          .toLowerCase();
+        if (cleaned) return cleaned;
+      }
+    } catch {}
+
+    // Fallback for local-only repos: use git-common-dir so all worktrees still share one slug!
+    try {
+      const commonRaw = execSync("git rev-parse --git-common-dir", {
+        cwd: gitTop,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      const absCommon = realPathSafe(path.resolve(gitTop, commonRaw));
+      const repoRootFromCommon = path.basename(absCommon) === ".git" ? path.dirname(absCommon) : absCommon;
+      const baseName = path.basename(repoRootFromCommon).replace(/[^a-zA-Z0-9._-]+/g, "-").toLowerCase();
+      const hash = crypto.createHash("sha1").update(repoRootFromCommon).digest("hex").slice(0, 8);
+      return `${baseName}-${hash}`;
+    } catch {}
+  }
+
+  const name = path.basename(baseDir).replace(/[^a-zA-Z0-9._-]+/g, "-").toLowerCase() || "workspace";
+  const hash = crypto.createHash("sha1").update(baseDir).digest("hex").slice(0, 8);
+  return `${name}-${hash}`;
+}
+
+export function getMemoryLayerDirs(repoDir) {
+  const wfHome = getWorkflowHome();
+  const teamRoot = getTeamMemoryRoot();
+  const slug = resolveProjectSlug(repoDir);
+  return {
+    slug,
+    globalDir: path.join(wfHome, "memory", "global"),
+    teamDir: path.join(teamRoot, "projects", slug),
+    projectDir: path.join(wfHome, "memory", "projects", slug),
+    stateDir: path.join(wfHome, "memory", "runtime-state", slug),
+  };
+}
+
+export function slugifyId(text) {
+  const ascii = String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (ascii && /^[a-z0-9-]+$/.test(ascii)) {
+    return ascii.slice(0, 48);
+  }
+  const hash = crypto.createHash("sha1").update(String(text || "rule")).digest("hex").slice(0, 8);
+  const prefix = String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+  return prefix ? `${prefix}-${hash}` : `rule-${hash}`;
+}
+
+/**
+ * Simple YAML-subset frontmatter serializer & parser (0 dependencies).
+ */
+export function serializeTopicMarkdown(topic) {
+  const fm = [
+    "---",
+    `id: ${JSON.stringify(topic.id)}`,
+    `title: ${JSON.stringify(topic.title)}`,
+    `type: ${JSON.stringify(topic.type || "feedback")}`,
+    `enforcement: ${JSON.stringify(topic.enforcement || "advise")}`,
+    `paths: ${JSON.stringify(topic.paths || [])}`,
+    `companionPaths: ${JSON.stringify(topic.companionPaths || [])}`,
+    `keywords: ${JSON.stringify(topic.keywords || [])}`,
+    `actionCommand: ${JSON.stringify(topic.actionCommand || "")}`,
+    `updatedAt: ${JSON.stringify(topic.updatedAt || new Date().toISOString())}`,
+    "---",
+    "",
+    String(topic.body || "").trim(),
+    "",
+  ];
+  return fm.join("\n");
+}
+
+function parseJsonOrScalar(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (
+    (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {}
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+export function parseTopicMarkdown(rawText, fallbackId = "note") {
+  const m = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!m) {
+    const firstLine = rawText.split(/\r?\n/).find((l) => l.trim()) || fallbackId;
+    return {
+      id: fallbackId,
+      title: firstLine.replace(/^#+\s*/, "").slice(0, 80),
+      type: "feedback",
+      enforcement: "advise",
+      paths: [],
+      companionPaths: [],
+      keywords: [],
+      actionCommand: "",
+      updatedAt: new Date(0).toISOString(),
+      body: rawText.trim(),
+    };
+  }
+  const meta = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = line.match(/^([a-zA-Z0-9_]+)\s*:\s*(.*)$/);
+    if (!kv) continue;
+    meta[kv[1]] = parseJsonOrScalar(kv[2]);
+  }
+  const toArr = (v) =>
+    Array.isArray(v)
+      ? v.map((x) => String(x).trim()).filter(Boolean)
+      : typeof v === "string" && v
+      ? v.split(",").map((x) => x.trim()).filter(Boolean)
+      : [];
+
+  return {
+    id: String(meta.id || fallbackId),
+    title: String(meta.title || fallbackId),
+    type: String(meta.type || "feedback"),
+    enforcement: String(meta.enforcement || "advise"),
+    paths: toArr(meta.paths),
+    companionPaths: toArr(meta.companionPaths),
+    keywords: toArr(meta.keywords),
+    actionCommand: String(meta.actionCommand || ""),
+    updatedAt: String(meta.updatedAt || new Date(0).toISOString()),
+    body: m[2].trim(),
+  };
+}
+
+/**
+ * Zero-dependency glob matcher supporting `**`, `*`, `?`, `{a,b}`, and basename patterns.
+ */
+export function globToRegExp(globPattern) {
+  let pat = String(globPattern || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!pat) return /^$/;
+
+  // Expand top-level `{a,b}` alternatives
+  const braceMatch = pat.match(/^(.*)\{([^{}]+)\}(.*)$/);
+  if (braceMatch) {
+    const [, pre, inner, post] = braceMatch;
+    const parts = inner.split(",").map((p) => globToRegExp(`${pre}${p.trim()}${post}`).source);
+    return new RegExp(`^(?:${parts.join("|")})$`);
+  }
+
+  // If pattern has no slash at all (e.g. `strings.xml` or `*Screen.kt`), match anywhere in path
+  if (!pat.includes("/")) {
+    pat = `**/${pat}`;
+  }
+
+  let rx = "";
+  for (let i = 0; i < pat.length; i++) {
+    const c = pat[i];
+    if (c === "*") {
+      if (pat[i + 1] === "*") {
+        if (pat[i + 2] === "/") {
+          rx += "(?:.+/)?";
+          i += 2;
+        } else {
+          rx += ".*";
+          i += 1;
+        }
+      } else {
+        rx += "[^/]*";
+      }
+    } else if (c === "?") {
+      rx += "[^/]";
+    } else if (/[.+^$()|[\]\\]/.test(c)) {
+      rx += "\\" + c;
+    } else {
+      rx += c;
+    }
+  }
+  return new RegExp(`^${rx}$`);
+}
+
+export function matchesAnyGlob(relFilePath, globs = []) {
+  if (!relFilePath || !Array.isArray(globs) || globs.length === 0) return false;
+  const norm = String(relFilePath).replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+  return globs.some((g) => globToRegExp(g).test(norm));
+}
+
+function enforcementRank(e) {
+  if (e === "block-write") return 3;
+  if (e === "require-companion") return 2;
+  return 1;
+}
+
+/**
+ * Rebuilds `MEMORY.md` in a layer directory strictly capped at <= 200 lines & <= 25KB
+ * (exact Claude Code `memdir` entrypoint contract).
+ */
+export function rebuildLayerIndex(layerDir) {
+  const topicsDir = path.join(layerDir, "topics");
+  if (!fs.existsSync(topicsDir)) return { count: 0, lines: 0 };
+
+  const files = fs.readdirSync(topicsDir).filter((f) => f.endsWith(".md"));
+  const topics = files.map((f) =>
+    parseTopicMarkdown(fs.readFileSync(path.join(topicsDir, f), "utf8"), f.replace(/\.md$/, ""))
+  );
+
+  topics.sort((a, b) => {
+    const r = enforcementRank(b.enforcement) - enforcementRank(a.enforcement);
+    if (r !== 0) return r;
+    return String(b.updatedAt).localeCompare(String(a.updatedAt));
+  });
+
+  const headerLines = [
+    "# Project Memory Index",
+    "<!-- Auto-generated index capped at <=200 lines / 25KB. Topic details live in topics/*.md -->",
+    "",
+  ];
+  const lines = [...headerLines];
+  let byteLen = Buffer.byteLength(lines.join("\n"), "utf8");
+  let omitted = 0;
+
+  for (const t of topics) {
+    const badge =
+      t.enforcement === "block-write"
+        ? "[BLOCK-WRITE] "
+        : t.enforcement === "require-companion"
+        ? "[COMPANION-REQ] "
+        : "";
+    const pathHint = t.paths.length > 0 ? ` (paths: \`${t.paths.slice(0, 2).join(", ")}\`)` : "";
+    const cmdHint = t.actionCommand ? ` -> cmd: \`${t.actionCommand}\`` : "";
+    const entry = `- ${badge}[${t.title}](topics/${t.id}.md)${pathHint}${cmdHint}`;
+    const entryBytes = Buffer.byteLength(entry + "\n", "utf8");
+
+    if (lines.length + 2 >= MAX_INDEX_LINES || byteLen + entryBytes + 120 > MAX_INDEX_BYTES) {
+      omitted++;
+      continue;
+    }
+    lines.push(entry);
+    byteLen += entryBytes;
+  }
+
+  if (omitted > 0) {
+    lines.push(`- _(${omitted} additional lower-priority topic(s) indexed on disk under \`topics/\`)_`);
+  }
+
+  const out = lines.join("\n") + "\n";
+  fs.mkdirSync(layerDir, { recursive: true });
+  fs.writeFileSync(path.join(layerDir, "MEMORY.md"), out, "utf8");
+  return { count: topics.length, lines: lines.length, omitted };
+}
+
+function loadLayerTopics(layerDir, scopeName) {
+  const topicsDir = path.join(layerDir, "topics");
+  if (!fs.existsSync(topicsDir)) return [];
+  return fs
+    .readdirSync(topicsDir)
+    .filter((f) => f.endsWith(".md"))
+    .map((f) => ({
+      ...parseTopicMarkdown(fs.readFileSync(path.join(topicsDir, f), "utf8"), f.replace(/\.md$/, "")),
+      scope: scopeName,
+      filePath: path.join(topicsDir, f),
+    }));
+}
+
+/**
+ * Loads and merges `global` -> `team` -> `project` topics (later scope overrides same `id`).
+ */
+export function loadMergedMemories(repoDir) {
+  const dirs = getMemoryLayerDirs(repoDir);
+  const byId = new Map();
+  for (const t of loadLayerTopics(dirs.globalDir, "global")) byId.set(t.id, t);
+  for (const t of loadLayerTopics(dirs.teamDir, "team")) byId.set(t.id, t);
+  for (const t of loadLayerTopics(dirs.projectDir, "project")) byId.set(t.id, t);
+
+  const merged = [...byId.values()].sort((a, b) => {
+    const r = enforcementRank(b.enforcement) - enforcementRank(a.enforcement);
+    if (r !== 0) return r;
+    return String(b.updatedAt).localeCompare(String(a.updatedAt));
+  });
+  return { dirs, topics: merged };
+}
+
+function autoExtractKeywords(title, body, paths = []) {
+  const raw = `${title} ${body} ${paths.join(" ")}`.toLowerCase();
+  const tokens = new Set();
+  for (const m of raw.matchAll(/[a-z][a-z0-9_.-]{2,}|[\u4e00-\u9fa5]{2,6}/g)) {
+    const w = m[0];
+    if (!/^(the|and|for|with|from|that|this|must|never|always|when|file|files|code|run|use)$/.test(w)) {
+      tokens.add(w);
+    }
+  }
+  return [...tokens].slice(0, 20);
+}
+
+/**
+ * Records or updates a durable memory rule ("Say once, remember forever").
+ */
+export function rememberMemory({
+  repo = process.cwd(),
+  scope = "project",
+  id = "",
+  title,
+  type = "feedback",
+  enforcement = "advise",
+  paths = [],
+  companionPaths = [],
+  keywords = [],
+  actionCommand = "",
+  body = "",
+}) {
+  if (!title && !body) {
+    throw new Error("rememberMemory requires at least --title or --body");
+  }
+  const cleanTitle = String(title || body.split(/\r?\n/)[0]).trim().slice(0, 120);
+  const cleanId = id ? slugifyId(id) : slugifyId(cleanTitle);
+  const dirs = getMemoryLayerDirs(repo);
+  const targetDir =
+    scope === "global" ? dirs.globalDir : scope === "team" ? dirs.teamDir : dirs.projectDir;
+
+  const normPaths = Array.isArray(paths)
+    ? paths
+    : String(paths || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+  const normCompanion = Array.isArray(companionPaths)
+    ? companionPaths
+    : String(companionPaths || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+  const explicitKw = Array.isArray(keywords)
+    ? keywords
+    : String(keywords || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+  const mergedKeywords = [
+    ...new Set([...explicitKw.map((k) => k.toLowerCase()), ...autoExtractKeywords(cleanTitle, body, normPaths)]),
+  ].slice(0, 24);
+
+  const topic = {
+    id: cleanId,
+    title: cleanTitle,
+    type,
+    enforcement,
+    paths: normPaths,
+    companionPaths: normCompanion,
+    keywords: mergedKeywords,
+    actionCommand: String(actionCommand || "").trim(),
+    updatedAt: new Date().toISOString(),
+    body: String(body || cleanTitle).trim(),
+  };
+
+  const topicsDir = path.join(targetDir, "topics");
+  fs.mkdirSync(topicsDir, { recursive: true });
+  const topicPath = path.join(topicsDir, `${cleanId}.md`);
+  fs.writeFileSync(topicPath, serializeTopicMarkdown(topic), "utf8");
+  const indexStats = rebuildLayerIndex(targetDir);
+
+  return {
+    ok: true,
+    projectSlug: dirs.slug,
+    scope,
+    topicPath,
+    topic,
+    indexStats,
+  };
+}
+
+export function forgetMemory({ repo = process.cwd(), scope = "project", id }) {
+  if (!id) throw new Error("forgetMemory requires --id");
+  const dirs = getMemoryLayerDirs(repo);
+  const targetDir =
+    scope === "global" ? dirs.globalDir : scope === "team" ? dirs.teamDir : dirs.projectDir;
+  const topicPath = path.join(targetDir, "topics", `${id}.md`);
+  let removed = false;
+  if (fs.existsSync(topicPath)) {
+    fs.unlinkSync(topicPath);
+    removed = true;
+  }
+  const indexStats = rebuildLayerIndex(targetDir);
+  return { ok: true, removed, id, scope, indexStats };
+}
+
+function formatTopicCard(t) {
+  const parts = [`- **[${t.id}] ${t.title}** (${t.scope}, ${t.enforcement})`];
+  if (t.paths.length > 0) parts.push(`  Applies to paths: \`${t.paths.join("`, `")}\``);
+  if (t.companionPaths.length > 0) parts.push(`  Required companion changes: \`${t.companionPaths.join("`, `")}\``);
+  if (t.actionCommand) parts.push(`  Required command/script: \`${t.actionCommand}\``);
+  if (t.body && t.body !== t.title) {
+    parts.push(`  Rule: ${t.body.replace(/\r?\n/g, " ")}`);
+  }
+  return parts.join("\n");
+}
+
+/**
+ * Timing 1: Session / Subagent Start (<200 lines / <25KB).
+ */
+export function recallSession({ repo = process.cwd() } = {}) {
+  const { dirs, topics } = loadMergedMemories(repo);
+  const lines = [
+    `<project-memory project="${dirs.slug}">`,
+    `Persist new/corrected durable project norms immediately with: node "${path.join(
+      getWorkflowHome(),
+      "scripts",
+      "memory-engine.mjs"
+    )}" --mode=remember --repo "${getGitTopOrNull(repo) || repo}" --title "..." --paths "..." --enforcement advise|block-write|require-companion --command "..." --body "..."`,
+  ];
+
+  if (topics.length === 0) {
+    lines.push("Active project rules: (none recorded yet)");
+    lines.push("</project-memory>");
+    return { slug: dirs.slug, count: 0, context: lines.join("\n") };
+  }
+
+  lines.push(`Active project rules (${topics.length}):`);
+  let byteLen = Buffer.byteLength(lines.join("\n"), "utf8");
+  for (const t of topics) {
+    const tag =
+      t.enforcement === "block-write"
+        ? "[BLOCK-WRITE] "
+        : t.enforcement === "require-companion"
+        ? "[COMPANION-REQ] "
+        : "[RULE] ";
+    const pathInfo = t.paths.length ? ` | paths: ${t.paths.slice(0, 3).join(", ")}` : "";
+    const cmdInfo = t.actionCommand ? ` | script: ${t.actionCommand}` : "";
+    const compInfo = t.companionPaths.length ? ` | requires: ${t.companionPaths.join(", ")}` : "";
+    const row = `- ${tag}${t.title}${pathInfo}${cmdInfo}${compInfo}`;
+    const rowBytes = Buffer.byteLength(row + "\n", "utf8");
+    if (lines.length + 2 >= MAX_INDEX_LINES || byteLen + rowBytes + 64 > MAX_INDEX_BYTES) break;
+    lines.push(row);
+    byteLen += rowBytes;
+  }
+  lines.push("</project-memory>");
+  return { slug: dirs.slug, count: topics.length, context: lines.join("\n") };
+}
+
+/**
+ * Timing 2: User Message Turn Side-Recall (<= 5 relevant topic cards).
+ */
+export function recallForPrompt({ repo = process.cwd(), prompt = "", sessionId = "" } = {}) {
+  const text = String(prompt || "").toLowerCase().trim();
+  if (!text) return { matched: [], reminder: "" };
+  const { dirs, topics } = loadMergedMemories(repo);
+  if (topics.length === 0) return { matched: [], reminder: "" };
+
+  const scored = [];
+  for (const t of topics) {
+    let score = 0;
+    for (const kw of t.keywords || []) {
+      const k = kw.toLowerCase();
+      if (k.length >= 2 && text.includes(k)) score += 3;
+    }
+    for (const p of t.paths || []) {
+      const base = path.basename(p).replace(/\*/g, "").toLowerCase();
+      if (base.length >= 3 && text.includes(base)) score += 5;
+    }
+    if (t.enforcement === "block-write" && score > 0) score += 2;
+    if (score > 0) scored.push({ topic: t, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  let chosen = scored.slice(0, MAX_PROMPT_RECALL).map((s) => s.topic);
+
+  if (sessionId && chosen.length > 0) {
+    const seen = readSessionSeenSet(dirs.stateDir, sessionId, "prompt");
+    chosen = chosen.filter((t) => !seen.has(`${t.id}:${t.updatedAt}`));
+    if (chosen.length > 0) {
+      for (const t of chosen) seen.add(`${t.id}:${t.updatedAt}`);
+      writeSessionSeenSet(dirs.stateDir, sessionId, "prompt", seen);
+    }
+  }
+
+  if (chosen.length === 0) return { matched: [], reminder: "" };
+
+  const reminder = [
+    "<system-reminder>",
+    `Relevant project memory for this request (${dirs.slug}):`,
+    ...chosen.map(formatTopicCard),
+    "</system-reminder>",
+  ].join("\n");
+
+  return { matched: chosen.map((c) => c.id), reminder };
+}
+
+function toRepoRelative(repoDir, targetFile) {
+  if (!targetFile) return "";
+  const gitTop = getGitTopOrNull(repoDir) || realPathSafe(repoDir);
+  const abs = path.isAbsolute(targetFile)
+    ? realPathSafe(targetFile)
+    : realPathSafe(path.resolve(gitTop, targetFile));
+  const rel = path.relative(gitTop, abs).replace(/\\/g, "/");
+  if (rel.startsWith("..")) return "";
+  return rel;
+}
+
+function readSessionSeenSet(stateDir, sessionId, bucket) {
+  try {
+    const f = path.join(stateDir, `seen-${slugifyId(sessionId)}-${bucket}.json`);
+    if (!fs.existsSync(f)) return new Set();
+    return new Set(JSON.parse(fs.readFileSync(f, "utf8")));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSessionSeenSet(stateDir, sessionId, bucket, set) {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    const f = path.join(stateDir, `seen-${slugifyId(sessionId)}-${bucket}.json`);
+    fs.writeFileSync(f, JSON.stringify([...set]), "utf8");
+  } catch {}
+}
+
+export function recordApprovedSyncCommand({ repo = process.cwd(), commandLine = "" }) {
+  if (!commandLine) return { recorded: [] };
+  const { dirs, topics } = loadMergedMemories(repo);
+  const recorded = [];
+  for (const t of topics) {
+    if (!t.actionCommand) continue;
+    const cmdTrim = t.actionCommand.trim();
+    const scriptBase = path.basename(cmdTrim.split(/\s+/)[0]);
+    if (commandLine.includes(cmdTrim) || (scriptBase.length >= 4 && commandLine.includes(scriptBase))) {
+      recorded.push(t.id);
+    }
+  }
+  if (recorded.length > 0) {
+    fs.mkdirSync(dirs.stateDir, { recursive: true });
+    const stampFile = path.join(dirs.stateDir, "synced-commands.json");
+    let prev = {};
+    if (fs.existsSync(stampFile)) {
+      try {
+        prev = JSON.parse(fs.readFileSync(stampFile, "utf8"));
+      } catch {}
+    }
+    const now = new Date().toISOString();
+    for (const id of recorded) prev[id] = now;
+    fs.writeFileSync(stampFile, JSON.stringify(prev, null, 2), "utf8");
+  }
+  return { recorded };
+}
+
+function getRecordedSyncStamps(stateDir) {
+  const stampFile = path.join(stateDir, "synced-commands.json");
+  if (!fs.existsSync(stampFile)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(stampFile, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Timing 3: File Read/Write Just-in-Time Path Rule Injection & Hard Blocking.
+ */
+export function checkFileAccess({
+  repo = process.cwd(),
+  event = "before",
+  toolName = "",
+  targetFile = "",
+  commandLine = "",
+  sessionId = "",
+}) {
+  if (BASH_TOOL_RE.test(toolName) && commandLine) {
+    if (event === "after") {
+      const syncRes = recordApprovedSyncCommand({ repo, commandLine });
+      return { ok: true, decision: "allow", reminder: "", syncedRules: syncRes.recorded };
+    }
+    return { ok: true, decision: "allow", reminder: "", matchedRules: [] };
+  }
+
+  const isWrite = WRITE_TOOL_RE.test(toolName);
+  const isRead = READ_TOOL_RE.test(toolName);
+  if (!isWrite && !isRead) {
+    return { ok: true, decision: "allow", reminder: "", matchedRules: [] };
+  }
+
+  const relFile = toRepoRelative(repo, targetFile);
+  if (!relFile) {
+    return { ok: true, decision: "allow", reminder: "", matchedRules: [] };
+  }
+
+  const { dirs, topics } = loadMergedMemories(repo);
+  const matched = topics.filter((t) => t.paths.length > 0 && matchesAnyGlob(relFile, t.paths));
+  if (matched.length === 0) {
+    return { ok: true, decision: "allow", reminder: "", matchedRules: [] };
+  }
+
+  // 1. Hard-block direct write/edit tools on `block-write` paths!
+  if (event === "before") {
+    if (isWrite) {
+      const blockers = matched.filter((t) => t.enforcement === "block-write");
+      if (blockers.length > 0) {
+        const reasons = blockers.map((b) => {
+          const cmdMsg = b.actionCommand
+            ? `\nRequired action: Run \`${b.actionCommand}\` instead of manually editing '${relFile}'.`
+            : `\n'${relFile}' is marked read-only in project memory.`;
+          return `[PROJECT_MEMORY_BLOCK_WRITE: ${b.id}] ${b.title}\n${b.body}${cmdMsg}`;
+        });
+        return {
+          ok: false,
+          decision: "deny",
+          relFile,
+          reason: reasons.join("\n\n"),
+          matchedRules: blockers.map((b) => b.id),
+        };
+      }
+    }
+    // Reminder injection happens strictly on `event === "after"` so `before` never pre-consumes session dedup!
+    return {
+      ok: true,
+      decision: "allow",
+      relFile,
+      reminder: "",
+      matchedRules: matched.map((m) => m.id),
+    };
+  }
+
+  // 2. Inject `<system-reminder>` at 0-token distance on matching read/write!
+  let toInject = matched;
+  if (sessionId && isRead) {
+    // Deduplicate repeated reads of the exact same rule+file in the same session,
+    // while ALWAYS injecting on write/edit so constraints stay at 0-token distance during mutation.
+    const seen = readSessionSeenSet(dirs.stateDir, sessionId, "file");
+    toInject = matched.filter((t) => !seen.has(`${relFile}:${t.id}:${t.updatedAt}`));
+    if (toInject.length > 0) {
+      for (const t of toInject) seen.add(`${relFile}:${t.id}:${t.updatedAt}`);
+      writeSessionSeenSet(dirs.stateDir, sessionId, "file", seen);
+    }
+  }
+
+  if (toInject.length === 0) {
+    return { ok: true, decision: "allow", relFile, reminder: "", matchedRules: matched.map((m) => m.id) };
+  }
+
+  const reminder = [
+    "<system-reminder>",
+    `Project memory rules matched for '${relFile}':`,
+    ...toInject.map(formatTopicCard),
+    "</system-reminder>",
+  ].join("\n");
+
+  return {
+    ok: true,
+    decision: "allow",
+    relFile,
+    reminder,
+    matchedRules: toInject.map((m) => m.id),
+  };
+}
+
+/**
+ * Timing 4: Context Compaction Survival (`PreCompact` / `experimental.session.compacting`).
+ */
+export function recallForCompaction({ repo = process.cwd() } = {}) {
+  const { dirs, topics } = loadMergedMemories(repo);
+  if (topics.length === 0) return { count: 0, context: "" };
+  const lines = [
+    `<project-memory-compaction-anchor project="${dirs.slug}">`,
+    "CRITICAL: Preserve and obey all active project conventions below across context compaction:",
+    ...topics.slice(0, 30).map(formatTopicCard),
+    "</project-memory-compaction-anchor>",
+  ];
+  return { count: topics.length, context: lines.join("\n") };
+}
+
+function getChangedFilesAgainstBase(gitTop, base = "main") {
+  let baseSha = "HEAD";
+  for (const ref of [base, "origin/main", "main", "master", "HEAD~1", "HEAD"]) {
+    if (!ref) continue;
+    try {
+      execSync(`git rev-parse --verify ${ref}`, { cwd: gitTop, stdio: "ignore" });
+      try {
+        baseSha = execSync(`git merge-base ${ref} HEAD`, {
+          cwd: gitTop,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+      } catch {
+        baseSha = ref;
+      }
+      break;
+    } catch {}
+  }
+
+  const diffCommittedAndWorktree = execSync(`git diff --name-only ${baseSha} --`, {
+    cwd: gitTop,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  })
+    .split(/\r?\n/)
+    .filter(Boolean);
+  const staged = execSync("git diff --cached --name-only", {
+    cwd: gitTop,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  })
+    .split(/\r?\n/)
+    .filter(Boolean);
+  const untracked = execSync("git ls-files --others --exclude-standard", {
+    cwd: gitTop,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  })
+    .split(/\r?\n/)
+    .filter(Boolean);
+
+  return [...new Set([...diffCommittedAndWorktree, ...staged, ...untracked])];
+}
+
+/**
+ * Timing 5: Deterministic Diff Audit against `block-write` & `require-companion` rules.
+ */
+export function auditDiffAgainstMemory({ repo = process.cwd(), base = "main", changedFiles = null } = {}) {
+  const gitTop = getGitTopOrNull(repo);
+  if (!gitTop) return { ok: true, violations: [], checkedRules: 0 };
+
+  const { dirs, topics } = loadMergedMemories(gitTop);
+  const enforceable = topics.filter(
+    (t) => t.enforcement === "block-write" || t.enforcement === "require-companion"
+  );
+  if (enforceable.length === 0) {
+    return { ok: true, violations: [], checkedRules: 0 };
+  }
+
+  const files = Array.isArray(changedFiles) ? changedFiles : getChangedFilesAgainstBase(gitTop, base);
+  if (files.length === 0) {
+    return { ok: true, violations: [], checkedRules: enforceable.length };
+  }
+
+  const syncStamps = getRecordedSyncStamps(dirs.stateDir);
+  const violations = [];
+
+  for (const rule of enforceable) {
+    const triggerGlobs = rule.paths.length > 0 ? rule.paths : ["**"];
+    const triggeredBy = files.filter((f) => matchesAnyGlob(f, triggerGlobs));
+    if (triggeredBy.length === 0) continue;
+
+    if (rule.enforcement === "block-write") {
+      if (rule.actionCommand && syncStamps[rule.id]) {
+        continue; // Legitimately updated by running the approved sync script!
+      }
+      const fixHint = rule.actionCommand
+        ? `Revert manual edits and run \`${rule.actionCommand}\` instead.`
+        : `Revert modifications to read-only path(s).`;
+      violations.push(
+        `[MEMORY_BLOCK_WRITE_VIOLATION: ${rule.id}] '${triggeredBy.join(", ")}' matched protected rule "${
+          rule.title
+        }". ${rule.body} ${fixHint}`
+      );
+    } else if (rule.enforcement === "require-companion" && rule.companionPaths.length > 0) {
+      // Exclude the trigger files themselves unless they also match a distinct companion pattern
+      const hasCompanion = files.some((f) => matchesAnyGlob(f, rule.companionPaths));
+      if (!hasCompanion) {
+        const cmdHint = rule.actionCommand ? ` (Verification command: \`${rule.actionCommand}\`)` : "";
+        violations.push(
+          `[MEMORY_COMPANION_REQUIRED: ${rule.id}] Changed '${triggeredBy.join(
+            ", "
+          )}' under rule "${rule.title}", which requires companion update matching [${rule.companionPaths.join(
+            ", "
+          )}], but none was found in diff. ${rule.body}${cmdHint}`
+        );
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    projectSlug: dirs.slug,
+    checkedRules: enforceable.length,
+    violations,
+  };
+}
+
+/**
+ * Extracts target file path or bash command from heterogeneous tool inputs
+ * across VS Code Copilot Chat, OpenCode, Claude Code, and Cursor.
+ */
+export function extractToolTarget(toolName, toolInput = {}) {
+  if (!toolInput || typeof toolInput !== "object") return { targetFile: "", commandLine: "" };
+  const targetFile =
+    toolInput.filePath ||
+    toolInput.file_path ||
+    toolInput.path ||
+    toolInput.targetFile ||
+    toolInput.uri ||
+    (Array.isArray(toolInput.files) && typeof toolInput.files[0] === "string" ? toolInput.files[0] : "") ||
+    "";
+
+  // OpenCode `apply_patch` passes `patchText` with `*** Update File: path` / `*** Add File: path`
+  let patchTarget = "";
+  if (!targetFile && typeof toolInput.patchText === "string") {
+    const m = toolInput.patchText.match(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/m);
+    if (m) patchTarget = m[1].trim();
+  }
+
+  const commandLine =
+    toolInput.command ||
+    toolInput.commandLine ||
+    toolInput.cmd ||
+    "";
+
+  return {
+    targetFile: String(targetFile || patchTarget || "").replace(/^file:\/\//, ""),
+    commandLine: String(commandLine || ""),
+  };
+}
+
+function parseCliArgs(argv) {
+  const args = {
+    mode: "list",
+    repo: process.cwd(),
+    scope: "project",
+    id: "",
+    title: "",
+    type: "feedback",
+    enforcement: "advise",
+    paths: "",
+    companionPaths: "",
+    keywords: "",
+    command: "",
+    body: "",
+    prompt: "",
+    event: "before",
+    tool: "",
+    file: "",
+    sessionId: "",
+    base: "main",
+  };
+  for (let i = 2; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--mode=")) args.mode = a.slice(7);
+    else if (a === "--mode" && argv[i + 1]) args.mode = argv[++i];
+    else if (a === "--repo" && argv[i + 1]) args.repo = path.resolve(argv[++i]);
+    else if (a === "--scope" && argv[i + 1]) args.scope = argv[++i];
+    else if (a === "--id" && argv[i + 1]) args.id = argv[++i];
+    else if (a === "--title" && argv[i + 1]) args.title = argv[++i];
+    else if (a === "--type" && argv[i + 1]) args.type = argv[++i];
+    else if (a === "--enforcement" && argv[i + 1]) args.enforcement = argv[++i];
+    else if (a === "--paths" && argv[i + 1]) args.paths = argv[++i];
+    else if ((a === "--companion" || a === "--companion-paths") && argv[i + 1]) args.companionPaths = argv[++i];
+    else if (a === "--keywords" && argv[i + 1]) args.keywords = argv[++i];
+    else if ((a === "--command" || a === "--action-command") && argv[i + 1]) args.command = argv[++i];
+    else if (a === "--body" && argv[i + 1]) args.body = argv[++i];
+    else if (a === "--prompt" && argv[i + 1]) args.prompt = argv[++i];
+    else if (a === "--event" && argv[i + 1]) args.event = argv[++i];
+    else if (a === "--tool" && argv[i + 1]) args.tool = argv[++i];
+    else if (a === "--file" && argv[i + 1]) args.file = argv[++i];
+    else if (a === "--session-id" && argv[i + 1]) args.sessionId = argv[++i];
+    else if (a === "--base" && argv[i + 1]) args.base = argv[++i];
+  }
+  return args;
+}
+
+async function main() {
+  const args = parseCliArgs(process.argv);
+  if (args.mode === "remember") {
+    const res = rememberMemory({
+      repo: args.repo,
+      scope: args.scope,
+      id: args.id,
+      title: args.title,
+      type: args.type,
+      enforcement: args.enforcement,
+      paths: args.paths,
+      companionPaths: args.companionPaths,
+      keywords: args.keywords,
+      actionCommand: args.command,
+      body: args.body,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (args.mode === "forget") {
+    console.log(JSON.stringify(forgetMemory({ repo: args.repo, scope: args.scope, id: args.id }), null, 2));
+    return;
+  }
+  if (args.mode === "list") {
+    const { dirs, topics } = loadMergedMemories(args.repo);
+    console.log(JSON.stringify({ ok: true, projectSlug: dirs.slug, dirs, count: topics.length, topics }, null, 2));
+    return;
+  }
+  if (args.mode === "recall-session") {
+    console.log(JSON.stringify(recallSession({ repo: args.repo }), null, 2));
+    return;
+  }
+  if (args.mode === "recall-prompt") {
+    console.log(
+      JSON.stringify(recallForPrompt({ repo: args.repo, prompt: args.prompt, sessionId: args.sessionId }), null, 2)
+    );
+    return;
+  }
+  if (args.mode === "check-file") {
+    const res = checkFileAccess({
+      repo: args.repo,
+      event: args.event,
+      toolName: args.tool,
+      targetFile: args.file,
+      commandLine: args.command,
+      sessionId: args.sessionId,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 2);
+  }
+  if (args.mode === "recall-compact") {
+    console.log(JSON.stringify(recallForCompaction({ repo: args.repo }), null, 2));
+    return;
+  }
+  if (args.mode === "audit-diff") {
+    const res = auditDiffAgainstMemory({ repo: args.repo, base: args.base });
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 1);
+  }
+  if (args.mode === "record-sync") {
+    console.log(JSON.stringify(recordApprovedSyncCommand({ repo: args.repo, commandLine: args.command }), null, 2));
+    return;
+  }
+  console.error(`Unknown --mode=${args.mode}`);
+  process.exit(1);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main();
+}
