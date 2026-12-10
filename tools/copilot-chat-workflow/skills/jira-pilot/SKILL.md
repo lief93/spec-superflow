@@ -39,6 +39,7 @@ Spawn a **read-only subagent** instructed to follow [`roles/scout.md`](roles/sco
 
 ### Stage 3: Physically Separated Implementation & Signature-Frozen Unit Testing
 1. **Stage 3a — Production Implementation Only (`roles/impl-worker.md`):**
+   - If currently on `main` / `master` / `develop`, cut a clean branch first (`git checkout -b feat/<issue-key-lowercase>` or `fix/<issue-key-lowercase>`) so local `main` remains untouched.
    - Spawn a fresh coding subagent. Write **only production code** (`0` unit test edits; if Figma URLs exist, run `figma-to-ui` dual gates).
    - Compile/typecheck green, then run:
      ```bash
