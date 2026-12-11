@@ -25,8 +25,18 @@ import os from "node:os";
 import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { detectAndroidNamespace } from "./discover-ui-kit.mjs";
 import { getWorkflowHome } from "./memory-engine.mjs";
+
+export function detectAndroidNamespace(gitTop) {
+  for (const rel of ["app/build.gradle", "app/build.gradle.kts"]) {
+    const p = path.join(gitTop, rel);
+    if (!fs.existsSync(p)) continue;
+    const txt = fs.readFileSync(p, "utf8");
+    const m = txt.match(/\bnamespace\s*[= ]\s*['"]([^'"]+)['"]/);
+    if (m) return m[1].trim();
+  }
+  return "";
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -47,7 +47,7 @@ Convert a Figma frame into clean, responsive, data-driven UI code verified again
 3. **Implement UI**: Write clean, modular, responsive screen code with private helpers/colors to avoid symbol clashes.
 4. **Render Real Screenshot**:
    - **Greenfield Android (repo already has Paparazzi)**: `./gradlew :app:recordPaparazziDebug --tests <TestClass>`
-   - **Existing/Legacy Android Repo (Zero `build.gradle` Pollution!)**: Do **NOT** add Paparazzi/Roborazzi to the business repository's `build.gradle`! Split the pure visual screen into stateless `<Feature>Content.kt` (using the repo's `R.string.*` across all `res/values*/strings.xml` locales, `R.drawable.*`, and named semantic top-level Color tokens; zero Hilt/Navigation imports inside `<Feature>Content.kt`), and run the external snapshot & dual-gate bridge:
+   - **Existing Android Repo without Paparazzi**: Split the pure visual screen into stateless `<Feature>Content.kt` (matching the repository's own string/resource/theme conventions, with no ViewModel/DI/Navigation coupling inside `<Feature>Content.kt`), and run the external snapshot & dual-gate bridge:
      ```bash
      node ~/.agent-workflow/scripts/legacy-compose-snapshot.mjs \
        --repo <repoRoot> \

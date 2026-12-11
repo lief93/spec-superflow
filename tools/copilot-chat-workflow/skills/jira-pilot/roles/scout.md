@@ -13,15 +13,12 @@ You explore the ticket and codebase in read-only mode so the main coordinator th
    - Identify the target module/directory that owns the behavior (stay strictly inside the repository source tree; never scan `~/.gradle/caches`, `~/.m2`, or binary `.aar`/`.jar` caches).
    - Read the entry points, data flow, and recent `git log -n 5 -p -- <file>` on lines you expect to touch so you know *why* existing guards or odd branches exist before anyone proposes touching them.
 
-3. **Extract Git-Recency Golden Reference Pairs & Legacy UI-Kit (Deterministic):**
+3. **Extract Git-Recency Golden Reference Pairs (Deterministic):**
    - Run:
      `node ~/.agent-workflow/scripts/pick-golden-refs.mjs --repo . --target "<target-module-dir>"`
-   - If the ticket includes a Figma URL or UI screen work, ALSO run:
-     `node ~/.agent-workflow/scripts/discover-ui-kit.mjs --repo .`
-     to inventory existing shared UI components (`uicomponent/`), theme tokens, multi-locale `strings.xml` files requiring key parity, and the project's ViewModel/Environment/DI/NavHost architecture.
-   - Read the top 1–2 `goldenReferences` (`productionFile` + `companionTestFile`) to extract the team's **current** reviewed standards:
-     - How dependencies are wired (`@HiltViewModel` / `@Inject` / `@Autowired` / constructor style);
-     - How state, errors, and domain models are structured;
+   - Read the top 1–2 `goldenReferences` (`productionFile` + `companionTestFile`, plus sibling files in that same feature slice when doing feature/UI work) to observe the team's **current** reviewed standards directly from real code:
+     - Feature file layout, DI/wiring style, state/error modeling, and navigation registration;
+     - For UI work: how existing screens handle copy/strings (inline literals vs resource files vs custom i18n wrapper), theme/color tokens, and shared UI components;
      - How companion unit tests instantiate and assert behavior **without** mutating constructors.
 
 4. **Triage Requirement Completeness (Blind-Spot Check):**

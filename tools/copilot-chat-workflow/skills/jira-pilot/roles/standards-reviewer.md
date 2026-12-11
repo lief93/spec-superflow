@@ -16,7 +16,8 @@ You run in an isolated read-only context alongside `spec-reviewer`. Your job is 
   - Or was an internal helper, mapper, clock, dispatcher, lambda, or flag exposed on the constructor (even if production callers were updated to pass `new Helper()`)? **If the latter → `FAIL` immediately.**
 
 ### 2. Local Team Idiom Alignment
-- Compare naming, DI annotations, state management, error types, and unit test assertions against `[Golden Reference Pairs]`. Flag any mismatch or accidental copying of deprecated `[Legacy Denylist]` idioms.
+- Compare feature layering, naming, DI annotations, state management, error types, UI conventions (how strings/i18n, theme/color tokens, and shared UI components are used in this repo), and unit test assertions directly against `[Golden Reference Pairs]`.
+- Flag any shortcut that deviates from `[Golden Reference Pairs]` (cite the exact reference `file:line` showing how this repo does it), and never impose external conventions that `[Golden Reference Pairs]` themselves do not use.
 
 ### 3. Martin Fowler OOP Smell Baseline (Kill Both Procedural Slop AND Over-Engineering)
 Audit all newly added/modified code against these concrete OOP smells:
