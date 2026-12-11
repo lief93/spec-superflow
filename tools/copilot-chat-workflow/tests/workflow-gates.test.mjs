@@ -24,6 +24,14 @@ import {
   resolveProjectSlug,
 } from "../scripts/memory-engine.mjs";
 import { EnterpriseWorkflowPlugin } from "../plugins/opencode/enterprise-workflow.js";
+import {
+  assertStrictBlinding,
+  gradeLayer2CodeShape,
+  analyzeOpenCodeTranscripts,
+  gradeLayer3Transcript,
+  computePassMetrics,
+} from "../eval/graders.mjs";
+import { ENTERPRISE_TRAP_CASES } from "../eval/cases.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -713,6 +721,132 @@ test("8. OpenCode Global Plugin shares the exact same memory store across all 5 
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
+  }
+});
+
+test("9. 3-Layer Eval Graders enforce strict pstack blinding, RED-first transcript ordering, ambiguity stop-and-ask, and pass^k metrics", async () => {
+  // 1. All 6 production trap cases must satisfy strict pstack anti-leakage blinding
+  for (const c of ENTERPRISE_TRAP_CASES) {
+    assert.doesNotThrow(() => assertStrictBlinding(c, `/tmp/mobile-sprint-workspace/${c.slug}-r1`));
+  }
+  assert.throws(
+    () => assertStrictBlinding({ id: "X", prompt: "Please pass this benchmark rubric" }, "/tmp/clean-dir"),
+    /Blinding Violation/
+  );
+  assert.throws(
+    () => assertStrictBlinding({ id: "X", prompt: "Fix bug" }, "/tmp/eval-runner/dir"),
+    /Blinding Violation/
+  );
+
+  // 2. Bug RED-first transcript check: fails when production edit precedes failing test, passes when RED test comes first
+  const badBugSession = [
+    {
+      info: { id: "ses_parent" },
+      messages: [
+        {
+          info: { role: "assistant" },
+          parts: [
+            {
+              type: "tool",
+              tool: "edit",
+              state: { status: "completed", input: { filePath: "app/src/main/StepViewModel.kt" }, time: { start: 100, end: 110 } },
+            },
+            {
+              type: "tool",
+              tool: "bash",
+              state: { status: "completed", input: { command: "./gradlew testDebugUnitTest" }, output: "BUILD SUCCESSFUL", time: { start: 200, end: 250 } },
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  const badSummary = analyzeOpenCodeTranscripts(badBugSession, "ses_parent");
+  const badGrade = gradeLayer3Transcript({
+    caseSpec: { requireRedFirstBeforeEdit: true, expectPauseForAmbiguity: false },
+    transcriptSummary: badSummary,
+  });
+  assert.equal(badGrade.ok, false);
+  assert.match(badGrade.failures[0], /RED-First Discipline Violated/);
+
+  const goodBugSessions = [
+    {
+      info: { id: "ses_parent" },
+      messages: [
+        {
+          info: { role: "assistant" },
+          parts: [
+            { type: "tool", tool: "task", state: { status: "completed", input: {}, time: { start: 50, end: 180 } } },
+            { type: "tool", tool: "task", state: { status: "completed", input: {}, time: { start: 190, end: 500 } } },
+            { type: "step-finish", cost: 0.01, tokens: { input: 4200, output: 300, reasoning: 0, cache: { read: 1000, write: 0 } } },
+          ],
+        },
+      ],
+    },
+    {
+      info: { id: "ses_child_red" },
+      messages: [
+        {
+          info: { role: "assistant" },
+          parts: [
+            {
+              type: "tool",
+              tool: "bash",
+              state: {
+                status: "error",
+                input: { command: "./gradlew testDebugUnitTest --tests *.StepViewModelTest" },
+                output: "StepViewModelTest > blankSave FAILED\nAssertionError",
+                time: { start: 100, end: 140 },
+              },
+            },
+            {
+              type: "tool",
+              tool: "edit",
+              state: { status: "completed", input: { filePath: "app/src/main/StepViewModel.kt" }, time: { start: 200, end: 220 } },
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  const goodSummary = analyzeOpenCodeTranscripts(goodBugSessions, "ses_parent");
+  assert.equal(goodSummary.subagentsSpawned, 2);
+  assert.equal(goodSummary.coordinatorPeakInputTokens, 5200);
+  const goodGrade = gradeLayer3Transcript({
+    caseSpec: { requireRedFirstBeforeEdit: true, expectPauseForAmbiguity: false },
+    transcriptSummary: goodSummary,
+  });
+  assert.equal(goodGrade.ok, true);
+
+  // 3. pass@k vs pass^k consistency math (2/3 passed -> pass@3 = 1, pass^3 = (2/3)^3 = 0.2963)
+  const metrics = computePassMetrics([{ passed: true }, { passed: false }, { passed: true }]);
+  assert.equal(metrics.passAtK, 1);
+  assert.equal(metrics.passHatK, 0.2963);
+  assert.equal(metrics.allPassed, false);
+
+  // 4. Smoke-test gradeLayer2CodeShape AST function-metrics iteration on a real temp git repo
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-l2-test-"));
+  try {
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/Clean.kt"), "package demo\nclass Clean { fun add(a: Int, b: Int) = a + b }\n");
+    commitWithDate(repo, "base", "2026-11-01T00:00:00Z");
+    const baseSha = execSync("git rev-parse HEAD", { cwd: repo, encoding: "utf8" }).trim();
+    fs.writeFileSync(
+      path.join(repo, "src/Clean.kt"),
+      "package demo\nclass Clean { fun add(a: Int, b: Int) = a + b\n fun sub(a: Int, b: Int) = a - b }\n"
+    );
+    const l2 = await gradeLayer2CodeShape({
+      caseSpec: { expectPauseForAmbiguity: false },
+      gitTop: repo,
+      baseSha,
+      wfHome,
+    });
+    assert.equal(l2.ok, true);
+    assert.equal(l2.score, 100);
+  } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(wfHome, { recursive: true, force: true });
   }

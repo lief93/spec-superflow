@@ -32,7 +32,13 @@ import {
   auditDiffAgainstMemory,
   extractToolTarget,
   getMemoryLayerDirs,
+  markBugRedRequiredIfBugPrompt,
+  recordBugRedTestResult,
+  checkBugRedGateBeforeWrite,
+  enforceBugRedPostBashRollback,
+  verifyBugRedSatisfiedForCommit,
 } from "./memory-engine.mjs";
+import { runFinalDiffAudit } from "./final-diff-audit.mjs";
 
 const THRESHOLDS = {
   maxBusinessFnLines: 40,
@@ -209,8 +215,8 @@ export async function runPostImplGate({ repo, base = "HEAD", issue = "" }) {
 
     // 2. Check Legacy God-Class Anti-Bloat (>400 lines in base -> max +30 net code lines; force Sprout Class!)
     const newMetrics = await analyzeFunctionMetrics(relPath, newContent);
-    if (oldContent !== null) {
-      const oldMetrics = await analyzeFunctionMetrics(relPath, oldContent);
+    const oldMetrics = oldContent !== null ? await analyzeFunctionMetrics(relPath, oldContent) : null;
+    if (oldMetrics !== null) {
       const netAdded = newMetrics.totalCodeLines - oldMetrics.totalCodeLines;
       if (
         oldMetrics.totalCodeLines > THRESHOLDS.legacyGodFileThresholdLines &&
@@ -222,7 +228,22 @@ export async function runPostImplGate({ repo, base = "HEAD", issue = "" }) {
       }
     }
 
-    // 3. Function-level OOP Complexity Ratchet (only functions overlapping touched lines!)
+    const findBaselineFn = (fn) => {
+      if (!oldMetrics || !Array.isArray(oldMetrics.functions)) return null;
+      const sameName = oldMetrics.functions.filter((f) => f.name === fn.name);
+      if (sameName.length === 0) return null;
+      if (sameName.length === 1) return sameName[0];
+      // Disambiguate overloaded functions by closest paramCount & startLine
+      sameName.sort(
+        (a, b) =>
+          Math.abs(a.paramCount - fn.paramCount) * 100 +
+          Math.abs(a.startLine - fn.startLine) -
+          (Math.abs(b.paramCount - fn.paramCount) * 100 + Math.abs(b.startLine - fn.startLine))
+      );
+      return sameName[0];
+    };
+
+    // 3. Function-level OOP Complexity Ratchet (brand-new functions strict; pre-existing legacy God functions allow <= +8 delegation lines & <= +2 CC)
     for (const fn of newMetrics.functions) {
       let overlapsDiff = false;
       for (let ln = fn.startLine; ln <= fn.endLine; ln++) {
@@ -233,25 +254,41 @@ export async function runPostImplGate({ repo, base = "HEAD", issue = "" }) {
       }
       if (!overlapsDiff) continue;
 
+      const baseFn = findBaselineFn(fn);
       const maxLines = fn.isDeclarativeUi ? THRESHOLDS.maxDeclarativeUiFnLines : THRESHOLDS.maxBusinessFnLines;
-      if (fn.codeLines > maxLines) {
+      const legacyDeltaCap = fn.isDeclarativeUi ? 14 : 8;
+      const effectiveMaxLines =
+        baseFn && baseFn.codeLines > maxLines ? baseFn.codeLines + legacyDeltaCap : maxLines;
+      if (fn.codeLines > effectiveMaxLines) {
         violations.push(
-          `[God-Method Line Limit] ${relPath}:${fn.startLine} function '${fn.name}' has ${fn.codeLines} code lines (max ${maxLines}). Split responsibilities into cohesive domain methods/collaborators.`
+          `[God-Method Line Limit] ${relPath}:${fn.startLine} function '${fn.name}' has ${fn.codeLines} code lines (max ${effectiveMaxLines}). Split responsibilities into cohesive domain methods/collaborators.`
         );
       }
-      if (fn.maxNestingDepth > THRESHOLDS.maxNestingDepth) {
+      const effectiveMaxNesting =
+        baseFn && baseFn.maxNestingDepth > THRESHOLDS.maxNestingDepth
+          ? baseFn.maxNestingDepth
+          : THRESHOLDS.maxNestingDepth;
+      if (fn.maxNestingDepth > effectiveMaxNesting) {
         violations.push(
-          `[Deep Nesting Smell] ${relPath}:${fn.startLine} function '${fn.name}' reaches control-flow nesting depth ${fn.maxNestingDepth} (max ${THRESHOLDS.maxNestingDepth}). Use guard clauses (early return), polymorphism, or state/strategy objects.`
+          `[Deep Nesting Smell] ${relPath}:${fn.startLine} function '${fn.name}' reaches control-flow nesting depth ${fn.maxNestingDepth} (max ${effectiveMaxNesting}). Use guard clauses (early return), polymorphism, or state/strategy objects.`
         );
       }
-      if (fn.cyclomaticComplexity > THRESHOLDS.maxCyclomaticComplexity) {
+      const effectiveMaxCc =
+        baseFn && baseFn.cyclomaticComplexity > THRESHOLDS.maxCyclomaticComplexity
+          ? baseFn.cyclomaticComplexity + 2
+          : THRESHOLDS.maxCyclomaticComplexity;
+      if (fn.cyclomaticComplexity > effectiveMaxCc) {
         violations.push(
-          `[High Cyclomatic Complexity] ${relPath}:${fn.startLine} function '${fn.name}' has cyclomatic complexity ${fn.cyclomaticComplexity} (max ${THRESHOLDS.maxCyclomaticComplexity}). Replace sprawling if/switch chains with domain state machine, strategy dispatch, or cohesive value objects.`
+          `[High Cyclomatic Complexity] ${relPath}:${fn.startLine} function '${fn.name}' has cyclomatic complexity ${fn.cyclomaticComplexity} (max ${effectiveMaxCc}). Replace sprawling if/switch chains with domain state machine, strategy dispatch, or cohesive value objects.`
         );
       }
-      if (!fn.isCtor && !fn.isDeclarativeUi && fn.paramCount > THRESHOLDS.maxBusinessFnParams) {
+      const effectiveMaxParams =
+        baseFn && baseFn.paramCount > THRESHOLDS.maxBusinessFnParams
+          ? baseFn.paramCount
+          : THRESHOLDS.maxBusinessFnParams;
+      if (!fn.isCtor && !fn.isDeclarativeUi && fn.paramCount > effectiveMaxParams) {
         violations.push(
-          `[Data Clump Parameter Limit] ${relPath}:${fn.startLine} function '${fn.name}' takes ${fn.paramCount} parameters (max ${THRESHOLDS.maxBusinessFnParams}). Encapsulate related arguments into a typed domain parameter/value object.`
+          `[Data Clump Parameter Limit] ${relPath}:${fn.startLine} function '${fn.name}' takes ${fn.paramCount} parameters (max ${effectiveMaxParams}). Encapsulate related arguments into a typed domain parameter/value object.`
         );
       }
     }
@@ -366,6 +403,139 @@ export async function runTestSignatureGuard({ repo, issue = "", restore = false 
     violations,
     restoredFiles,
   };
+}
+
+export async function auditAstComplexityRatchet({ repo, base = "main" }) {
+  const gitTop = getGitTop(repo);
+  let baseRef = "HEAD";
+  for (const cand of [base, "origin/main", "main", "master", "HEAD"]) {
+    if (!cand) continue;
+    try {
+      execSync(`git rev-parse --verify ${cand}`, { cwd: gitTop, stdio: "ignore" });
+      try {
+        baseRef = execSync(`git merge-base ${cand} HEAD`, {
+          cwd: gitTop,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+      } catch {
+        baseRef = cand;
+      }
+      break;
+    } catch {}
+  }
+
+  const changedMap = getChangedFilesWithHunks(gitTop, baseRef);
+  const violations = [];
+
+  for (const [relPath, touchedLines] of changedMap.entries()) {
+    if (!isSupportedAstFile(relPath) || isTestFile(relPath)) continue;
+    const abs = path.join(gitTop, relPath);
+    if (!fs.existsSync(abs)) continue;
+    const newContent = fs.readFileSync(abs, "utf8");
+    const oldContent = getFileAtRef(gitTop, baseRef, relPath);
+
+    const newMetrics = await analyzeFunctionMetrics(relPath, newContent);
+    const oldMetrics = oldContent !== null ? await analyzeFunctionMetrics(relPath, oldContent) : null;
+    if (oldMetrics !== null) {
+      const netAdded = newMetrics.totalCodeLines - oldMetrics.totalCodeLines;
+      if (
+        oldMetrics.totalCodeLines > THRESHOLDS.legacyGodFileThresholdLines &&
+        netAdded > THRESHOLDS.legacyGodFileMaxNetAddedLines
+      ) {
+        violations.push(
+          `[God-Class Anti-Bloat / Sprout Class Required] ${relPath} already had ${oldMetrics.totalCodeLines} code lines (>${THRESHOLDS.legacyGodFileThresholdLines}) and gained +${netAdded} net code lines (limit +${THRESHOLDS.legacyGodFileMaxNetAddedLines}). Extract a new Sprout Class/Composable file in the same package and delegate to it in 2-3 lines.`
+        );
+      }
+    }
+
+    const findBaselineFn = (fn) => {
+      if (!oldMetrics || !Array.isArray(oldMetrics.functions)) return null;
+      const sameName = oldMetrics.functions.filter((f) => f.name === fn.name);
+      if (sameName.length === 0) return null;
+      if (sameName.length === 1) return sameName[0];
+      sameName.sort(
+        (a, b) =>
+          Math.abs(a.paramCount - fn.paramCount) * 100 +
+          Math.abs(a.startLine - fn.startLine) -
+          (Math.abs(b.paramCount - fn.paramCount) * 100 + Math.abs(b.startLine - fn.startLine))
+      );
+      return sameName[0];
+    };
+
+    for (const fn of newMetrics.functions) {
+      let overlapsDiff = false;
+      for (let ln = fn.startLine; ln <= fn.endLine; ln++) {
+        if (touchedLines.has(ln)) {
+          overlapsDiff = true;
+          break;
+        }
+      }
+      if (!overlapsDiff) continue;
+
+      const baseFn = findBaselineFn(fn);
+      const maxLines = fn.isDeclarativeUi ? THRESHOLDS.maxDeclarativeUiFnLines : THRESHOLDS.maxBusinessFnLines;
+      const legacyDeltaCap = fn.isDeclarativeUi ? 14 : 8;
+      const effectiveMaxLines = baseFn && baseFn.codeLines > maxLines ? baseFn.codeLines + legacyDeltaCap : maxLines;
+      if (fn.codeLines > effectiveMaxLines) {
+        violations.push(
+          `[God-Method Line Limit] ${relPath}:${fn.startLine} '${fn.name}' has ${fn.codeLines} code lines (max ${effectiveMaxLines}). Extract new UI/business logic into a Sprout helper/class.`
+        );
+      }
+      const effectiveMaxNesting =
+        baseFn && baseFn.maxNestingDepth > THRESHOLDS.maxNestingDepth
+          ? baseFn.maxNestingDepth
+          : THRESHOLDS.maxNestingDepth;
+      if (fn.maxNestingDepth > effectiveMaxNesting) {
+        violations.push(
+          `[Deep Nesting Smell] ${relPath}:${fn.startLine} '${fn.name}' reaches nesting depth ${fn.maxNestingDepth} (max ${effectiveMaxNesting}).`
+        );
+      }
+      const effectiveMaxCc =
+        baseFn && baseFn.cyclomaticComplexity > THRESHOLDS.maxCyclomaticComplexity
+          ? baseFn.cyclomaticComplexity + 2
+          : THRESHOLDS.maxCyclomaticComplexity;
+      if (fn.cyclomaticComplexity > effectiveMaxCc) {
+        violations.push(
+          `[High Cyclomatic Complexity] ${relPath}:${fn.startLine} '${fn.name}' has cyclomatic complexity ${fn.cyclomaticComplexity} (max ${effectiveMaxCc}).`
+        );
+      }
+      const effectiveMaxParams =
+        baseFn && baseFn.paramCount > THRESHOLDS.maxBusinessFnParams
+          ? baseFn.paramCount
+          : THRESHOLDS.maxBusinessFnParams;
+      if (!fn.isCtor && !fn.isDeclarativeUi && fn.paramCount > effectiveMaxParams) {
+        violations.push(
+          `[Data Clump Parameter Limit] ${relPath}:${fn.startLine} '${fn.name}' takes ${fn.paramCount} params (max ${effectiveMaxParams}).`
+        );
+      }
+    }
+  }
+
+  return { ok: violations.length === 0, violations };
+}
+
+export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
+  const cmd = String(commandLine || "");
+  if (!/\bgit\s+commit\b/.test(cmd) || /--allow-empty/.test(cmd)) {
+    return { blocked: false };
+  }
+  //Block destructive force-push / hard-reset while checking shell commands
+  const gitTop = getGitTop(repoDir);
+  const astCheck = await auditAstComplexityRatchet({ repo: gitTop, base: "main" });
+  const diffCheck = await runFinalDiffAudit({ repo: gitTop, base: "main" });
+  const dirty = getWorkingTreeDirtyFiles(gitTop);
+  const bugRedCommit = verifyBugRedSatisfiedForCommit({ repo: gitTop, changedFiles: dirty });
+  const allViolations = [...astCheck.violations, ...diffCheck.hardFailures, ...bugRedCommit.violations];
+  if (allViolations.length > 0) {
+    return {
+      blocked: true,
+      reason:
+        `[PRE_COMMIT_QUALITY_AND_MEMORY_GATE_FAILED] Fix the following violations before running git commit:\n` +
+        allViolations.map((v) => `- ${v}`).join("\n"),
+    };
+  }
+  return { blocked: false };
 }
 
 export function isTestAuthoringActive(repoDir) {
@@ -541,9 +711,10 @@ async function handleVsCodeHook() {
     process.exit(0);
   }
 
-  // Timing 2: UserPromptSubmit -> attach <=5 matched memory cards
+  // Timing 2: UserPromptSubmit -> attach <=5 matched memory cards & detect Bug tickets
   if (/^userPromptSubmit$/i.test(eventName)) {
     const prompt = String(payload.prompt || payload.user_prompt || payload.message || "");
+    markBugRedRequiredIfBugPrompt({ repo: gitTop, promptText: prompt });
     const rec = recallForPrompt({ repo: gitTop, prompt, sessionId });
     if (rec.reminder) {
       console.log(
@@ -577,11 +748,12 @@ async function handleVsCodeHook() {
   // Timing 3a: PreToolUse -> Project Memory `block-write` + AST Signature Freeze
   if (/^preToolUse$/i.test(eventName)) {
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
+    const resolvedTarget = targetFile || input.filePath || input.path || input.file || "";
     const memPre = checkFileAccess({
       repo: gitTop,
       event: "before",
       toolName,
-      targetFile: targetFile || input.filePath || input.path || input.file || "",
+      targetFile: resolvedTarget,
       commandLine,
       sessionId,
     });
@@ -596,6 +768,36 @@ async function handleVsCodeHook() {
         })
       );
       process.exit(0);
+    }
+
+    const redPre = checkBugRedGateBeforeWrite({ repo: gitTop, toolName, targetFile: resolvedTarget });
+    if (redPre.blocked) {
+      console.log(
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: redPre.reason,
+          },
+        })
+      );
+      process.exit(0);
+    }
+
+    if (/terminal|bash|shell|command/i.test(toolName) && commandLine) {
+      const preCommit = await evaluatePreCommitGates({ repoDir: gitTop, commandLine });
+      if (preCommit.blocked) {
+        console.log(
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: preCommit.reason,
+            },
+          })
+        );
+        process.exit(0);
+      }
     }
 
     const sigPre = await evaluatePreToolSignatureFreeze({ repoDir: cwd, toolName, input });
@@ -614,9 +816,14 @@ async function handleVsCodeHook() {
     process.exit(0);
   }
 
-  // Timing 3b: PostToolUse -> 0-token-distance `<PostToolUse-context>` rule injection + AST auto-rollback
+  // Timing 3b: PostToolUse -> 0-token-distance `<PostToolUse-context>` rule injection + Bug RED stamp + AST auto-rollback
   if (/^postToolUse$/i.test(eventName)) {
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
+    if (/terminal|bash|shell|command/i.test(toolName) && commandLine) {
+      const toolResp = String(payload.tool_response || payload.toolResponse || "");
+      recordBugRedTestResult({ repo: gitTop, commandLine, toolOutput: toolResp });
+      enforceBugRedPostBashRollback({ repo: gitTop });
+    }
     const memPost = checkFileAccess({
       repo: gitTop,
       event: "after",

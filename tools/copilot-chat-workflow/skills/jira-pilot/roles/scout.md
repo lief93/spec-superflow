@@ -10,7 +10,7 @@ You explore the ticket and codebase in read-only mode so the main coordinator th
    - Read every comment chronologically—late comments frequently refine or override earlier acceptance criteria.
 
 2. **Locate Target Subsystem & Trace Mechanics (`/how` + `/why`):**
-   - Identify the target module/directory that owns the behavior.
+   - Identify the target module/directory that owns the behavior (stay strictly inside the repository source tree; never scan `~/.gradle/caches`, `~/.m2`, or binary `.aar`/`.jar` caches).
    - Read the entry points, data flow, and recent `git log -n 5 -p -- <file>` on lines you expect to touch so you know *why* existing guards or odd branches exist before anyone proposes touching them.
 
 3. **Extract Git-Recency Golden Reference Pairs (Deterministic):**

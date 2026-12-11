@@ -654,13 +654,160 @@ export function recordApprovedSyncCommand({ repo = process.cwd(), commandLine = 
   return { recorded };
 }
 
-function getRecordedSyncStamps(stateDir) {
+export function getRecordedSyncStamps(stateDir) {
   const stampFile = path.join(stateDir, "synced-commands.json");
   if (!fs.existsSync(stampFile)) return {};
   try {
     return JSON.parse(fs.readFileSync(stampFile, "utf8"));
   } catch {
     return {};
+  }
+}
+
+/**
+ * Deterministic Bug Scientific RED-Loop State (Shared across VS Code Copilot & OpenCode).
+ * When a prompt/ticket explicitly declares `Type: Bug` (or `Issue Type: Bug`), production edits
+ * are physically blocked until at least one test execution fails at runtime (`RED`).
+ */
+export function markBugRedRequiredIfBugPrompt({ repo = process.cwd(), promptText = "" }) {
+  const text = String(promptText || "");
+  if (!/(?:^|\n)\s*(?:Issue\s+)?Type\s*:\s*Bug\b/i.test(text)) {
+    return { bugMode: false };
+  }
+  const { dirs } = loadMergedMemories(repo);
+  fs.mkdirSync(dirs.stateDir, { recursive: true });
+  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
+  if (!fs.existsSync(redFile)) {
+    fs.writeFileSync(
+      redFile,
+      JSON.stringify({ required: true, proved: false, createdAt: new Date().toISOString() }, null, 2),
+      "utf8"
+    );
+  }
+  return { bugMode: true };
+}
+
+export function recordBugRedTestResult({ repo = process.cwd(), commandLine = "", toolOutput = "", isError = false }) {
+  const cmd = String(commandLine || "");
+  if (!/\b(gradlew\s+.*test|gradle\s+.*test|npm\s+test|pnpm\s+test|yarn\s+test|pytest|jest|vitest|node\s+--test|cargo\s+test|go\s+test|swift\s+test|xcodebuild\s+test)\b/i.test(cmd)) {
+    return { provedNow: false };
+  }
+  const { dirs } = loadMergedMemories(repo);
+  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
+  if (!fs.existsSync(redFile)) return { provedNow: false };
+
+  let st;
+  try {
+    st = JSON.parse(fs.readFileSync(redFile, "utf8"));
+  } catch {
+    return { provedNow: false };
+  }
+  if (!st.required || st.proved) return { provedNow: false };
+
+  const out = String(toolOutput || "");
+  const compileOnlyFailure =
+    /Task :\S*compile\S* FAILED/i.test(out) && !/Task :\S*test\S* FAILED/i.test(out);
+  const hasRuntimeTestFailure =
+    !compileOnlyFailure &&
+    (isError || /\b(FAILED|AssertionError|ComparisonFailure|Tests?\s+failed|FAIL)\b/.test(out));
+
+  if (hasRuntimeTestFailure) {
+    st.proved = true;
+    st.provedAt = new Date().toISOString();
+    st.command = cmd.slice(0, 300);
+    fs.writeFileSync(redFile, JSON.stringify(st, null, 2), "utf8");
+    return { provedNow: true };
+  }
+  return { provedNow: false };
+}
+
+export function checkBugRedGateBeforeWrite({ repo = process.cwd(), toolName = "", targetFile = "" }) {
+  if (!WRITE_TOOL_RE.test(toolName)) return { blocked: false };
+  const relFile = toRepoRelative(repo, targetFile);
+  if (!relFile) return { blocked: false };
+  // Test files are ALWAYS allowed so the agent can author the RED reproduction test!
+  if (/(^|\/)(test|tests|androidTest|__tests__|spec|specs)\/|(_test|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/.test(relFile)) {
+    return { blocked: false };
+  }
+  if (!/\.(kt|java|swift|ts|tsx|js|jsx|py|go|rs)$/.test(relFile)) {
+    return { blocked: false };
+  }
+  const { dirs } = loadMergedMemories(repo);
+  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
+  if (!fs.existsSync(redFile)) return { blocked: false };
+  try {
+    const st = JSON.parse(fs.readFileSync(redFile, "utf8"));
+    if (st.required && !st.proved) {
+      return {
+        blocked: true,
+        reason:
+          `[BUG_SCIENTIFIC_RED_LOOP_REQUIRED] Active ticket is Type: Bug, and no failing RED test has been executed yet.\n` +
+          `Do NOT edit production file '${relFile}' yet. First spawn or use a test subagent to write a deterministic reproduction test under src/test and run the test suite so it fails in RED; only AFTER observing RED failure may a separate subagent edit production code.`,
+      };
+    }
+  } catch {}
+  return { blocked: false };
+}
+
+/**
+ * Rolls back any side-door shell (`python`, `sed`, `perl`, `cat >`) mutations to production source files
+ * while Bug RED-first proof has not yet been recorded, and verifies RED proof + test coverage before commit.
+ */
+export function enforceBugRedPostBashRollback({ repo = process.cwd() }) {
+  const gitTop = getGitTopOrNull(repo);
+  if (!gitTop) return { rolledBack: [] };
+  const { dirs } = loadMergedMemories(gitTop);
+  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
+  if (!fs.existsSync(redFile)) return { rolledBack: [] };
+  let st;
+  try {
+    st = JSON.parse(fs.readFileSync(redFile, "utf8"));
+  } catch {
+    return { rolledBack: [] };
+  }
+  if (!st.required || st.proved) return { rolledBack: [] };
+
+  const dirty = execSync("git diff --name-only HEAD --", {
+    cwd: gitTop,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  })
+    .split(/\r?\n/)
+    .filter(Boolean);
+
+  const testRe =
+    /(^|\/)(test|tests|androidTest|__tests__|spec|specs)\/|(_test|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/;
+  const prodModified = dirty.filter((f) => !testRe.test(f) && /\.(kt|java|swift|ts|tsx|js|jsx|py|go|rs)$/.test(f));
+  for (const f of prodModified) {
+    try {
+      execSync(`git checkout -- "${f}"`, { cwd: gitTop, stdio: "ignore" });
+    } catch {}
+  }
+  return { rolledBack: prodModified };
+}
+
+export function verifyBugRedSatisfiedForCommit({ repo = process.cwd(), changedFiles = [] }) {
+  const { dirs } = loadMergedMemories(repo);
+  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
+  if (!fs.existsSync(redFile)) return { ok: true, violations: [] };
+  try {
+    const st = JSON.parse(fs.readFileSync(redFile, "utf8"));
+    const violations = [];
+    if (st.required && !st.proved) {
+      violations.push(
+        "[BUG_RED_PROOF_MISSING] Active Bug fix has not demonstrated a failing RED reproduction test run prior to production changes."
+      );
+    }
+    const testRe =
+      /(^|\/)(test|tests|androidTest|__tests__|spec|specs)\/|(_test|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/;
+    if (st.required && Array.isArray(changedFiles) && changedFiles.length > 0 && !changedFiles.some((f) => testRe.test(f))) {
+      violations.push(
+        "[BUG_REGRESSION_TEST_MISSING] Bug fix commit must include the regression unit test under src/test."
+      );
+    }
+    return { ok: violations.length === 0, violations };
+  } catch {
+    return { ok: true, violations: [] };
   }
 }
 

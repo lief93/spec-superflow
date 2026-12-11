@@ -11,7 +11,10 @@ Deterministic scripts & offline Tree-sitter WASM grammars live at `~/.agent-work
 
 ## Non-Negotiable Principles
 
-1. **Guard the Context Window:** This main thread is the **Coordinator**. Delegate scouting, OOP architecture, implementation, unit test authoring, comment cleaning, live blast-radius verification, and dual-axis blind reviews to **fresh subagents** (`Task` / `invoke_subagent` / `runSubagent`), passing the matching brief under `roles/<role>.md` alongside this skill file.
+1. **Guard the Context Window (MANDATORY SUBAGENT DELEGATION):** This main thread is strictly the **Coordinator**. Do **NOT** directly edit `src/` files or run heavy `./gradlew` / test builds in the main Coordinator thread:
+   - In **OpenCode**: invoke the `task` tool (`subagent_type: "explore"` for read-only Stage 1 scouting, Stage 2 architecture, and Stage 5 blind reviews; `subagent_type: "general"` for Stage 2 RED reproduction, Stage 3a `impl-worker`, Stage 3b `test-worker`, and Stage 4 `live-verifier`).
+   - In **VS Code Copilot Chat / Claude Code / Antigravity**: invoke `runSubagent` / `Task` / `invoke_subagent`.
+   - Always pass the repository root path, target issue details, and the matching role brief path under `roles/<role>.md` so each subagent returns only a `<45`-line summary to this Coordinator.
 2. **Zero Repository Pollution:** Never create `.md`, `.scratch/`, `CONTEXT.md`, `ADR`, `.out-of-scope/`, or `.log` files inside the target Git repository, and never alter `.gitignore` for AI artifacts.
 3. **Never Guess Ambiguous Requirements:** If Stage 1 surfaces missing acceptance criteria, conflicting comment overrides, or ambiguous edge cases, **stop immediately and ask the user** before Stage 2.
 4. **Legacy Code Sanctity (Chesterton's Fence):** Never delete existing legacy null checks, `try/catch` blocks, fallback branches, or legacy comments unless the Jira ticket explicitly requires removing them. Never reformat untouched lines. Shared APIs must stay backward-compatible (`0` edits to unrelated callers).
