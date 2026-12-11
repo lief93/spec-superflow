@@ -29,6 +29,7 @@ import {
 import {
   initFeatureList,
   markFeaturePassed,
+  recordReviewVerdict,
   verifyFeatureList,
 } from "../scripts/feature-list.mjs";
 import { EnterpriseWorkflowPlugin } from "../plugins/opencode/enterprise-workflow.js";
@@ -886,11 +887,16 @@ test("10. External snapshot namespace detection works cleanly and final-diff-aud
       path.join(repo, "app/build.gradle"),
       "android {\n    namespace 'com.acme.todo'\n}\ndependencies {\n    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3'\n}\n"
     );
+    fs.mkdirSync(path.join(repo, "app/src/test/java/com/acme/todo/ui"), { recursive: true });
     fs.writeFileSync(
       path.join(repo, "app/src/main/java/com/acme/todo/ui/InlineStringScreen.kt"),
       [
         "package com.acme.todo.ui",
         "import androidx.compose.runtime.Composable",
+        "sealed interface BannerStatus {",
+        "    object Idle : BannerStatus",
+        "    data class Active(val label: String) : BannerStatus",
+        "}",
         "@Composable",
         "fun InlineStringScreen() {",
         '    Box(modifier = Modifier.offset(4.dp, 8.dp).offset(2.dp, 2.dp).background(Color(0xFFE95322))) {',
@@ -898,6 +904,10 @@ test("10. External snapshot namespace detection works cleanly and final-diff-aud
         "    }",
         "}",
       ].join("\n")
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/test/java/com/acme/todo/ui/BannerStatusTest.kt"),
+      "package com.acme.todo.ui\nclass BannerStatusTest { val s: BannerStatus = BannerStatus.Idle }\n"
     );
 
     const audit = await runFinalDiffAudit({ repo, base: "HEAD" });
@@ -974,6 +984,37 @@ test("11. Official Anthropic Harness Additions: feature_list.json immutability, 
     assert.equal(cleanVerify.ok, true);
     assert.equal(cleanVerify.passedCount, 2);
 
+    // 1b. Blind-Review Signoff Integration: Spec-Reviewer revokes false self-reported `passes: true`!
+    recordReviewVerdict({
+      repo,
+      reviewer: "spec",
+      verdict: "FAIL",
+      failedIndices: [2],
+      summary: "Header padding disagrees with step #2",
+    });
+    const afterRevoke = verifyFeatureList({ repo, requireReviewSignoff: true });
+    assert.equal(afterRevoke.ok, false);
+    assert.equal(afterRevoke.passedCount, 1);
+    assert.match(afterRevoke.violations.join("\n"), /\[FEATURE_LIST_INCOMPLETE\]/);
+    assert.match(afterRevoke.violations.join("\n"), /\[SPEC_REVIEW_BLOCKED\]/);
+
+    // Re-pass item #2, then stamp Standards FIRST and Spec SECOND (regression test for parallel ordering!)
+    markFeaturePassed({ repo, indices: [2] });
+    const stdStamp = recordReviewVerdict({
+      repo,
+      reviewer: "standards",
+      verdict: "PASS",
+      summary: "Matches golden ref",
+    });
+    assert.equal(stdStamp.ok, true);
+    const specStamp = recordReviewVerdict({
+      repo,
+      reviewer: "spec",
+      verdict: "PASS",
+      summary: "All steps verified",
+    });
+    assert.equal(specStamp.ok, true);
+
     const prReady = await publishPullRequest({
       repo,
       base: "main",
@@ -981,6 +1022,12 @@ test("11. Official Anthropic Harness Additions: feature_list.json immutability, 
       dryRun: true,
     });
     assert.equal(prReady.ok, true);
+
+    // Changing even 1 line of code after review automatically invalidates stale review signoff!
+    fs.writeFileSync(path.join(repo, "src/App.kt"), "class App { fun ok() = true\n fun v2() = 3 }\n");
+    const staleVerify = verifyFeatureList({ repo, requireReviewSignoff: true });
+    assert.equal(staleVerify.ok, false);
+    assert.match(staleVerify.violations.join("\n"), /\[REVIEW_SIGNOFF_STALE_DIFF\]/);
 
     // 2. Build / Test Output Compaction ("成功折叠、失败提纯")
     const noisyPassLog = [

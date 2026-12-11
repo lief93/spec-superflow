@@ -395,7 +395,7 @@ export function runLegacyComposeSnapshot(opts) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && (import.meta.url === `file://${process.argv[1]}` || import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)) {
   const args = parseArgs(process.argv);
   if (!args.featureDir || !args.composable) {
     console.error(

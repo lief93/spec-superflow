@@ -1099,21 +1099,21 @@ export function detectMissingActionScript(gitTop, actionCommand = "") {
  * or force-push / push directly to `main` or `master`, plus direct edits to `feature_list.lock.json`.
  */
 export function checkDestructiveCommandOrLock({ targetFile = "", commandLine = "" } = {}) {
-  if (targetFile && /feature_list\.lock\.json$/.test(String(targetFile))) {
+  if (targetFile && /(feature_list\.lock\.json|review_signoff\.json)$/.test(String(targetFile))) {
     return {
       blocked: true,
       reason:
-        "[IMMUTABLE_FEATURE_LIST_LOCK] 'feature_list.lock.json' is immutable harness state. Only flip '\"passes\": true' inside 'feature_list.json'.",
+        "[IMMUTABLE_HARNESS_LOCK] 'feature_list.lock.json' and 'review_signoff.json' are managed exclusively by feature-list.mjs.",
     };
   }
   const cmd = String(commandLine || "").trim();
   if (!cmd) return { blocked: false, reason: "" };
 
-  if (/feature_list\.lock\.json/.test(cmd) && !/feature-list\.mjs/.test(cmd)) {
+  if (/(feature_list\.lock\.json|review_signoff\.json)/.test(cmd) && !/feature-list\.mjs/.test(cmd)) {
     return {
       blocked: true,
       reason:
-        "[IMMUTABLE_FEATURE_LIST_LOCK] Modifying or deleting 'feature_list.lock.json' via shell is forbidden.",
+        "[IMMUTABLE_HARNESS_LOCK] Modifying or deleting 'feature_list.lock.json' / 'review_signoff.json' directly via shell is forbidden.",
     };
   }
 
@@ -1428,6 +1428,6 @@ async function main() {
   process.exit(1);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && (import.meta.url === `file://${process.argv[1]}` || import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)) {
   main();
 }

@@ -67,15 +67,13 @@ Spawn a verification subagent following [`roles/live-verifier.md`](roles/live-ve
 3. Probe boundary/null/duplicate/flag-off inputs. Loop back to Stage 3 on any reproducible failure.
 
 ### Stage 5: Static Diff Audit, Parallel Dual-Axis Blind Review & Handoff
-1. Run:
-   ```bash
-   node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo <repoRoot> && \
-   node ~/.agent-workflow/scripts/feature-list.mjs --mode=verify --repo <repoRoot>
-   ```
-   (Catches test-only constructor params, hoisted concrete-in-prod internal helpers even when production callers were updated, 1-implementation fake test interfaces, debug residue, untracked repo clutter, and unverified or tampered `feature_list.json` requirements.)
-2. Spawn **two parallel read-only subagents** ([`roles/spec-reviewer.md`](roles/spec-reviewer.md) and [`roles/standards-reviewer.md`](roles/standards-reviewer.md)).
-   - Fix and re-verify any `FAIL` verdict from either axis.
-3. Once both return `PASS`:
+1. Run `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo <repoRoot>`.
+2. Spawn **two parallel read-only subagents** ([`roles/spec-reviewer.md`](roles/spec-reviewer.md) and [`roles/standards-reviewer.md`](roles/standards-reviewer.md)):
+   - `Spec-Reviewer` audits every item in `feature_list.json` (`description` + `steps`) against `git diff` (revoking false self-reported `passes: true`), checks raw Jira comments and legacy deletions, and stamps `--mode=review --reviewer spec`;
+   - `Standards-Reviewer` compares `git diff` against `[Golden Reference Pairs]`, OOP smells, and unit-test authenticity, and stamps `--mode=review --reviewer standards`.
+   - Fix and re-verify any `FAIL` verdict from either axis (any code edit automatically invalidates stale review signoffs until re-reviewed).
+3. Run `node ~/.agent-workflow/scripts/feature-list.mjs --mode=verify --require-review --repo <repoRoot>` to confirm `0` unpassed checklist items and valid dual `PASS` signoffs on the current diff fingerprint.
+4. Once verified:
    - Organize into 1–4 atomic commits matching the repo's commit style (if still on `main`/`master`, `open-pr.mjs` will automatically cut `feat/<issue-key>` or `fix/<issue-key>`).
    - Write a `<40`-line unslopped PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`) to the external run directory (`~/.agent-workflow/runs/<workspace>/<issue-key>/pr-body.md`) and automatically push & publish the GitHub Pull Request:
      ```bash

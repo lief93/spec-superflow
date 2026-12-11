@@ -244,7 +244,7 @@ export function pickGoldenReferences({ repo, target = ".", months = 6, legacyMon
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && (import.meta.url === `file://${process.argv[1]}` || import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)) {
   const args = parseArgs(process.argv);
   const res = pickGoldenReferences(args);
   console.log(JSON.stringify(res, null, 2));

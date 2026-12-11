@@ -269,8 +269,8 @@ export async function publishPullRequest(opts) {
     };
   }
 
-  // 1b. Official Anthropic `feature_list.json` checklist verification (when initialized for this run)
-  const featureCheck = verifyFeatureList({ repo: gitTop });
+  // 1b. Official Anthropic `feature_list.json` & Blind-Review Signoff verification (when initialized for this run)
+  const featureCheck = verifyFeatureList({ repo: gitTop, base: compareRef });
   if (!featureCheck.ok) {
     return {
       ok: false,
@@ -387,7 +387,7 @@ export async function publishPullRequest(opts) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && (import.meta.url === `file://${process.argv[1]}` || import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)) {
   const args = parseArgs(process.argv);
   publishPullRequest(args)
     .then((res) => {

@@ -1,27 +1,23 @@
 #!/usr/bin/env node
 /**
  * feature-list.mjs
- * Official Anthropic `feature_list.json` External Checklist Harness
+ * Official Anthropic `feature_list.json` External Checklist + Blind-Review Signoff Harness
  * (Reference: Anthropic Engineering, "Effective Harnesses for Long-Running Agents").
  *
- * Stores the per-ticket structured JSON requirement list OUTSIDE the target repository
- * under `~/.agent-workflow/runs/<workspace>/<issue-key>/feature_list.json`.
- *
- * Official 4-field item schema (zero mandatory unit-test coupling):
- *   {
- *     "category": "functional",
- *     "description": "...",
- *     "steps": ["..."],
- *     "passes": false
- *   }
- *
- * Invariant enforced via `feature_list.lock.json`:
- *   - Stage 1 (`--mode=init`) writes `feature_list.json` (`"passes": false`) and locks
- *     each item's `{ category, description, steps }` SHA-256 digest.
- *   - Subsequent coding/verification stages may ONLY flip `"passes": false -> true`
- *     (either via `--mode=pass --index <1..N>` or by editing `"passes"` in JSON).
- *   - Deleting items, editing `description`/`steps`, or leaving any item `"passes": false`
- *     fails `--mode=verify` (and blocks `open-pr.mjs` when a feature list was initialized).
+ * Unifies `feature_list.json` passing criteria (`steps`) with Stage 5 Dual-Axis Blind Review:
+ *   1. Stage 1 (`--mode=init`) creates `feature_list.json` (`"passes": false`) and locks
+ *      each item's `{ category, description, steps }` SHA-256 digest in `feature_list.lock.json`.
+ *   2. Stage 3/4 (`--mode=pass --index <1..N>`) flips `"passes": true` after verifying `steps`.
+ *   3. Stage 5 (`--mode=review --reviewer spec|standards --verdict PASS|FAIL [--failed-indices 1,3]`):
+ *      - `Spec-Reviewer` audits every item's `description` + `steps` against the actual `git diff`
+ *        (never trusting self-reported `passes: true`!). Any failed item in `--failed-indices`
+ *        is automatically revoked back to `"passes": false` inside `feature_list.json`.
+ *      - Records `review_signoff.json` bound to the SHA-256 `diffFingerprint` of `git diff <base>`.
+ *        If any source/test line changes after review, the signoff automatically becomes stale.
+ *   4. Stage 5 PR Gate (`--mode=verify`, invoked by `open-pr.mjs`):
+ *      - Verifies `0` deleted/tampered checklist items, all items `"passes": true`, AND
+ *        (when `review_signoff.json` exists or `requireReviewSignoff` is set) verifies both
+ *        `Spec-Reviewer` and `Standards-Reviewer` stamped `PASS` on the exact current diff!
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -40,6 +36,68 @@ function getGitTop(repoDir) {
   } catch {
     return path.resolve(repoDir);
   }
+}
+
+function resolveBaseSha(gitTop, base = "main") {
+  for (const cand of [base, "origin/main", "main", "master", "HEAD"]) {
+    if (!cand) continue;
+    try {
+      execSync(`git rev-parse --verify "${cand}"`, { cwd: gitTop, stdio: "ignore" });
+      if (cand === "HEAD") {
+        return execSync("git rev-parse HEAD", { cwd: gitTop, encoding: "utf8" }).trim();
+      }
+      try {
+        return execSync(`git merge-base "${cand}" HEAD`, {
+          cwd: gitTop,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+      } catch {
+        return execSync(`git rev-parse "${cand}"`, { cwd: gitTop, encoding: "utf8" }).trim();
+      }
+    } catch {}
+  }
+  return "HEAD";
+}
+
+/**
+ * Computes a commit-split-invariant SHA-256 fingerprint of the net repository diff against `base`.
+ * Re-splitting identical code into atomic commits keeps the exact same fingerprint, whereas changing
+ * even 1 byte of source or test code immediately invalidates stale review signoffs.
+ */
+export function computeRepoDiffFingerprint(repoDir, base = "main") {
+  const gitTop = getGitTop(repoDir);
+  const baseSha = resolveBaseSha(gitTop, base);
+  let diffText = "";
+  try {
+    diffText = execSync(`git diff ${baseSha} --`, {
+      cwd: gitTop,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    });
+  } catch {}
+  let untrackedPayload = "";
+  try {
+    const untracked = execSync("git ls-files --others --exclude-standard", {
+      cwd: gitTop,
+      encoding: "utf8",
+    })
+      .split(/\r?\n/)
+      .filter((f) => f && !/^(\.gradle|\.kotlin|\.idea|node_modules|build)\/|\/build\//.test(f))
+      .sort();
+    for (const rel of untracked) {
+      const abs = path.join(gitTop, rel);
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        const buf = fs.readFileSync(abs);
+        const h = crypto.createHash("sha256").update(buf).digest("hex");
+        untrackedPayload += `\nUNTRACKED:${rel}:${h}`;
+      }
+    }
+  } catch {}
+  return crypto
+    .createHash("sha256")
+    .update(`BASE:${baseSha}\n${diffText}\n${untrackedPayload}`, "utf8")
+    .digest("hex");
 }
 
 function hashImmutableFields(item) {
@@ -80,6 +138,9 @@ export function resolveFeatureListPaths(repoDir, explicitIssueKey = "") {
     issueDir,
     listPath: path.join(issueDir, "feature_list.json"),
     lockPath: path.join(issueDir, "feature_list.lock.json"),
+    signoffPath: path.join(issueDir, "review_signoff.json"),
+    specSignoffPath: path.join(issueDir, "review_signoff.spec.json"),
+    standardsSignoffPath: path.join(issueDir, "review_signoff.standards.json"),
   };
 }
 
@@ -124,8 +185,10 @@ export function initFeatureList({ repo = process.cwd(), issueKey = "", items = [
 
   fs.writeFileSync(paths.listPath, JSON.stringify(normalized, null, 2) + "\n", "utf8");
   fs.writeFileSync(paths.lockPath, JSON.stringify(lockPayload, null, 2) + "\n", "utf8");
+  for (const p of [paths.signoffPath, paths.specSignoffPath, paths.standardsSignoffPath]) {
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  }
 
-  // Ensure state.json points to this issueDir if state.json does not exist yet
   const statePath = path.join(paths.runRoot, "state.json");
   let state = {};
   if (fs.existsSync(statePath)) {
@@ -178,9 +241,115 @@ export function markFeaturePassed({ repo = process.cwd(), issueKey = "", indices
   };
 }
 
-export function verifyFeatureList({ repo = process.cwd(), issueKey = "" } = {}) {
+/**
+ * Records an authoritative Stage 5 Blind-Review Verdict (`spec` or `standards`) bound to `diffFingerprint`.
+ * When `reviewer === "spec"` specifies `failedIndices` (1-based), those items in `feature_list.json` are
+ * immediately revoked back to `"passes": false`, overriding any premature self-report from earlier stages!
+ */
+export function recordReviewVerdict({
+  repo = process.cwd(),
+  issueKey = "",
+  reviewer,
+  verdict,
+  failedIndices = [],
+  summary = "",
+  base = "main",
+}) {
+  const role = String(reviewer || "").toLowerCase().trim();
+  if (role !== "spec" && role !== "standards") {
+    throw new Error(`recordReviewVerdict requires reviewer="spec"|"standards" (got '${reviewer}')`);
+  }
+  let normVerdict = String(verdict || "").toUpperCase().trim();
+  if (normVerdict !== "PASS" && normVerdict !== "FAIL") {
+    throw new Error(`recordReviewVerdict requires verdict="PASS"|"FAIL" (got '${verdict}')`);
+  }
+
   const paths = resolveFeatureListPaths(repo, issueKey);
-  if (!fs.existsSync(paths.lockPath) && !fs.existsSync(paths.listPath)) {
+  fs.mkdirSync(paths.issueDir, { recursive: true });
+  const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base);
+
+  const normalizedFailed = failedIndices
+    .map((x) => Number(x))
+    .filter((n) => Number.isInteger(n) && n >= 1);
+
+  const revokedIndices = [];
+  if (role === "spec" && fs.existsSync(paths.listPath)) {
+    const list = JSON.parse(fs.readFileSync(paths.listPath, "utf8"));
+    if (Array.isArray(list)) {
+      for (const idx1 of normalizedFailed) {
+        if (idx1 >= 1 && idx1 <= list.length) {
+          list[idx1 - 1].passes = false;
+          revokedIndices.push(idx1);
+        }
+      }
+      if (revokedIndices.length > 0) {
+        fs.writeFileSync(paths.listPath, JSON.stringify(list, null, 2) + "\n", "utf8");
+        normVerdict = "FAIL";
+      }
+    }
+    // Spec Reviewer cannot stamp PASS if feature_list.json itself still has unpassed or tampered items!
+    if (normVerdict === "PASS") {
+      const fl = verifyFeatureList({ repo, issueKey, requireReviewSignoff: false, skipSignoffCheck: true, base });
+      if (!fl.ok) {
+        normVerdict = "FAIL";
+        summary = [summary, ...fl.violations].filter(Boolean).join(" | ");
+      }
+    }
+  }
+
+  const roleRecord = {
+    diffFingerprint: curFingerprint,
+    verdict: normVerdict,
+    failedIndices: role === "spec" ? normalizedFailed : [],
+    revokedIndices: role === "spec" ? revokedIndices : [],
+    summary: String(summary || "").trim(),
+    reviewedAt: new Date().toISOString(),
+  };
+  const rolePath = role === "spec" ? paths.specSignoffPath : paths.standardsSignoffPath;
+  fs.writeFileSync(rolePath, JSON.stringify(roleRecord, null, 2) + "\n", "utf8");
+
+  const readRoleIfFresh = (p) => {
+    if (!fs.existsSync(p)) return null;
+    try {
+      const obj = JSON.parse(fs.readFileSync(p, "utf8"));
+      return obj && obj.diffFingerprint === curFingerprint ? obj : null;
+    } catch {
+      return null;
+    }
+  };
+  const signoff = {
+    diffFingerprint: curFingerprint,
+    spec: readRoleIfFresh(paths.specSignoffPath),
+    standards: readRoleIfFresh(paths.standardsSignoffPath),
+  };
+  fs.writeFileSync(paths.signoffPath, JSON.stringify(signoff, null, 2) + "\n", "utf8");
+
+  return {
+    ok: normVerdict === "PASS",
+    reviewer: role,
+    verdict: normVerdict,
+    revokedIndices,
+    diffFingerprint: curFingerprint,
+    signoffPath: paths.signoffPath,
+    signoff,
+  };
+}
+
+export function verifyFeatureList({
+  repo = process.cwd(),
+  issueKey = "",
+  requireReviewSignoff = false,
+  skipSignoffCheck = false,
+  base = "main",
+} = {}) {
+  const paths = resolveFeatureListPaths(repo, issueKey);
+  const hasList = fs.existsSync(paths.lockPath) || fs.existsSync(paths.listPath);
+  const hasSignoff =
+    fs.existsSync(paths.signoffPath) ||
+    fs.existsSync(paths.specSignoffPath) ||
+    fs.existsSync(paths.standardsSignoffPath);
+
+  if (!hasList && !hasSignoff && !requireReviewSignoff) {
     return {
       ok: true,
       present: false,
@@ -191,60 +360,116 @@ export function verifyFeatureList({ repo = process.cwd(), issueKey = "" } = {}) 
   }
 
   const violations = [];
-  if (!fs.existsSync(paths.listPath)) {
-    violations.push(
-      `[FEATURE_LIST_DELETED] External checklist '${paths.listPath}' was deleted after initialization. Restore it and verify every requirement.`
-    );
-    return { ok: false, present: true, itemsCount: 0, passedCount: 0, violations };
-  }
+  let itemsCount = 0;
+  let passedCount = 0;
 
-  let currentList = null;
-  try {
-    currentList = JSON.parse(fs.readFileSync(paths.listPath, "utf8"));
-  } catch (err) {
-    violations.push(`[FEATURE_LIST_CORRUPT_JSON] Failed to parse '${paths.listPath}': ${err.message}`);
-    return { ok: false, present: true, itemsCount: 0, passedCount: 0, violations };
-  }
+  if (hasList) {
+    if (!fs.existsSync(paths.listPath)) {
+      violations.push(
+        `[FEATURE_LIST_DELETED] External checklist '${paths.listPath}' was deleted after initialization. Restore it and verify every requirement.`
+      );
+      return { ok: false, present: true, itemsCount: 0, passedCount: 0, violations };
+    }
 
-  if (!Array.isArray(currentList)) {
-    violations.push(`[FEATURE_LIST_INVALID] '${paths.listPath}' must remain a JSON array of feature items.`);
-    return { ok: false, present: true, itemsCount: 0, passedCount: 0, violations };
-  }
-
-  if (fs.existsSync(paths.lockPath)) {
-    let lock = null;
+    let currentList = null;
     try {
-      lock = JSON.parse(fs.readFileSync(paths.lockPath, "utf8"));
-    } catch {}
-    if (lock && Array.isArray(lock.items)) {
-      if (currentList.length !== lock.items.length) {
-        violations.push(
-          `[FEATURE_LIST_TAMPERED] Item count changed from ${lock.items.length} to ${currentList.length}. Deleting or merging checklist requirements is forbidden; only flip "passes" to true.`
-        );
-      } else {
-        for (let i = 0; i < lock.items.length; i++) {
-          const locked = lock.items[i];
-          const cur = currentList[i] || {};
-          const curHash = hashImmutableFields(cur);
-          if (curHash !== locked.sha256) {
-            violations.push(
-              `[FEATURE_LIST_TAMPERED] Item #${i + 1} ("${locked.description}") had its category/description/steps modified. Per Anthropic feature_list.json rules, only the "passes" field may change.`
-            );
+      currentList = JSON.parse(fs.readFileSync(paths.listPath, "utf8"));
+    } catch (err) {
+      violations.push(`[FEATURE_LIST_CORRUPT_JSON] Failed to parse '${paths.listPath}': ${err.message}`);
+      return { ok: false, present: true, itemsCount: 0, passedCount: 0, violations };
+    }
+
+    if (!Array.isArray(currentList)) {
+      violations.push(`[FEATURE_LIST_INVALID] '${paths.listPath}' must remain a JSON array of feature items.`);
+      return { ok: false, present: true, itemsCount: 0, passedCount: 0, violations };
+    }
+
+    itemsCount = currentList.length;
+
+    if (fs.existsSync(paths.lockPath)) {
+      let lock = null;
+      try {
+        lock = JSON.parse(fs.readFileSync(paths.lockPath, "utf8"));
+      } catch {}
+      if (lock && Array.isArray(lock.items)) {
+        if (currentList.length !== lock.items.length) {
+          violations.push(
+            `[FEATURE_LIST_TAMPERED] Item count changed from ${lock.items.length} to ${currentList.length}. Deleting or merging checklist requirements is forbidden; only flip "passes" to true.`
+          );
+        } else {
+          for (let i = 0; i < lock.items.length; i++) {
+            const locked = lock.items[i];
+            const cur = currentList[i] || {};
+            const curHash = hashImmutableFields(cur);
+            if (curHash !== locked.sha256) {
+              violations.push(
+                `[FEATURE_LIST_TAMPERED] Item #${i + 1} ("${locked.description}") had its category/description/steps modified. Per Anthropic feature_list.json rules, only the "passes" field may change.`
+              );
+            }
           }
         }
       }
     }
+
+    for (let i = 0; i < currentList.length; i++) {
+      const item = currentList[i];
+      if (item && item.passes === true) {
+        passedCount++;
+      } else {
+        violations.push(
+          `[FEATURE_LIST_INCOMPLETE] Item #${i + 1} ("${item?.description || "unnamed"}") has "passes": false. Complete and verify its steps before opening a PR.`
+        );
+      }
+    }
   }
 
-  let passedCount = 0;
-  for (let i = 0; i < currentList.length; i++) {
-    const item = currentList[i];
-    if (item && item.passes === true) {
-      passedCount++;
-    } else {
+  // Enforce Dual-Axis Blind Review Signoff when `review_signoff` exists or `requireReviewSignoff` is true
+  if (!skipSignoffCheck && (hasSignoff || requireReviewSignoff)) {
+    if (!hasSignoff) {
       violations.push(
-        `[FEATURE_LIST_INCOMPLETE] Item #${i + 1} ("${item?.description || "unnamed"}") still has "passes": false. Complete and verify its steps before opening a PR.`
+        `[REVIEW_SIGNOFF_MISSING] Stage 5 Blind Review signoff ('review_signoff.json') is missing. Run both Spec-Reviewer and Standards-Reviewer before opening a PR.`
       );
+    } else {
+      const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base);
+      const readRole = (rolePath, fallbackKey) => {
+        if (fs.existsSync(rolePath)) {
+          try {
+            return JSON.parse(fs.readFileSync(rolePath, "utf8"));
+          } catch {}
+        }
+        if (fs.existsSync(paths.signoffPath)) {
+          try {
+            const m = JSON.parse(fs.readFileSync(paths.signoffPath, "utf8"));
+            if (m?.[fallbackKey]) return { diffFingerprint: m.diffFingerprint, ...m[fallbackKey] };
+          } catch {}
+        }
+        return null;
+      };
+      const specRec = readRole(paths.specSignoffPath, "spec");
+      const stdRec = readRole(paths.standardsSignoffPath, "standards");
+      const staleSpec = specRec && specRec.diffFingerprint && specRec.diffFingerprint !== curFingerprint;
+      const staleStd = stdRec && stdRec.diffFingerprint && stdRec.diffFingerprint !== curFingerprint;
+
+      if (staleSpec || staleStd) {
+        violations.push(
+          `[REVIEW_SIGNOFF_STALE_DIFF] Repository diff changed after the last blind review. Re-run Spec-Reviewer and Standards-Reviewer on the updated diff.`
+        );
+      } else {
+        if (specRec?.verdict !== "PASS") {
+          violations.push(
+            `[SPEC_REVIEW_BLOCKED] Spec-Reviewer verdict is '${specRec?.verdict || "MISSING"}'${
+              specRec?.summary ? `: ${specRec.summary}` : ""
+            }.`
+          );
+        }
+        if (stdRec?.verdict !== "PASS") {
+          violations.push(
+            `[STANDARDS_REVIEW_BLOCKED] Standards-Reviewer verdict is '${stdRec?.verdict || "MISSING"}'${
+              stdRec?.summary ? `: ${stdRec.summary}` : ""
+            }.`
+          );
+        }
+      }
     }
   }
 
@@ -252,7 +477,8 @@ export function verifyFeatureList({ repo = process.cwd(), issueKey = "" } = {}) 
     ok: violations.length === 0,
     present: true,
     listPath: paths.listPath,
-    itemsCount: currentList.length,
+    signoffPath: paths.signoffPath,
+    itemsCount,
     passedCount,
     violations,
   };
@@ -266,6 +492,12 @@ function parseCliArgs(argv) {
     itemsJson: "",
     fromFile: "",
     index: "",
+    reviewer: "",
+    verdict: "",
+    failedIndices: "",
+    summary: "",
+    base: "main",
+    requireReview: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -276,11 +508,17 @@ function parseCliArgs(argv) {
     else if (a === "--items-json" && argv[i + 1]) args.itemsJson = argv[++i];
     else if (a === "--from-file" && argv[i + 1]) args.fromFile = path.resolve(argv[++i]);
     else if (a === "--index" && argv[i + 1]) args.index = argv[++i];
+    else if (a === "--reviewer" && argv[i + 1]) args.reviewer = argv[++i];
+    else if (a === "--verdict" && argv[i + 1]) args.verdict = argv[++i];
+    else if (a === "--failed-indices" && argv[i + 1]) args.failedIndices = argv[++i];
+    else if (a === "--summary" && argv[i + 1]) args.summary = argv[++i];
+    else if (a === "--base" && argv[i + 1]) args.base = argv[++i];
+    else if (a === "--require-review") args.requireReview = true;
   }
   return args;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && (import.meta.url === `file://${process.argv[1]}` || import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)) {
   const args = parseCliArgs(process.argv);
   if (args.mode === "init") {
     const rawJson = args.fromFile ? fs.readFileSync(args.fromFile, "utf8") : args.itemsJson;
@@ -298,8 +536,60 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.log(JSON.stringify(res, null, 2));
     process.exit(0);
   }
+  if (args.mode === "review") {
+    const failedIndices = String(args.failedIndices || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const res = recordReviewVerdict({
+      repo: args.repo,
+      issueKey: args.issue,
+      reviewer: args.reviewer,
+      verdict: args.verdict,
+      failedIndices,
+      summary: args.summary,
+      base: args.base,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(0);
+  }
+  if (args.mode === "show") {
+    const paths = resolveFeatureListPaths(args.repo, args.issue);
+    const stateFile = path.join(paths.runRoot, "state.json");
+    const jiraFile = path.join(paths.issueDir, "jira-context.json");
+    const readJsonIfExists = (p) => {
+      if (!fs.existsSync(p)) return null;
+      try {
+        return JSON.parse(fs.readFileSync(p, "utf8"));
+      } catch {
+        return null;
+      }
+    };
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          issueKey: paths.issueKey,
+          issueDir: paths.issueDir,
+          listPath: paths.listPath,
+          state: readJsonIfExists(stateFile),
+          jiraContext: readJsonIfExists(jiraFile),
+          featureList: readJsonIfExists(paths.listPath),
+          reviewSignoff: readJsonIfExists(paths.signoffPath),
+        },
+        null,
+        2
+      )
+    );
+    process.exit(0);
+  }
   if (args.mode === "verify") {
-    const res = verifyFeatureList({ repo: args.repo, issueKey: args.issue });
+    const res = verifyFeatureList({
+      repo: args.repo,
+      issueKey: args.issue,
+      requireReviewSignoff: args.requireReview,
+      base: args.base,
+    });
     console.log(JSON.stringify(res, null, 2));
     process.exit(res.ok ? 0 : 1);
   }

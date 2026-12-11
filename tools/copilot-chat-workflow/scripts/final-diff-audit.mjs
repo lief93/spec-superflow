@@ -187,10 +187,12 @@ export async function runFinalDiffAudit({ repo, base = "main" }) {
       }
     }
 
-    // Track brand-new interfaces/protocols in production
+    // Track brand-new non-sealed service interfaces/protocols in production
     for (const [clsName, cls] of Object.entries(newContract.classes)) {
       if ((cls.kind === "interface" || cls.kind === "protocol") && (!oldContract || !oldContract.classes[clsName])) {
-        newlyAddedInterfaces.push({ file: rel, name: clsName });
+        if (/\bsealed\b/.test(cls.modifiers || "")) continue; // Kotlin sealed interface = State Machine / ADT, not a mock seam
+        if (/@(Dao|Module|InstallIn)\b/.test(cls.modifiers || "")) continue;
+        newlyAddedInterfaces.push({ file: rel, name: clsName.split(".").pop() });
       }
     }
 
@@ -248,21 +250,31 @@ export async function runFinalDiffAudit({ repo, base = "main" }) {
 
   // 3. Single-Implementation Hypothetical Interface Check (Matt Pocock DEEPENING.md: 1 adapter = fake seam)
   for (const iface of newlyAddedInterfaces) {
-    const implRe = new RegExp(`\\b(class|struct|object)\\s+[A-Za-z0-9_]+[^\\n{]*?(:|\\bimplements\\b)[^{]*\\b${iface.name}\\b`, "g");
+    const implRe = new RegExp(
+      `\\b(?:class|struct|object)\\s+[A-Za-z0-9_]+(?:\\s*(?:@[A-Za-z0-9_]+\\s+)*(?:constructor\\s*)?\\([\\s\\S]*?\\))?\\s*(?::|\\bimplements\\b)[^\\n{]*\\b${iface.name}\\b`,
+      "g"
+    );
     let prodImplCount = 0;
+    let boundViaDiModule = false;
+    const diBindsRe = new RegExp(`@Binds[\\s\\S]{0,200}\\b${iface.name}\\b`);
     for (const [, txt] of prodContents) {
       const matches = txt.match(implRe);
       if (matches) prodImplCount += matches.length;
+      if (diBindsRe.test(txt)) boundViaDiModule = true;
     }
-    let usedInTests = false;
-    const testRefRe = new RegExp(`\\b${iface.name}\\b`);
+    if (boundViaDiModule) continue; // Legitimate Hilt/Dagger @Binds module pattern used by the repository
+
+    let fakedOrMockedInTests = false;
+    const testMockOrFakeRe = new RegExp(
+      `(?:object\\s*:\\s*${iface.name}\\b|:\\s*${iface.name}\\s*=\\s*\\{|\\bas\\s+${iface.name}\\b|(?:class|struct)\\s+[A-Za-z0-9_]+[^\\n{]*?(?::|\\bimplements\\b)[^\\n{]*\\b${iface.name}\\b|\\bmock(?:k)?\\s*(?:<\\s*${iface.name}\\s*>|\\(\\s*${iface.name}(?:::class|\\.class)))`
+    );
     for (const [, txt] of testContents) {
-      if (testRefRe.test(txt)) {
-        usedInTests = true;
+      if (testMockOrFakeRe.test(txt)) {
+        fakedOrMockedInTests = true;
         break;
       }
     }
-    if (prodImplCount <= 1 && usedInTests) {
+    if (prodImplCount <= 1 && fakedOrMockedInTests) {
       hardFailures.push(
         `[SINGLE_IMPL_TEST_INTERFACE] ${iface.file}: newly added interface/protocol '${iface.name}' has only ${prodImplCount} production implementation(s) and is mocked/faked in tests ('One adapter means a hypothetical seam'). Do not create 1-impl interfaces solely for unit-test mocking.`
       );
@@ -322,7 +334,7 @@ export async function runFinalDiffAudit({ repo, base = "main" }) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && (import.meta.url === `file://${process.argv[1]}` || import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)) {
   const args = parseArgs(process.argv);
   runFinalDiffAudit(args).then((res) => {
     console.log(JSON.stringify(res, null, 2));
