@@ -22,7 +22,15 @@ import {
   recallForCompaction,
   auditDiffAgainstMemory,
   resolveProjectSlug,
+  checkDestructiveCommandOrLock,
+  compactBuildOutput,
+  runSingleFileRepoLinter,
 } from "../scripts/memory-engine.mjs";
+import {
+  initFeatureList,
+  markFeaturePassed,
+  verifyFeatureList,
+} from "../scripts/feature-list.mjs";
 import { EnterpriseWorkflowPlugin } from "../plugins/opencode/enterprise-workflow.js";
 import {
   assertStrictBlinding,
@@ -897,5 +905,158 @@ test("10. External snapshot namespace detection works cleanly and final-diff-aud
     assert.deepEqual(audit.hardFailures, []);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("11. Official Anthropic Harness Additions: feature_list.json immutability, build log compaction, destructive git guard, stale memory check, and single-file advisory repo linter", async () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-claude-official-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+
+  try {
+    process.env.AGENT_WORKFLOW_HOME = wfHome;
+    execSync(`node "${INSTALL_SCRIPT}" --target "${wfHome}"`, { encoding: "utf8" });
+    execSync("git remote add origin git@github.com:acme/official-harness.git", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/App.kt"), "class App { fun ok() = true }\n");
+    commitWithDate(repo, "init main", "2026-11-01T10:00:00Z");
+
+    // 1. Official Anthropic `feature_list.json` (4 fields, zero mandatory unit-test coupling, tamper-proof description/steps)
+    const initRes = initFeatureList({
+      repo,
+      issueKey: "PROJ-101",
+      items: [
+        {
+          category: "functional",
+          description: "Clicking Update saves user profile",
+          steps: ["Edit name", "Click Update", "Reopen screen"],
+        },
+        {
+          category: "ui",
+          description: "Header matches Figma layout without unit test mandate",
+          steps: ["Render snapshot", "Verify Dual Gate PASS"],
+        },
+      ],
+    });
+    assert.equal(initRes.ok, true);
+    assert.equal(initRes.count, 2);
+
+    // Unfinished feature_list blocks `open-pr.mjs`!
+    fs.writeFileSync(path.join(repo, "src/App.kt"), "class App { fun ok() = true\n fun v2() = 2 }\n");
+    commitWithDate(repo, "Add v2", "2026-11-02T10:00:00Z");
+
+    const prBlockedIncomplete = await publishPullRequest({
+      repo,
+      base: "main",
+      branch: "feat/proj-101",
+      dryRun: true,
+    });
+    assert.equal(prBlockedIncomplete.ok, false);
+    assert.equal(prBlockedIncomplete.stage, "FEATURE_LIST_BLOCKED_PR");
+    assert.match(prBlockedIncomplete.hardFailures.join("\n"), /\[FEATURE_LIST_INCOMPLETE\]/);
+
+    // Tampering with `description` (even while setting passes: true!) MUST be caught!
+    const tampered = JSON.parse(fs.readFileSync(initRes.listPath, "utf8"));
+    tampered[0].passes = true;
+    tampered[1].passes = true;
+    tampered[1].description = "Watered down requirement";
+    fs.writeFileSync(initRes.listPath, JSON.stringify(tampered, null, 2), "utf8");
+    const tamperCheck = verifyFeatureList({ repo });
+    assert.equal(tamperCheck.ok, false);
+    assert.match(tamperCheck.violations.join("\n"), /\[FEATURE_LIST_TAMPERED\]/);
+
+    // Restore original description and mark both items passed cleanly -> PR passes!
+    tampered[1].description = "Header matches Figma layout without unit test mandate";
+    tampered[1].passes = false;
+    fs.writeFileSync(initRes.listPath, JSON.stringify(tampered, null, 2), "utf8");
+    markFeaturePassed({ repo, indices: [2] });
+    const cleanVerify = verifyFeatureList({ repo });
+    assert.equal(cleanVerify.ok, true);
+    assert.equal(cleanVerify.passedCount, 2);
+
+    const prReady = await publishPullRequest({
+      repo,
+      base: "main",
+      branch: "feat/proj-101",
+      dryRun: true,
+    });
+    assert.equal(prReady.ok, true);
+
+    // 2. Build / Test Output Compaction ("成功折叠、失败提纯")
+    const noisyPassLog = [
+      ...Array.from({ length: 120 }, (_, i) => `> Task :app:compileStep${i} UP-TO-DATE`),
+      "> Task :app:testDebugUnitTest",
+      "100 tests completed, 100 passed",
+      "BUILD SUCCESSFUL in 4s",
+    ].join("\n");
+    const compactedPass = compactBuildOutput("./gradlew testDebugUnitTest", noisyPassLog);
+    assert.match(compactedPass, /\[Build output compacted: 123 lines ->/);
+    assert.match(compactedPass, /BUILD SUCCESSFUL in 4s/);
+    assert.ok(compactedPass.split("\n").length <= 15);
+
+    const noisyFailLog = [
+      ...Array.from({ length: 100 }, (_, i) => `> Task :app:prep${i} UP-TO-DATE`),
+      "> Task :app:compileDebugKotlin FAILED",
+      "e: file:///app/src/ProfileViewModel.kt:42:17 Unresolved reference: fooBar",
+      ...Array.from({ length: 60 }, (_, i) => `info line ${i}`),
+      "FAILURE: Build failed with an exception.",
+      "BUILD FAILED in 3s",
+    ].join("\n");
+    const distilledFail = compactBuildOutput("./gradlew testDebugUnitTest", noisyFailLog);
+    assert.match(distilledFail, /\[Build failure output distilled:/);
+    assert.match(distilledFail, /ProfileViewModel\.kt:42:17 Unresolved reference: fooBar/);
+    assert.ok(!distilledFail.includes("UP-TO-DATE"));
+
+    // 3. Destructive Git Command & Lock Guard
+    assert.equal(checkDestructiveCommandOrLock({ commandLine: "git reset --hard HEAD~1" }).blocked, true);
+    assert.equal(checkDestructiveCommandOrLock({ commandLine: "git clean -xfd" }).blocked, true);
+    assert.equal(checkDestructiveCommandOrLock({ commandLine: "git checkout -- ." }).blocked, true);
+    assert.equal(checkDestructiveCommandOrLock({ commandLine: "git push --force origin feat/x" }).blocked, true);
+    assert.equal(checkDestructiveCommandOrLock({ commandLine: "git push -u origin main" }).blocked, true);
+    assert.equal(checkDestructiveCommandOrLock({ targetFile: "/tmp/run/feature_list.lock.json" }).blocked, true);
+    // Safe commands MUST remain unblocked!
+    assert.equal(checkDestructiveCommandOrLock({ commandLine: "git checkout -b feat/safe" }).blocked, false);
+    assert.equal(checkDestructiveCommandOrLock({ commandLine: "git checkout -- src/App.kt" }).blocked, false);
+    assert.equal(checkDestructiveCommandOrLock({ commandLine: "git push -u origin feat/safe" }).blocked, false);
+
+    // 4. Stale Memory Script Self-Check (`[STALE?: missing ...]`)
+    rememberMemory({
+      repo,
+      scope: "project",
+      id: "missing-script-rule",
+      title: "Run custom resource sync",
+      enforcement: "advise",
+      actionCommand: "./scripts/sync_custom_copy.sh --all",
+      body: "Sync copy via script.",
+    });
+    const staleRecall = recallSession({ repo });
+    assert.match(staleRecall.context, /\[STALE\?: missing \.\/scripts\/sync_custom_copy\.sh\]/);
+
+    fs.mkdirSync(path.join(repo, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "scripts/sync_custom_copy.sh"), "#!/bin/sh\nexit 0\n");
+    const freshRecall = recallSession({ repo });
+    assert.ok(!freshRecall.context.includes("[STALE?: missing ./scripts/sync_custom_copy.sh]"));
+
+    // 5. PostToolUse Single-File Repo-Configured Linter (0ms no-op when unconfigured; advisory `<system-reminder>` when repo configures local linter)
+    fs.writeFileSync(path.join(repo, "src/web.js"), "const unused = 1;\n");
+    assert.equal(runSingleFileRepoLinter({ repo, targetFile: "src/web.js" }), "");
+
+    fs.writeFileSync(path.join(repo, ".eslintrc.json"), "{}\n");
+    fs.mkdirSync(path.join(repo, "node_modules/.bin"), { recursive: true });
+    const fakeEslint = path.join(repo, "node_modules/.bin/eslint");
+    fs.writeFileSync(
+      fakeEslint,
+      '#!/usr/bin/env node\nconsole.log("src/web.js:1:7 error \'unused\' is assigned a value but never used (no-unused-vars)");\nprocess.exit(1);\n'
+    );
+    fs.chmodSync(fakeEslint, 0o755);
+
+    const lintAdvice = runSingleFileRepoLinter({ repo, targetFile: "src/web.js" });
+    assert.match(lintAdvice, /\[PostToolUse Single-File Lint Notice for 'src\/web\.js'\]/);
+    assert.match(lintAdvice, /no-unused-vars/);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
   }
 });

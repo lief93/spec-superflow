@@ -33,6 +33,8 @@ import {
   extractToolTarget,
   getMemoryLayerDirs,
   markBugRedRequiredIfBugPrompt,
+  checkDestructiveCommandOrLock,
+  runSingleFileRepoLinter,
   recordBugRedTestResult,
   checkBugRedGateBeforeWrite,
   enforceBugRedPostBashRollback,
@@ -745,10 +747,25 @@ async function handleVsCodeHook() {
     process.exit(0);
   }
 
-  // Timing 3a: PreToolUse -> Project Memory `block-write` + AST Signature Freeze
+  // Timing 3a: PreToolUse -> Destructive Git Guard + Project Memory `block-write` + AST Signature Freeze
   if (/^preToolUse$/i.test(eventName)) {
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
     const resolvedTarget = targetFile || input.filePath || input.path || input.file || "";
+
+    const destructivePre = checkDestructiveCommandOrLock({ targetFile: resolvedTarget, commandLine });
+    if (destructivePre.blocked) {
+      console.log(
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: destructivePre.reason,
+          },
+        })
+      );
+      process.exit(0);
+    }
+
     const memPre = checkFileAccess({
       repo: gitTop,
       event: "before",
@@ -824,14 +841,20 @@ async function handleVsCodeHook() {
       recordBugRedTestResult({ repo: gitTop, commandLine, toolOutput: toolResp });
       enforceBugRedPostBashRollback({ repo: gitTop });
     }
+    const resolvedPostTarget = targetFile || input.filePath || input.path || input.file || "";
     const memPost = checkFileAccess({
       repo: gitTop,
       event: "after",
       toolName,
-      targetFile: targetFile || input.filePath || input.path || input.file || "",
+      targetFile: resolvedPostTarget,
       commandLine,
       sessionId,
     });
+    const lintReminder =
+      /edit|write|create|replace|insert/i.test(toolName) && resolvedPostTarget
+        ? runSingleFileRepoLinter({ repo: gitTop, targetFile: resolvedPostTarget })
+        : "";
+    const combinedPostReminder = [memPost.reminder || "", lintReminder].filter(Boolean).join("\n\n");
 
     const { active } = isTestAuthoringActive(gitTop);
     if (active) {
@@ -844,8 +867,8 @@ async function handleVsCodeHook() {
               `AST Signature Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
               check.violations.join("\n") +
               `\nKeep all production constructors and public signatures untouched.`,
-            ...(memPost.reminder
-              ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: memPost.reminder } }
+            ...(combinedPostReminder
+              ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: combinedPostReminder } }
               : {}),
           })
         );
@@ -853,12 +876,12 @@ async function handleVsCodeHook() {
       }
     }
 
-    if (memPost.reminder) {
+    if (combinedPostReminder) {
       console.log(
         JSON.stringify({
           hookSpecificOutput: {
             hookEventName: "PostToolUse",
-            additionalContext: memPost.reminder,
+            additionalContext: combinedPostReminder,
           },
         })
       );

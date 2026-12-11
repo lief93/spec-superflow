@@ -30,7 +30,8 @@ Track these 5 stages in your todo/steps tool and execute in strict sequence.
 Spawn a **read-only subagent** instructed to follow [`roles/scout.md`](roles/scout.md):
 1. Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo <repoRoot> --issue "<ticket>"` (or `--text "<pasted-ticket>"`) and `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>` to load any recorded project norms.
 2. Run `node ~/.agent-workflow/scripts/pick-golden-refs.mjs --repo <repoRoot> --target "<target-module>"` to identify `<6m` **`[Golden Reference Pairs]`** (`productionFile` + `companionTestFile`) and `>18m` **`[Legacy Denylist]`** files.
-3. Return the `<45`-line subsystem mental model, golden reference conventions, legacy file line counts, and any requirement blind spots.
+3. Initialize the external Anthropic requirement checklist (`~/.agent-workflow/runs/<workspace>/<issue-key>/feature_list.json`, `category`/`description`/`steps`/`"passes": false`) via `node ~/.agent-workflow/scripts/feature-list.mjs --mode=init --repo <repoRoot> --items-json '<json>'`.
+4. Return the `<45`-line subsystem mental model, golden reference conventions, legacy file line counts, and any requirement blind spots.
 - **Gate 1:** Pause to ask the user if blind spots exist. For multi-PR cross-system tasks, show a `<15`-line Unit dependency checklist and wait for `go`.
 
 ### Stage 2: Scientific Red-Loop (for Bugs) & OOP Architecture Card
@@ -59,19 +60,19 @@ Spawn a **read-only subagent** instructed to follow [`roles/scout.md`](roles/sco
      node ~/.agent-workflow/scripts/signature-and-quality-gate.mjs --mode=unlock --repo <repoRoot>
      ```
 
-### Stage 4: `+`-Line Comment De-Slop & Empirical Blast-Radius Proof
-1. Spawn a subagent following [`roles/comment-cleaner.md`](roles/comment-cleaner.md) to strip obvious narrative comments, `[DEBUG-xxxx]` probes, and dead wrappers **strictly on newly added `+` lines** (never touching pre-existing legacy comments).
-2. Spawn a verification subagent following [`roles/live-verifier.md`](roles/live-verifier.md) to:
-   - Prove live behavior on the matching surface;
-   - Prove **Blast Radius** safety (serialization, defaults, lifecycle, downstream callers) by executing real downstream tests/commands;
-   - Probe boundary/null/duplicate/flag-off inputs. Loop back to Stage 3 on any reproducible failure.
+### Stage 4: Empirical Verification & Blast-Radius Proof
+Spawn a verification subagent following [`roles/live-verifier.md`](roles/live-verifier.md) to:
+1. Prove live behavior on the matching surface and flip each verified requirement in `feature_list.json` to `"passes": true` via `node ~/.agent-workflow/scripts/feature-list.mjs --mode=pass --repo <repoRoot> --index <1..N>` (never deleting or altering `description`/`steps`);
+2. Prove **Blast Radius** safety (serialization, defaults, lifecycle, downstream callers) by executing real downstream tests/commands;
+3. Probe boundary/null/duplicate/flag-off inputs. Loop back to Stage 3 on any reproducible failure.
 
 ### Stage 5: Static Diff Audit, Parallel Dual-Axis Blind Review & Handoff
 1. Run:
    ```bash
-   node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo <repoRoot>
+   node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo <repoRoot> && \
+   node ~/.agent-workflow/scripts/feature-list.mjs --mode=verify --repo <repoRoot>
    ```
-   (Catches test-only constructor params, hoisted concrete-in-prod internal helpers even when production callers were updated, 1-implementation fake test interfaces, debug residue, and untracked repo clutter.)
+   (Catches test-only constructor params, hoisted concrete-in-prod internal helpers even when production callers were updated, 1-implementation fake test interfaces, debug residue, untracked repo clutter, and unverified or tampered `feature_list.json` requirements.)
 2. Spawn **two parallel read-only subagents** ([`roles/spec-reviewer.md`](roles/spec-reviewer.md) and [`roles/standards-reviewer.md`](roles/standards-reviewer.md)).
    - Fix and re-verify any `FAIL` verdict from either axis.
 3. Once both return `PASS`:

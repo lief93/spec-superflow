@@ -21,7 +21,9 @@ You explore the ticket and codebase in read-only mode so the main coordinator th
      - For UI work: how existing screens handle copy/strings (inline literals vs resource files vs custom i18n wrapper), theme/color tokens, and shared UI components;
      - How companion unit tests instantiate and assert behavior **without** mutating constructors.
 
-4. **Triage Requirement Completeness (Blind-Spot Check):**
+4. **Initialize Official External `feature_list.json` & Triage Completeness:**
+   - If there are NO blocking ambiguities, initialize the external requirement checklist (`"passes": false`) so later stages never skip requirements:
+     `node ~/.agent-workflow/scripts/feature-list.mjs --mode=init --repo . --items-json '[{"category":"functional","description":"...","steps":["..."]}]'`
    - Flag a blocker ONLY for genuine business/contract ambiguity that code inspection cannot answer:
      - Missing error/empty/boundary behavior;
      - Direct contradiction between Jira text and current production behavior;

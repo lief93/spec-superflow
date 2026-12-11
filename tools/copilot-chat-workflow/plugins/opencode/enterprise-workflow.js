@@ -97,17 +97,6 @@ function resolveEffectiveRepoDir(ctx, targetFile = "", commandLine = "") {
   return process.cwd();
 }
 
-function compactVerboseBuildLog(commandLine, rawOutput) {
-  if (typeof rawOutput !== "string" || rawOutput.length < 4000) return rawOutput;
-  if (!/\b(gradlew|gradle|xcodebuild|mvn)\b/.test(String(commandLine || ""))) return rawOutput;
-  const lines = rawOutput.split(/\r?\n/);
-  const filtered = lines.filter(
-    (l) => !/^> Task :\S+ (UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)$/.test(l.trim())
-  );
-  if (filtered.length >= lines.length) return rawOutput;
-  return filtered.join("\n");
-}
-
 export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
   if (ctx && typeof ctx === "object") {
     if (registeredContexts.has(ctx)) return {};
@@ -211,6 +200,12 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         throw new Error(
           "[OPAQUE_HARNESS_GUARD] Workflow hook scripts are opaque guardrails. Do not inspect hook source files; satisfy the stated engineering requirement directly."
         );
+      }
+
+      // 0. Destructive Git Command & Immutable Feature-List Lock Guard
+      const destructiveCheck = mem.checkDestructiveCommandOrLock({ targetFile, commandLine });
+      if (destructiveCheck.blocked) {
+        throw new Error(destructiveCheck.reason);
       }
 
       // 0a. Check Project Memory `block-write` rules FIRST (before mutating session write sets)
@@ -339,7 +334,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
               `[BUG_SCIENTIFIC_RED_LOOP_ROLLBACK] Rolled back premature production modification on [${rb.rolledBack.join(", ")}] ` +
               `because no failing RED reproduction test has been executed yet. First write & run a failing RED test under src/test!\n</system-reminder>`;
           }
-          output.output = compactVerboseBuildLog(commandLine, output.output);
+          output.output = mem.compactBuildOutput(commandLine, output.output);
         }
 
         const memPost = mem.checkFileAccess({
@@ -351,8 +346,14 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
           sessionId: sessionID,
         });
 
-        if (memPost?.reminder && output && typeof output.output === "string") {
-          output.output = `${output.output}\n\n${memPost.reminder}`;
+        const lintNotice =
+          WRITE_TOOL_RE.test(toolName) && targetFile
+            ? mem.runSingleFileRepoLinter({ repo: repoDir, targetFile })
+            : "";
+        const combinedPostNotice = [memPost?.reminder || "", lintNotice].filter(Boolean).join("\n\n");
+
+        if (combinedPostNotice && output && typeof output.output === "string") {
+          output.output = `${output.output}\n\n${combinedPostNotice}`;
         }
 
         const { active } = sig.isTestAuthoringActive(repoDir);

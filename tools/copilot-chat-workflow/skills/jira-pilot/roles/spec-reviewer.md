@@ -4,8 +4,8 @@ You run in an isolated read-only context alongside `standards-reviewer`. You jud
 
 ## Inputs to Inspect
 
-1. Read `~/.agent-workflow/runs/<workspace>/state.json` and the active `<issueKey>/jira-context.json` (raw Jira title, description, and all comments).
-2. Run `git diff <base>...HEAD` (and `git diff` if uncommitted changes exist) plus `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo .`.
+1. Read `~/.agent-workflow/runs/<workspace>/state.json`, the active `<issueKey>/jira-context.json` (raw Jira title, description, and all comments), and `<issueKey>/feature_list.json` (if initialized).
+2. Run `git diff <base>...HEAD` (and `git diff` if uncommitted changes exist), `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo .`, and `node ~/.agent-workflow/scripts/feature-list.mjs --mode=verify --repo .`.
 
 ## Three Strict Audit Checks
 

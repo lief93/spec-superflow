@@ -29,7 +29,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 
 export const MAX_INDEX_LINES = 200;
 export const MAX_INDEX_BYTES = 25_000;
@@ -528,6 +528,7 @@ export function recallSession({ repo = process.cwd() } = {}) {
   }
 
   lines.push(`Active project rules (${topics.length}):`);
+  const gitTop = getGitTopOrNull(repo);
   let byteLen = Buffer.byteLength(lines.join("\n"), "utf8");
   for (const t of topics) {
     const tag =
@@ -539,7 +540,9 @@ export function recallSession({ repo = process.cwd() } = {}) {
     const pathInfo = t.paths.length ? ` | paths: ${t.paths.slice(0, 3).join(", ")}` : "";
     const cmdInfo = t.actionCommand ? ` | script: ${t.actionCommand}` : "";
     const compInfo = t.companionPaths.length ? ` | requires: ${t.companionPaths.join(", ")}` : "";
-    const row = `- ${tag}${t.title}${pathInfo}${cmdInfo}${compInfo}`;
+    const staleScript = detectMissingActionScript(gitTop, t.actionCommand);
+    const staleInfo = staleScript ? ` [STALE?: missing ${staleScript}]` : "";
+    const row = `- ${tag}${t.title}${pathInfo}${cmdInfo}${compInfo}${staleInfo}`;
     const rowBytes = Buffer.byteLength(row + "\n", "utf8");
     if (lines.length + 2 >= MAX_INDEX_LINES || byteLen + rowBytes + 64 > MAX_INDEX_BYTES) break;
     lines.push(row);
@@ -1065,6 +1068,251 @@ export function extractToolTarget(toolName, toolInput = {}) {
     targetFile: String(targetFile || patchTarget || "").replace(/^file:\/\//, ""),
     commandLine: String(commandLine || ""),
   };
+}
+
+/**
+ * Checks if a recorded memory rule's `actionCommand` points to a repo-relative script
+ * (e.g. `./scripts/sync_strings.sh` or `scripts/pull.py`) that no longer exists on disk.
+ * Standard build wrappers (`./gradlew`, `./mvnw`) are ignored unless the rule explicitly targets a custom script.
+ */
+export function detectMissingActionScript(gitTop, actionCommand = "") {
+  if (!gitTop || !actionCommand) return "";
+  const tokens = String(actionCommand)
+    .trim()
+    .split(/\s+/)
+    .map((s) => s.replace(/^["']|["']$/g, ""));
+  for (const tok of tokens) {
+    if (!tok || tok.startsWith("-") || /^https?:\/\//i.test(tok)) continue;
+    if (/^\.\/(gradlew|mvnw)(\.bat)?$/i.test(tok)) continue;
+    if ((tok.startsWith("./") || (tok.includes("/") && !path.isAbsolute(tok))) && /\.[a-z0-9]{1,5}$|\/scripts\/|^scripts\//i.test(tok)) {
+      const cleanRel = tok.replace(/^\.\//, "");
+      if (!fs.existsSync(path.join(gitTop, cleanRel))) {
+        return tok;
+      }
+    }
+  }
+  return "";
+}
+
+/**
+ * PreToolUse Guard: Blocks high-risk destructive Git commands that wipe uncommitted work
+ * or force-push / push directly to `main` or `master`, plus direct edits to `feature_list.lock.json`.
+ */
+export function checkDestructiveCommandOrLock({ targetFile = "", commandLine = "" } = {}) {
+  if (targetFile && /feature_list\.lock\.json$/.test(String(targetFile))) {
+    return {
+      blocked: true,
+      reason:
+        "[IMMUTABLE_FEATURE_LIST_LOCK] 'feature_list.lock.json' is immutable harness state. Only flip '\"passes\": true' inside 'feature_list.json'.",
+    };
+  }
+  const cmd = String(commandLine || "").trim();
+  if (!cmd) return { blocked: false, reason: "" };
+
+  if (/feature_list\.lock\.json/.test(cmd) && !/feature-list\.mjs/.test(cmd)) {
+    return {
+      blocked: true,
+      reason:
+        "[IMMUTABLE_FEATURE_LIST_LOCK] Modifying or deleting 'feature_list.lock.json' via shell is forbidden.",
+    };
+  }
+
+  const destructivePatterns = [
+    {
+      re: /\bgit\s+reset\s+--hard\b/,
+      msg: "git reset --hard wipes uncommitted working-tree changes.",
+    },
+    {
+      re: /\bgit\s+clean\s+-[a-zA-Z]*f/,
+      msg: "git clean -f permanently deletes untracked working-tree files.",
+    },
+    {
+      re: /\bgit\s+(?:checkout\s+--|restore)\s+\.\s*(?:$|[;&|])/,
+      msg: "Whole-tree 'git checkout -- .' / 'git restore .' discards all local edits. Restore only a specific file path if needed.",
+    },
+    {
+      re: /\bgit\s+push\b[^\n;&|]*(?:\s--force\b|\s-f\b)/,
+      msg: "Force-pushing ('git push --force' / '-f') is blocked by safety guardrails.",
+    },
+    {
+      re: /\bgit\s+push\s+(?:-[a-zA-Z0-9-]+\s+)*(?:origin|upstream)\s+(?:HEAD:)?(?:main|master)\b/,
+      msg: "Direct push to 'main'/'master' is blocked. Push a feature/fix branch and open a Pull Request.",
+    },
+    {
+      re: /\bgit\s+branch\s+-D\s+(?:main|master)\b/,
+      msg: "Deleting 'main'/'master' branch is blocked.",
+    },
+  ];
+
+  for (const rule of destructivePatterns) {
+    if (rule.re.test(cmd)) {
+      return {
+        blocked: true,
+        reason: `[DESTRUCTIVE_GIT_COMMAND_BLOCKED] ${rule.msg}`,
+      };
+    }
+  }
+  return { blocked: false, reason: "" };
+}
+
+/**
+ * Compacts verbose build/test output to prevent Context Rot:
+ *   - Passing builds: collapses noisy middle task logs into a concise <20-line summary.
+ *   - Failing builds: strips UP-TO-DATE/SKIPPED/download boilerplate and extracts error/FAILED blocks.
+ */
+export function compactBuildOutput(commandLine, rawOutput) {
+  if (typeof rawOutput !== "string" || rawOutput.length < 2500) return rawOutput;
+  if (!/\b(gradlew|gradle|mvn|mvnw|xcodebuild|pytest|cargo\s+test|npm\s+test|pnpm\s+test|yarn\s+test|flutter\s+test)\b/.test(String(commandLine || ""))) {
+    return rawOutput;
+  }
+
+  const lines = rawOutput.split(/\r?\n/);
+  if (lines.length <= 45) return rawOutput;
+
+  const isNoiseLine = (l) => {
+    const t = l.trim();
+    return (
+      /^> Task :\S+ (UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)$/.test(t) ||
+      /^Downloading https?:\/\//.test(t) ||
+      /^\.\.\.\.\.\.\.\.\./.test(t)
+    );
+  };
+
+  const hasFailureSignal =
+    /\b(BUILD FAILED|FAILURE: Build failed|Tests? failed|AssertionError|Compilation error)\b/.test(rawOutput) ||
+    lines.some((l) => /^e:\s|^error(\[[A-Z0-9]+\])?:|\sFAILED\s*$/.test(l.trim()));
+  const hasSuccessSignal = /\b(BUILD SUCCESSFUL|test result: ok)\b/.test(rawOutput);
+
+  if (hasSuccessSignal && !hasFailureSignal) {
+    const highlights = lines.filter((l) =>
+      /\b(BUILD SUCCESSFUL|tests? completed|passed|Test Suites:)\b/i.test(l)
+    );
+    const tail = lines.filter((l) => l.trim() && !isNoiseLine(l)).slice(-10);
+    const merged = [...new Set([...highlights.slice(-6), ...tail])];
+    return [
+      `[Build output compacted: ${lines.length} lines -> ${merged.length + 1} lines (PASS)]`,
+      ...merged,
+    ].join("\n");
+  }
+
+  // Failure extraction: strip pure noise and keep context windows around every error/failure anchor + tail summary
+  const cleaned = lines.filter((l) => !isNoiseLine(l));
+  const keepIdx = new Set();
+  const errorAnchorRe =
+    /(^e:\s|^error(\[[A-Z0-9]+\])?:|\bFAILED\b|FAILURE:|AssertionError|Exception\b|Caused by:|What went wrong:)/;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    if (errorAnchorRe.test(cleaned[i])) {
+      for (let k = Math.max(0, i - 2); k <= Math.min(cleaned.length - 1, i + 8); k++) {
+        keepIdx.add(k);
+      }
+    }
+  }
+
+  // Always retain the last 20 cleaned lines for final summary
+  for (let i = Math.max(0, cleaned.length - 20); i < cleaned.length; i++) {
+    keepIdx.add(i);
+  }
+
+  if (keepIdx.size === 0 || keepIdx.size >= cleaned.length) {
+    return cleaned.join("\n");
+  }
+
+  const out = [`[Build failure output distilled: ${lines.length} lines -> ${keepIdx.size} actionable diagnostic lines]`];
+  let prev = -2;
+  for (const idx of [...keepIdx].sort((a, b) => a - b)) {
+    if (prev >= 0 && idx > prev + 1) out.push("  ...");
+    out.push(cleaned[idx]);
+    prev = idx;
+  }
+  return out.join("\n");
+}
+
+/**
+ * PostToolUse Single-File Incremental Linter (Advisory `<system-reminder>` ONLY, never blocks edits).
+ * Runs ONLY when the target repository itself already configures that linter locally.
+ */
+export function runSingleFileRepoLinter({ repo = process.cwd(), targetFile = "" } = {}) {
+  if (!targetFile) return "";
+  const gitTop = getGitTopOrNull(repo);
+  if (!gitTop) return "";
+
+  const absFile = path.isAbsolute(targetFile) ? targetFile : path.resolve(gitTop, targetFile);
+  if (!fs.existsSync(absFile) || !absFile.startsWith(gitTop)) return "";
+  const relFile = path.relative(gitTop, absFile).replace(/\\/g, "/");
+  const ext = path.extname(relFile).toLowerCase();
+
+  let cmd = "";
+  let args = [];
+
+  if ([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"].includes(ext)) {
+    const eslintBin = path.join(gitTop, "node_modules", ".bin", "eslint");
+    const hasEslintCfg = [
+      "eslint.config.js",
+      "eslint.config.mjs",
+      "eslint.config.cjs",
+      ".eslintrc",
+      ".eslintrc.js",
+      ".eslintrc.cjs",
+      ".eslintrc.json",
+      ".eslintrc.yml",
+    ].some((f) => fs.existsSync(path.join(gitTop, f)));
+    const biomeBin = path.join(gitTop, "node_modules", ".bin", "biome");
+    if (hasEslintCfg && fs.existsSync(eslintBin)) {
+      cmd = eslintBin;
+      args = ["--no-warn-ignored", relFile];
+    } else if (fs.existsSync(path.join(gitTop, "biome.json")) && fs.existsSync(biomeBin)) {
+      cmd = biomeBin;
+      args = ["check", relFile];
+    }
+  } else if (ext === ".py") {
+    const hasRuffCfg =
+      fs.existsSync(path.join(gitTop, "ruff.toml")) ||
+      fs.existsSync(path.join(gitTop, ".ruff.toml")) ||
+      (fs.existsSync(path.join(gitTop, "pyproject.toml")) &&
+        fs.readFileSync(path.join(gitTop, "pyproject.toml"), "utf8").includes("[tool.ruff"));
+    if (hasRuffCfg) {
+      cmd = "ruff";
+      args = ["check", relFile];
+    }
+  } else if (ext === ".kt" || ext === ".kts") {
+    const localKtlint = path.join(gitTop, "ktlint");
+    const hasKtlintEditorConfig =
+      fs.existsSync(path.join(gitTop, ".editorconfig")) &&
+      /ktlint/i.test(fs.readFileSync(path.join(gitTop, ".editorconfig"), "utf8"));
+    if (fs.existsSync(localKtlint)) {
+      cmd = localKtlint;
+      args = [relFile];
+    } else if (hasKtlintEditorConfig) {
+      cmd = "ktlint";
+      args = [relFile];
+    }
+  } else if (ext === ".swift") {
+    if (fs.existsSync(path.join(gitTop, ".swiftlint.yml"))) {
+      cmd = "swiftlint";
+      args = ["lint", "--quiet", "--path", relFile];
+    }
+  }
+
+  if (!cmd) return "";
+
+  try {
+    const res = spawnSync(cmd, args, {
+      cwd: gitTop,
+      encoding: "utf8",
+      timeout: 2500,
+    });
+    if (res.error || res.status === 0) return "";
+    const combined = `${res.stdout || ""}\n${res.stderr || ""}`
+      .split(/\r?\n/)
+      .map((l) => l.trimEnd())
+      .filter(Boolean)
+      .slice(0, 12);
+    if (combined.length === 0) return "";
+    return `<system-reminder>\n[PostToolUse Single-File Lint Notice for '${relFile}']:\n${combined.join("\n")}\n</system-reminder>`;
+  } catch {
+    return "";
+  }
 }
 
 function parseCliArgs(argv) {

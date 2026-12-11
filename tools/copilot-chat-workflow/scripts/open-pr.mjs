@@ -20,6 +20,7 @@ import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { computeWorkspaceRunRoot } from "./jira-fetch.mjs";
 import { runFinalDiffAudit } from "./final-diff-audit.mjs";
+import { verifyFeatureList } from "./feature-list.mjs";
 
 export function parseGitHubRemote(remoteUrl) {
   const clean = String(remoteUrl || "").trim();
@@ -265,6 +266,16 @@ export async function publishPullRequest(opts) {
       ok: false,
       stage: "FINAL_DIFF_AUDIT_BLOCKED_PR",
       hardFailures: audit.hardFailures,
+    };
+  }
+
+  // 1b. Official Anthropic `feature_list.json` checklist verification (when initialized for this run)
+  const featureCheck = verifyFeatureList({ repo: gitTop });
+  if (!featureCheck.ok) {
+    return {
+      ok: false,
+      stage: "FEATURE_LIST_BLOCKED_PR",
+      hardFailures: featureCheck.violations,
     };
   }
 

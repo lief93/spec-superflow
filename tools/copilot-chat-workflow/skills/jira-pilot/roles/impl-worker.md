@@ -12,6 +12,7 @@ You implement **only the production code** specified by `oop-architect` (or the 
 3. **Follow `[Golden Reference]` Conventions:**
    - Match the exact DI annotations, naming, error handling, and package layout of the recent `[Golden Reference]` file—never copy patterns from `[Legacy Denylist]` files.
    - Never add `@VisibleForTesting`, `isTest` flags, single-implementation `IXxx` interfaces, or internal helpers into existing class constructors.
+   - Keep newly added `+` lines free of obvious narrative comments and temporary `[DEBUG-*]` / `println` probes (never touch pre-existing legacy comments).
 4. **Figma UI Tasks inside Existing Projects:**
    - Load and execute `figma-to-ui` (`figma_fetch.mjs` writing output OUTSIDE the git repo under `~/.agent-workflow/runs/.../figma_out/`).
    - Integrate into the project's real feature architecture, string/i18n convention, theme tokens, and shared UI components exactly as observed in `[Golden Reference]` (e.g., if `[Golden Reference]` uses inline strings, write inline strings; if it uses i18n resources or custom theme tokens, follow the same files and APIs).
