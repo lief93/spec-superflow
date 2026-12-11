@@ -46,7 +46,15 @@ Convert a Figma frame into clean, responsive, data-driven UI code verified again
    - `./figma_out/<screen>/raw_v1.json` (exact lossless Figma subtree & z-order)
 3. **Implement UI**: Write clean, modular, responsive screen code with private helpers/colors to avoid symbol clashes.
 4. **Render Real Screenshot**:
-   - **Android (Paparazzi)**: `./gradlew :app:recordPaparazziDebug --tests <TestClass>`
+   - **Greenfield Android (repo already has Paparazzi)**: `./gradlew :app:recordPaparazziDebug --tests <TestClass>`
+   - **Existing/Legacy Android Repo (Zero `build.gradle` Pollution!)**: Do **NOT** add Paparazzi/Roborazzi to the business repository's `build.gradle`! Split the pure visual screen into stateless `<Feature>Content.kt` (using the repo's `R.string.*` across all `res/values*/strings.xml` locales, `R.drawable.*`, and named semantic top-level Color tokens; zero Hilt/Navigation imports inside `<Feature>Content.kt`), and run the external snapshot & dual-gate bridge:
+     ```bash
+     node ~/.agent-workflow/scripts/legacy-compose-snapshot.mjs \
+       --repo <repoRoot> \
+       --feature-dir <relFeatureUiDir> \
+       --composable <fully.qualified.FeatureContent> \
+       --figma-dir <externalFigmaOutDir>
+     ```
    - **iOS (SnapshotTesting)**: `xcodebuild test -scheme <Scheme> -destination <Simulator> -only-testing:<TestTarget>/<TestClass>`
    - **HarmonyOS (Hypium)**: `hvigorw test` / Hypium snapshot runner
 5. **Run Dual-Layer Orthogonal Gate**:

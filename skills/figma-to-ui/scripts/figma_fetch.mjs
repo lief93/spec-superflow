@@ -21,7 +21,8 @@ import {
   collapseSvgContainers,
 } from "figma-developer-mcp";
 
-const [fileKey, nodeId, outDir = "./figma_out", registryPath = ""] = process.argv.slice(2);
+const [fileKey, rawNodeId, outDir = "./figma_out", registryPath = ""] = process.argv.slice(2);
+const nodeId = rawNodeId ? decodeURIComponent(rawNodeId).replace(/-/g, ":") : "";
 const token = process.env.FIGMA_TOKEN;
 const FIGMA_API_BASE = (process.env.FIGMA_API_BASE || "https://api.figma.com").replace(/\/+$/, "");
 if (!fileKey || !nodeId || !token) {

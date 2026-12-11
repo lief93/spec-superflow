@@ -104,7 +104,19 @@ function installSkillsToDir(skillsDestRoot) {
   }
   const siblingFigmaSkill = path.resolve(__dirname, "../../skills/figma-to-ui");
   if (fs.existsSync(siblingFigmaSkill)) {
-    copyDirRecursive(siblingFigmaSkill, path.join(skillsDestRoot, "figma-to-ui"));
+    const figmaDest = path.join(skillsDestRoot, "figma-to-ui");
+    copyDirRecursive(siblingFigmaSkill, figmaDest);
+    // Link pre-cached offline node_modules (jimp, pixelmatch, ssim.js, figma-developer-mcp) if present locally
+    const figmaNodeModules = path.join(figmaDest, "node_modules");
+    const cachedOssModules = path.join(
+      os.homedir(),
+      ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"
+    );
+    if (!fs.existsSync(figmaNodeModules) && fs.existsSync(path.join(cachedOssModules, "jimp"))) {
+      try {
+        fs.symlinkSync(cachedOssModules, figmaNodeModules, "dir");
+      } catch {}
+    }
     installed.push("figma-to-ui");
   }
   return installed;

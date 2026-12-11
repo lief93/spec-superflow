@@ -32,6 +32,7 @@ import {
   computePassMetrics,
 } from "../eval/graders.mjs";
 import { ENTERPRISE_TRAP_CASES } from "../eval/cases.mjs";
+import { discoverLegacyUiKit } from "../scripts/discover-ui-kit.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -849,5 +850,128 @@ test("9. 3-Layer Eval Graders enforce strict pstack blinding, RED-first transcri
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(wfHome, { recursive: true, force: true });
+  }
+});
+
+test("10. Legacy Figma UI Discovery & Diff Audit enforce multi-locale strings.xml parity, zero build.gradle pollution, and clean @Composable tokens", async () => {
+  const repo = makeTempGitRepo();
+  try {
+    fs.mkdirSync(path.join(repo, "app/src/main/res/values"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/main/res/values-in"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/main/java/com/acme/todo/foundation/uicomponent"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/main/java/com/acme/todo/foundation/theme"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/main/java/com/acme/todo/features/setting/ui"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/main/java/com/acme/todo/features/setting/di"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/main/java/com/acme/todo/runtime/navigation"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(repo, "app/build.gradle"),
+      "android {\n    namespace 'com.acme.todo'\n}\n"
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/res/values/strings.xml"),
+      '<resources>\n    <string name="app_name">ToDo</string>\n</resources>\n'
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/res/values-in/strings.xml"),
+      '<resources>\n    <string name="app_name">Tugas</string>\n</resources>\n'
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/acme/todo/foundation/uicomponent/Header.kt"),
+      "package com.acme.todo.foundation.uicomponent\nimport androidx.compose.runtime.Composable\n@Composable\nfun PgModalBackHeader(title: String) {}\n"
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/acme/todo/foundation/theme/Color.kt"),
+      "package com.acme.todo.foundation.theme\nval BrandOrange = 0xFFE95322\n"
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/acme/todo/features/setting/ui/SettingViewModel.kt"),
+      "package com.acme.todo.features.setting.ui\n@HiltViewModel\nclass SettingViewModel : StatefulViewModel<Unit, Unit, Unit, Unit>(Unit, Unit)\n"
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/acme/todo/features/setting/di/SettingModule.kt"),
+      "package com.acme.todo.features.setting.di\nclass SettingModule\n"
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/acme/todo/runtime/navigation/SettingNavHost.kt"),
+      "package com.acme.todo.runtime.navigation\nfun SettingNavHost() {}\n"
+    );
+    commitWithDate(repo, "init legacy android project", "2026-11-01T00:00:00Z");
+
+    // 1. Verify zero-doc UI-kit & architecture discovery
+    const kit = discoverLegacyUiKit(repo);
+    assert.equal(kit.ok, true);
+    assert.equal(kit.namespace, "com.acme.todo");
+    assert.equal(kit.localization.multiLocaleParityRequired, true);
+    assert.deepEqual(kit.localization.androidStringsFiles, [
+      "app/src/main/res/values-in/strings.xml",
+      "app/src/main/res/values/strings.xml",
+    ]);
+    assert.equal(kit.architectureContract.hasHiltViewModel, true);
+    assert.equal(kit.architectureContract.hasStatefulViewModel, true);
+    assert.equal(kit.architectureContract.hasEnvironmentDiPattern, true);
+    assert.ok(kit.sharedComposables.some((c) => c.name === "PgModalBackHeader"));
+
+    // 2. Introduce all 5 legacy Figma anti-patterns -> final-diff-audit MUST catch every single one
+    fs.writeFileSync(
+      path.join(repo, "app/build.gradle"),
+      "plugins { id 'app.cash.paparazzi' }\nandroid {\n    namespace 'com.acme.todo'\n}\n"
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/res/values/strings.xml"),
+      '<resources>\n    <string name="app_name">ToDo</string>\n    <string name="notif_title">Notification Setting</string>\n</resources>\n'
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/acme/todo/features/setting/ui/NotificationContent.kt"),
+      [
+        "package com.acme.todo.features.setting.ui",
+        "import androidx.compose.runtime.Composable",
+        "@Composable",
+        "fun NotificationContent() {",
+        '    Box(modifier = Modifier.offset(10.dp, 20.dp).offset(4.dp, 8.dp).background(Color(0xFFE95322))) {',
+        '        Text("General Notification")',
+        "    }",
+        "}",
+      ].join("\n")
+    );
+
+    const badAudit = await runFinalDiffAudit({ repo, base: "HEAD" });
+    assert.equal(badAudit.ok, false);
+    const joinedFailures = badAudit.hardFailures.join("\n");
+    assert.match(joinedFailures, /\[BUILD_CONFIG_POLLUTION_FORBIDDEN\]/);
+    assert.match(joinedFailures, /\[MISSING_LOCALE_TRANSLATION\]/);
+    assert.match(joinedFailures, /\[UI_ABSOLUTE_OFFSET_FORBIDDEN\]/);
+    assert.match(joinedFailures, /\[UI_INLINE_HEX_COLOR_FORBIDDEN\]/);
+    assert.match(joinedFailures, /\[UI_HARDCODED_TEXT_FORBIDDEN\]/);
+
+    // 3. Fix to follow legacy UI & architecture standards -> final-diff-audit passes cleanly!
+    fs.writeFileSync(
+      path.join(repo, "app/build.gradle"),
+      "android {\n    namespace 'com.acme.todo'\n}\n"
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/res/values-in/strings.xml"),
+      '<resources>\n    <string name="app_name">Tugas</string>\n    <string name="notif_title">Pengaturan Notifikasi</string>\n</resources>\n'
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/acme/todo/features/setting/ui/NotificationContent.kt"),
+      [
+        "package com.acme.todo.features.setting.ui",
+        "import androidx.compose.runtime.Composable",
+        "private val YumQuickAccent = Color(0xFFE95322)",
+        "@Composable",
+        "fun NotificationContent() {",
+        "    Column(modifier = Modifier.background(YumQuickAccent)) {",
+        "        Text(text = stringResource(R.string.notif_title))",
+        "    }",
+        "}",
+      ].join("\n")
+    );
+
+    const cleanAudit = await runFinalDiffAudit({ repo, base: "HEAD" });
+    assert.equal(cleanAudit.ok, true);
+    assert.deepEqual(cleanAudit.hardFailures, []);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
   }
 });

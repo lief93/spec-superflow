@@ -12,8 +12,14 @@ You implement **only the production code** specified by `oop-architect` (or the 
 3. **Follow `[Golden Reference]` Conventions:**
    - Match the exact DI annotations, naming, error handling, and package layout of the recent `[Golden Reference]` file—never copy patterns from `[Legacy Denylist]` files.
    - Never add `@VisibleForTesting`, `isTest` flags, single-implementation `IXxx` interfaces, or internal helpers into existing class constructors.
-4. **Figma UI Tasks:**
-   - When Figma URLs are in scope, load and execute the `figma-to-ui` skill (`figma_fetch.mjs` + responsive layout with `0` hardcoded `.offset()` + `verify_dual_gate.mjs` until Gate 1 & Gate 2 pass).
+4. **Figma UI Tasks inside Legacy Enterprise Projects:**
+   - Load and execute `figma-to-ui` (`figma_fetch.mjs` writing output OUTSIDE the git repo under `~/.agent-workflow/runs/.../figma_out/`).
+   - **Full Project Architecture Integration:** Never stop at an isolated `@Composable`! Implement the complete project feature stack matching `[Golden Reference]` (`@Immutable State` + `sealed Action/Effect` + `@HiltViewModel` / `StatefulViewModel` + `IEnvironment` & DI `@Module` + `NavHost` route wiring).
+   - **UI-Kit & i18n Hygiene (Enforced by `final-diff-audit.mjs`):**
+     - Split pure visual UI into stateless `<Feature>Content.kt` (no Hilt/Navigation imports, each `@Composable <= 65` code lines, `0` `.offset()` layout hacks).
+     - Extract all user-facing strings to **every** locale `res/values*/strings.xml` file in parity (`0` hardcoded text literals in `Text("...")`).
+     - Declare colors via `MaterialTheme.colorScheme` or top-level named semantic tokens (`0` inline `Color(0x...)` inside `@Composable` bodies). Never mutate existing shared `uicomponent/` widgets in ways that alter other screens.
+   - **Zero-Pollution Visual Verification:** Never edit `build.gradle` to add Paparazzi! Render & run `verify_dual_gate.mjs` externally via `node ~/.agent-workflow/scripts/legacy-compose-snapshot.mjs --repo . --feature-dir <relUiDir> --composable <fqComposable> --figma-dir <externalFigmaDir>` until `DUAL_GATE_PASS` (or Stage 2 `raw_v1.json` adjudication).
 
 ## Mandatory Exit Gate (Must Run Before Returning!)
 

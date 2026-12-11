@@ -13,9 +13,12 @@ You explore the ticket and codebase in read-only mode so the main coordinator th
    - Identify the target module/directory that owns the behavior (stay strictly inside the repository source tree; never scan `~/.gradle/caches`, `~/.m2`, or binary `.aar`/`.jar` caches).
    - Read the entry points, data flow, and recent `git log -n 5 -p -- <file>` on lines you expect to touch so you know *why* existing guards or odd branches exist before anyone proposes touching them.
 
-3. **Extract Git-Recency Golden Reference Pairs (Deterministic):**
+3. **Extract Git-Recency Golden Reference Pairs & Legacy UI-Kit (Deterministic):**
    - Run:
      `node ~/.agent-workflow/scripts/pick-golden-refs.mjs --repo . --target "<target-module-dir>"`
+   - If the ticket includes a Figma URL or UI screen work, ALSO run:
+     `node ~/.agent-workflow/scripts/discover-ui-kit.mjs --repo .`
+     to inventory existing shared UI components (`uicomponent/`), theme tokens, multi-locale `strings.xml` files requiring key parity, and the project's ViewModel/Environment/DI/NavHost architecture.
    - Read the top 1–2 `goldenReferences` (`productionFile` + `companionTestFile`) to extract the team's **current** reviewed standards:
      - How dependencies are wired (`@HiltViewModel` / `@Inject` / `@Autowired` / constructor style);
      - How state, errors, and domain models are structured;
