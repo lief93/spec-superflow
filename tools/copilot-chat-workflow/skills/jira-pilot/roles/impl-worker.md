@@ -21,9 +21,9 @@ You implement **only the production code** specified by `oop-architect` (or the 
 ## Mandatory Exit Gate (Must Run Before Returning!)
 
 1. Run the project's compile / typecheck command for the touched module until it compiles with `0` errors.
-2. Run the deterministic AST quality ratchet & signature snapshot script:
+2. Run the language-agnostic production-file SHA-256 freeze script:
    ```bash
    node ~/.agent-workflow/scripts/signature-and-quality-gate.mjs --mode=post-impl --repo .
    ```
-3. If `signature-and-quality-gate.mjs` exits non-zero (e.g., function `> 40` lines, nesting `> 3`, cyclomatic complexity `> 8`, parameters `> 4`, or legacy `> 400`-line file gained `> 30` net lines without a Sprout Class), refactor your new code immediately and re-run until `"ok": true` (`phase: "TEST_AUTHORING_LOCKED"`).
-4. Return a 10-line summary of changed production files, compilation result, and snapshot output.
+3. If `signature-and-quality-gate.mjs` reports any leftover `[DEBUG-*]` probe, `@VisibleForTesting` backdoor, or untracked scratch clutter, clean it immediately and re-run until `"ok": true` (`phase: "TEST_AUTHORING_LOCKED"`).
+4. Return a 10-line summary of changed production files, compilation result, and lock status.

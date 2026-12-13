@@ -1,42 +1,34 @@
 ---
 name: legacy-oop-discipline
-description: "Object-oriented deep-module design, Sprout Class pattern for >400-line legacy files, domain state/strategy modeling, and zero-constructor-pollution testing seams."
+description: "Language-agnostic object-oriented deep-module design, cohesive responsibility boundaries, domain state/strategy modeling, and zero-constructor-pollution testing seams."
 ---
 
 # Legacy-Safe Object-Oriented Design Discipline
 
-Apply these concrete structural transformations whenever designing or editing production code in an enterprise repository.
+Apply these concrete structural principles whenever designing or editing production code in an enterprise repository, across any programming language.
 
 ## 1. Deep Modules Over Procedural Managers (Ousterhout + Fowler)
 
-A **deep module** hides substantial domain rules behind a narrow, obvious interface (`1–2` entry methods, `<= 4` typed parameters).
+A **deep module** hides substantial domain rules behind a narrow, obvious interface.
 
 - **Kill `Feature Envy`:** Never write a procedural `OrderHelper.calculate(order)` that pulls `order.items`, `order.tier`, `order.region` out of an object to compute a result. Put the behavior on a cohesive domain object (`TransferQuotaPolicy`, `Money`, `TierDiscountRule`) that owns the invariant.
-- **Kill Boolean Soup (`>= 2` synced booleans):**
-  - Bad: `var isLoading: Boolean`, `var isError: Boolean`, `var canRetry: Boolean`
-  - Good: `sealed interface SubmissionState { data object Idle ...; data object Submitting ...; data class Failed(val retryable: Boolean) ... }`
+- **Kill Boolean Soup (`>= 3` synced status booleans):**
+  - Replace multiple synchronized status booleans (`isLoading`, `isError`, `canRetry`) that allow impossible combined states with an explicit **State Machine / Discriminated Union / Sealed Type**.
 - **Kill Growing `if-else / switch` Ladders:**
-  - When a feature adds another channel/type branch to an `if/when/switch` ladder, model each variant as a cohesive **Strategy / Rule object** or an exhaustive **Typed Dispatch Registry**.
+  - When a feature adds another channel/type branch to a growing dispatch ladder, model variants as cohesive **Strategy / Rule objects** or an exhaustive **Typed Dispatch Registry**.
 - **No Speculative Wrappers (`1-Adapter` Ban):**
-  - Never create `interface IFeeCalculator` + `class FeeCalculatorImpl` when production only ever has one implementation. One implementation = concrete deep class (or internal pure function), never a fake interface created just for unit-test mocking.
+  - Unless the repository's own `[Golden Reference]` DI convention explicitly uses module-bound interfaces, do not create `IFoo` + `FooImpl` wrappers when production only ever has one implementation solely to mock internal logic in tests.
 
-## 2. Sprout Class Pattern for Legacy God Files (`> 400` Lines)
+## 2. Cohesion vs. Sensible Sprout Class in Legacy Files
 
-When a target legacy class (`LegacyPaymentViewModel`, `LegacyOrderService`) already exceeds `400` lines:
+1. **Do NOT rewrite or "clean up" untouched legacy code** (zero unrequested deletions of legacy null checks, `try/catch`, or comments).
+2. **Do NOT fragment cohesive code over arbitrary line counts:** If a change naturally belongs to an existing class's single responsibility (e.g., adding a normal action/state branch), keep it cohesive inside that class rather than scattering artificial `XxxHelper` files.
+3. **Extract a Sprout Class when introducing a genuinely distinct domain responsibility:** When an already overloaded legacy class would otherwise absorb an independent new domain policy/engine (e.g., a new cross-border quota evaluator), encapsulate that new domain policy in a cohesive new domain class and delegate to it cleanly.
 
-1. **Do NOT rewrite or "clean up" the legacy class** (zero unrequested deletions of legacy null checks or `try/catch`).
-2. **Do NOT append `50+` lines of new branching logic into the legacy class** (enforced by the `+30` net-line AST ratchet).
-3. **Create a Sprout Class:**
-   - Build a brand-new, package-private / `internal` cohesive domain class in the same package (e.g., `CrossBorderLimitEvaluator`) that encapsulates 100% of the new requirement's domain state and rules behind 1–2 clean methods.
-   - Unit-test `CrossBorderLimitEvaluator` thoroughly through its own clean interface (`0` mocks needed!).
-   - Add **only 2–3 lines** in the legacy class delegating to `CrossBorderLimitEvaluator`.
+## 3. Testing Without Polluting Production Constructors
 
-## 3. Testing Framework-Coupled Classes Without Polluting Constructors
+Never add internal helpers, clocks, dispatchers, mappers, or test flags to a production class constructor just to make unit tests easier.
 
-Never add internal helpers, clocks, dispatchers, mappers, or flags to a production class constructor just to make unit tests easier.
-
-- **Preferred Path A (Existing Module Seam):** Drive the class through the exact same public seam and DI test harness shown in the module's `[Golden Reference Test]` (`< 6` months old).
-- **Preferred Path B (Sprout Class Seam):** Test the newly sprouted cohesive domain collaborator directly.
-- **Escape Hatch Path C (Package-Local Pure Function):** If a small change sits inside a framework-locked class (`Activity`, `Fragment`, `UIViewController`) that cannot be instantiated cleanly:
-  - Keep every constructor and `public` signature byte-for-byte unchanged;
-  - Extract the pure decision/calculation into a stateless `internal` (Kotlin) / package-private `static` (Java) / module-internal (Swift) / non-exported (TS) pure function (`values in -> value out`), call it from the shell, and unit-test that pure function directly with concrete literals.
+- **Preferred Path A (Existing Module Seam):** Drive the class through the exact same public seam and DI/fake test harness shown in the module's `[Golden Reference Test]`.
+- **Preferred Path B (Cohesive Domain Collaborator):** When a distinct domain policy was modeled as its own cohesive domain class in Stage 3a, unit-test its domain behavior directly (`0` mocks needed).
+- **Escape Hatch Path C (Module-Internal Pure Function):** If a small calculation sits inside a framework-locked shell class that cannot be instantiated in unit tests, Stage 3a extracts the pure decision/calculation into a stateless module-internal pure function (`values in -> value out`) while keeping all constructors and public signatures untouched, so Stage 3b tests it with concrete inputs while all production files remain frozen.

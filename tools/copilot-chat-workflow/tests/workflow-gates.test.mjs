@@ -7,7 +7,6 @@ import { execSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { pickGoldenReferences } from "../scripts/pick-golden-refs.mjs";
-import { extractSignatureContract, diffSignatureContracts } from "../scripts/ast-engine.mjs";
 import { runPostImplGate, runTestSignatureGuard } from "../scripts/signature-and-quality-gate.mjs";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
 import { computeWorkspaceRunRoot } from "../scripts/jira-fetch.mjs";
@@ -126,16 +125,31 @@ test("1. pick-golden-refs ranks <6m (prod + test) pairs first and denylists >18m
     assert.equal(res.ok, true);
     assert.equal(res.goldenReferences[0].productionFile, "src/main/payment/ModernQuotaViewModel.kt");
     assert.equal(res.goldenReferences[0].companionTestFile, "src/test/payment/ModernQuotaViewModelTest.kt");
-    assert.ok(res.goldenReferences[0].conventions.includes("@HiltViewModel"));
-    assert.ok(res.goldenReferences[0].conventions.includes("MockK"));
     assert.equal(res.legacyDenylist.length, 1);
     assert.equal(res.legacyDenylist[0].file, "src/main/payment/LegacyPaymentManager.kt");
+
+    // Verify 100% language-agnostic discovery on Python (`test_*.py`) and Go (`*_test.go`)!
+    fs.mkdirSync(path.join(repo, "services/billing/tests"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "services/billing/invoice.py"), "def calc_total(x):\n    return x\n");
+    fs.writeFileSync(path.join(repo, "services/billing/tests/test_invoice.py"), "def test_calc_total():\n    assert True\n");
+    fs.mkdirSync(path.join(repo, "pkg/ledger"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "pkg/ledger/entry.go"), "package ledger\nfunc Post() bool { return true }\n");
+    fs.writeFileSync(path.join(repo, "pkg/ledger/entry_test.go"), "package ledger\nimport \"testing\"\nfunc TestPost(t *testing.T) {}\n");
+    commitWithDate(repo, "feat: add python and go modules", "2026-11-25T10:00:00Z");
+
+    const pyRefs = pickGoldenReferences({ repo, target: "services/billing", months: 6, legacyMonths: 18, top: 2 });
+    assert.equal(pyRefs.goldenReferences[0].productionFile, "services/billing/invoice.py");
+    assert.equal(pyRefs.goldenReferences[0].companionTestFile, "services/billing/tests/test_invoice.py");
+
+    const goRefs = pickGoldenReferences({ repo, target: "pkg/ledger", months: 6, legacyMonths: 18, top: 2 });
+    assert.equal(goRefs.goldenReferences[0].productionFile, "pkg/ledger/entry.go");
+    assert.equal(goRefs.goldenReferences[0].companionTestFile, "pkg/ledger/entry_test.go");
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
 
-test("2. post-impl gate rejects >400-line God-class bloat, >40-line God-method, >3 nesting, >8 complexity, >4 params, then passes Sprout Class", async () => {
+test("2. post-impl gate allows cohesive additions to >400-line legacy files without false-positive bloat blocks, rejects debug/backdoor markers, and locks production files via SHA-256", async () => {
   const repo = makeTempGitRepo();
   const runRoot = computeWorkspaceRunRoot(repo);
   try {
@@ -151,266 +165,196 @@ test("2. post-impl gate rejects >400-line God-class bloat, >40-line God-method, 
     fs.writeFileSync(legacyFile, legacyLines.join("\n"));
     commitWithDate(repo, "init legacy", "2026-01-10T10:00:00Z");
 
-    // Fault Injection: dump a 45-line procedural God method with 5 params, 4-deep nesting, complexity > 8 directly into the >400-line legacy class!
-    const badMethod = [
-      "  fun handleEverything(a: Int, b: Int, c: Int, d: Int, e: Int): Int {",
-      "    var total = 0",
-      "    if (a > 0 && b > 0) {",
-      "      if (c > 0 || d > 0) {",
-      "        for (i in 0..a) {",
-      "          if (e > 10 && i % 2 == 0 || a == 99) {",
-      "            total += 1",
-      "          }",
-      "        }",
-      "      }",
-      "    }",
-    ];
-    for (let k = 1; k <= 34; k++) badMethod.push(`    total += ${k}`);
-    badMethod.push("    return total", "  }", "}");
-
-    const bloated = legacyLines.slice(0, -1).concat(badMethod).join("\n");
-    fs.writeFileSync(legacyFile, bloated);
-
+    // 1. Test-only backdoor / debug probe on new `+` lines is rejected cleanly
+    fs.writeFileSync(
+      legacyFile,
+      legacyLines
+        .slice(0, -1)
+        .concat(["  @VisibleForTesting fun exposeSecret() = 1", '  val probe = "[DEBUG-123]"', "}"])
+        .join("\n")
+    );
     const failRes = await runPostImplGate({ repo, base: "HEAD", issue: "PROJ-101" });
     assert.equal(failRes.ok, false);
-    const joined = failRes.violations.join("\n");
-    assert.match(joined, /\[God-Class Anti-Bloat \/ Sprout Class Required\]/);
-    assert.match(joined, /\[God-Method Line Limit\]/);
-    assert.match(joined, /\[Deep Nesting Smell\]/);
-    assert.match(joined, /\[High Cyclomatic Complexity\]/);
-    assert.match(joined, /\[Data Clump Parameter Limit\]/);
-    // Crucially: untouched existingBigMethod was NOT flagged!
-    assert.doesNotMatch(joined, /existingBigMethod/);
+    assert.match(failRes.violations.join("\n"), /\[Test Backdoor Forbidden\]/);
+    assert.match(failRes.violations.join("\n"), /\[Debug Probe Leftover\]/);
 
-    // Fix via Sprout Class: create cohesive QuotaPolicy.kt + 2-line delegation in LegacyPaymentManager.kt
-    const cleanLegacy = legacyLines
-      .slice(0, -1)
-      .concat([
-        "  private val quotaPolicy = CrossBorderQuotaPolicy()",
-        "  fun canTransfer(amountCents: Long): Boolean = quotaPolicy.isAllowed(amountCents)",
-        "}",
-      ])
-      .join("\n");
-    fs.writeFileSync(legacyFile, cleanLegacy);
-    fs.writeFileSync(
-      path.join(repo, "src/main/payment/CrossBorderQuotaPolicy.kt"),
-      [
-        "package com.app.payment",
-        "internal class CrossBorderQuotaPolicy(private val dailyMaxCents: Long = 500_000L) {",
-        "  fun isAllowed(amountCents: Long): Boolean = amountCents in 1..dailyMaxCents",
-        "}",
-      ].join("\n")
-    );
+    // 2. Cohesive +50-line addition inside a >400-line file is ALLOWED (0 false-positive line-count/param blocks!)
+    const cohesiveAddition = ["  fun handleNewAction(a: Int, b: Int, c: Int, d: Int, e: Int): Int {"];
+    for (let k = 1; k <= 48; k++) cohesiveAddition.push(`    val step${k} = a + b + c + d + e + ${k}`);
+    cohesiveAddition.push("    return a", "  }", "}");
+    const updatedLegacy = legacyLines.slice(0, -1).concat(cohesiveAddition).join("\n");
+    fs.writeFileSync(legacyFile, updatedLegacy);
 
     const passRes = await runPostImplGate({ repo, base: "HEAD", issue: "PROJ-101" });
     assert.equal(passRes.ok, true);
     assert.equal(passRes.phase, "TEST_AUTHORING_LOCKED");
 
-    // Verify 0 workflow pollution files inside git repository
-    const untracked = execSync("git ls-files --others --exclude-standard", { cwd: repo, encoding: "utf8" });
-    assert.equal(untracked.trim(), "src/main/payment/CrossBorderQuotaPolicy.kt");
-
-    // 3. Verify Native VS Code PreToolUse Hook blocks constructor mutation during TEST_AUTHORING!
-    const mutatedContent = [
-      "package com.app.payment",
-      "internal class CrossBorderQuotaPolicy(private val dailyMaxCents: Long = 500_000L, private val clock: Any = Any()) {",
-      "  fun isAllowed(amountCents: Long): Boolean = amountCents in 1..dailyMaxCents",
-      "}",
-    ].join("\n");
-
-    const hookDeny = spawnSync(
-      process.execPath,
-      [GATE_SCRIPT, "--mode=vscode-hook"],
-      {
+    // 3. Verify Native VS Code PreToolUse Hook blocks ANY production file edit during TEST_AUTHORING!
+    const hookDeny = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+      cwd: repo,
+      encoding: "utf8",
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse",
         cwd: repo,
-        encoding: "utf8",
-        input: JSON.stringify({
-          hook_event_name: "PreToolUse",
-          cwd: repo,
-          tool_name: "create_file",
-          tool_input: {
-            filePath: "src/main/payment/CrossBorderQuotaPolicy.kt",
-            content: mutatedContent,
-          },
-        }),
-      }
-    );
+        tool_name: "create_file",
+        tool_input: {
+          filePath: "src/main/payment/LegacyPaymentManager.kt",
+          content: "// tampered",
+        },
+      }),
+    });
     assert.equal(hookDeny.status, 0);
     const denyJson = JSON.parse(hookDeny.stdout.trim());
     assert.equal(denyJson.hookSpecificOutput.permissionDecision, "deny");
-    assert.match(denyJson.hookSpecificOutput.permissionDecisionReason, /\[Constructor Frozen\]/);
+    assert.match(denyJson.hookSpecificOutput.permissionDecisionReason, /\[Production File Frozen in Test Phase\]/);
 
-    // Also verify terminal side-door `sed -i` is denied by PreToolUse hook!
-    const shellDeny = spawnSync(
-      process.execPath,
-      [GATE_SCRIPT, "--mode=vscode-hook"],
-      {
+    // Terminal side-door `sed -i` is also denied by PreToolUse hook!
+    const shellDeny = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+      cwd: repo,
+      encoding: "utf8",
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse",
         cwd: repo,
-        encoding: "utf8",
-        input: JSON.stringify({
-          hook_event_name: "PreToolUse",
-          cwd: repo,
-          tool_name: "run_in_terminal",
-          tool_input: { command: "sed -i '' 's/dailyMaxCents/hack/' src/main/payment/CrossBorderQuotaPolicy.kt" },
-        }),
-      }
-    );
+        tool_name: "run_in_terminal",
+        tool_input: { command: "sed -i '' 's/handleNewAction/hack/' src/main/payment/LegacyPaymentManager.kt" },
+      }),
+    });
     const shellDenyJson = JSON.parse(shellDeny.stdout.trim());
     assert.equal(shellDenyJson.hookSpecificOutput.permissionDecision, "deny");
 
-    // Verify legitimate escape hatch: adding a stateless `internal fun` helper WITHOUT touching constructors is ALLOWED!
-    const withInternalPureFn = [
-      "package com.app.payment",
-      "internal class CrossBorderQuotaPolicy(private val dailyMaxCents: Long = 500_000L) {",
-      "  fun isAllowed(amountCents: Long): Boolean = isWithinRange(amountCents, dailyMaxCents)",
-      "}",
-      "internal fun isWithinRange(amount: Long, max: Long): Boolean = amount in 1..max",
-    ].join("\n");
-    fs.writeFileSync(path.join(repo, "src/main/payment/CrossBorderQuotaPolicy.kt"), withInternalPureFn);
-
-    const guardPass = await runTestSignatureGuard({ repo, issue: "PROJ-101", restore: false });
-    assert.equal(guardPass.ok, true);
+    // Test files ARE allowed during TEST_AUTHORING!
+    const testAllow = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+      cwd: repo,
+      encoding: "utf8",
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse",
+        cwd: repo,
+        tool_name: "create_file",
+        tool_input: {
+          filePath: "src/test/payment/LegacyPaymentManagerTest.kt",
+          content: "class LegacyPaymentManagerTest",
+        },
+      }),
+    });
+    assert.equal(testAllow.stdout.trim(), "");
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(runRoot, { recursive: true, force: true });
   }
 });
 
-test("3. Multi-language AST constructor freeze catches Swift init, Java package-private ctor, and TypeScript ctor pollution", async () => {
-  // Swift: adding internal `init(repo: Repo, clock: Clock)` must be caught!
-  const swiftOld = await extractSignatureContract(
-    "OrderVm.swift",
-    "public final class OrderVm {\n  public init(repo: Repo) {}\n  public func submit() -> Bool { return true }\n}"
-  );
-  const swiftBad = await extractSignatureContract(
-    "OrderVm.swift",
-    "public final class OrderVm {\n  public init(repo: Repo) {}\n  init(repo: Repo, clock: Clock) {}\n  public func submit() -> Bool { return true }\n}"
-  );
-  const swiftCleanPure = await extractSignatureContract(
-    "OrderVm.swift",
-    "public final class OrderVm {\n  public init(repo: Repo) {}\n  public func submit() -> Bool { return calcValid() }\n}\nfunc calcValid() -> Bool { return true }"
-  );
-  assert.ok(diffSignatureContracts(swiftOld, swiftBad, "OrderVm.swift").some((v) => v.includes("[Constructor Frozen]")));
-  assert.equal(diffSignatureContracts(swiftOld, swiftCleanPure, "OrderVm.swift").length, 0);
+test("3. Language-agnostic SHA-256 production freeze protects Python, Go, Rust, Swift, and TypeScript identically and restores exact uncommitted Stage 3a bytes", async () => {
+  const repo = makeTempGitRepo();
+  const runRoot = computeWorkspaceRunRoot(repo);
+  try {
+    fs.mkdirSync(path.join(repo, "app/services"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "pkg/engine"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "crates/core/src"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "tests"), { recursive: true });
 
-  // Java: adding overloaded package-private constructor for test must be caught; package-private static helper allowed!
-  const javaOld = await extractSignatureContract(
-    "OrderSvc.java",
-    "public class OrderSvc { public OrderSvc(Repo r) {} public boolean pay(int x) { return true; } }"
-  );
-  const javaBad = await extractSignatureContract(
-    "OrderSvc.java",
-    "public class OrderSvc { public OrderSvc(Repo r) {} OrderSvc(Repo r, Helper h) {} public boolean pay(int x) { return true; } }"
-  );
-  const javaCleanPure = await extractSignatureContract(
-    "OrderSvc.java",
-    "public class OrderSvc { public OrderSvc(Repo r) {} public boolean pay(int x) { return isPositive(x); } static boolean isPositive(int x) { return x > 0; } }"
-  );
-  assert.ok(diffSignatureContracts(javaOld, javaBad, "OrderSvc.java").some((v) => v.includes("[Constructor Frozen]")));
-  assert.equal(diffSignatureContracts(javaOld, javaCleanPure, "OrderSvc.java").length, 0);
+    fs.writeFileSync(path.join(repo, "app/services/payout.py"), "class PayoutService:\n    def __init__(self, repo):\n        self.repo = repo\n");
+    fs.writeFileSync(path.join(repo, "pkg/engine/router.go"), "package engine\ntype Router struct{}\n");
+    fs.writeFileSync(path.join(repo, "crates/core/src/lib.rs"), "pub struct Ledger { pub limit: i64 }\n");
+    commitWithDate(repo, "init polyglot repo", "2026-10-01T10:00:00Z");
 
-  // TypeScript: adding optional test parameter to constructor caught; non-exported helper function allowed!
-  const tsOld = await extractSignatureContract(
-    "order.ts",
-    "export class OrderSvc { constructor(private readonly repo: Repo) {} pay(n: number): boolean { return n > 0; } }"
-  );
-  const tsBad = await extractSignatureContract(
-    "order.ts",
-    "export class OrderSvc { constructor(private readonly repo: Repo, private readonly clock = Date.now) {} pay(n: number): boolean { return n > 0; } }"
-  );
-  const tsCleanPure = await extractSignatureContract(
-    "order.ts",
-    "export class OrderSvc { constructor(private readonly repo: Repo) {} pay(n: number): boolean { return checkPositive(n); } }\nfunction checkPositive(n: number) { return n > 0; }"
-  );
-  assert.ok(diffSignatureContracts(tsOld, tsBad, "order.ts").some((v) => v.includes("[Constructor Frozen]")));
-  assert.equal(diffSignatureContracts(tsOld, tsCleanPure, "order.ts").length, 0);
+    // Stage 3a modifies Python and Rust production files (uncommitted!) and locks Stage 3b
+    const stage3aPy = "class PayoutService:\n    def __init__(self, repo):\n        self.repo = repo\n    def send(self, cents):\n        return cents > 0\n";
+    fs.writeFileSync(path.join(repo, "app/services/payout.py"), stage3aPy);
+    const lockRes = await runPostImplGate({ repo, base: "HEAD", issue: "POLY-1" });
+    assert.equal(lockRes.ok, true);
+
+    // Stage 3b attempts to mutate Python ctor, delete Go file, create rogue Rust file, AND write legitimate `tests/test_payout.py`
+    fs.writeFileSync(
+      path.join(repo, "app/services/payout.py"),
+      "class PayoutService:\n    def __init__(self, repo, fake_clock=None):\n        self.repo = repo\n"
+    );
+    fs.unlinkSync(path.join(repo, "pkg/engine/router.go"));
+    fs.writeFileSync(path.join(repo, "crates/core/src/backdoor.rs"), "pub fn test_hook() {}\n");
+    fs.writeFileSync(path.join(repo, "tests/test_payout.py"), "def test_send():\n    assert True\n");
+
+    const guardCheck = await runTestSignatureGuard({ repo, restore: true });
+    assert.equal(guardCheck.ok, false);
+    assert.equal(guardCheck.violations.length, 3);
+    assert.equal(guardCheck.restoredFiles.length, 3);
+
+    // Verify exact uncommitted Stage 3a Python bytes restored, Go file restored, rogue Rust file deleted, and legitimate test preserved!
+    assert.equal(fs.readFileSync(path.join(repo, "app/services/payout.py"), "utf8"), stage3aPy);
+    assert.ok(fs.existsSync(path.join(repo, "pkg/engine/router.go")));
+    assert.ok(!fs.existsSync(path.join(repo, "crates/core/src/backdoor.rs")));
+    assert.ok(fs.existsSync(path.join(repo, "tests/test_payout.py")));
+
+    const afterRestore = await runTestSignatureGuard({ repo, restore: false });
+    assert.equal(afterRestore.ok, true);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(runRoot, { recursive: true, force: true });
+  }
 });
 
-test("4. final-diff-audit catches hoisted constructor helpers (even when prod callers updated!), 1-impl interfaces, debug probes, and legacy guard deletions", async () => {
+test("4. final-diff-audit is 100% language-agnostic: never false-blocks TypeScript data interfaces, catches debug probes & test backdoors, and flags legacy guard deletions across languages", async () => {
   const repo = makeTempGitRepo();
   try {
-    fs.mkdirSync(path.join(repo, "src/main/order"), { recursive: true });
-    fs.mkdirSync(path.join(repo, "src/test/order"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "src/order"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "tests"), { recursive: true });
 
     fs.writeFileSync(
-      path.join(repo, "src/main/order/OrderService.ts"),
+      path.join(repo, "src/order/service.py"),
       [
-        "export class FeeCalculator { compute(x: number) { return x * 0.01; } }",
-        "export class OrderService {",
-        "  constructor(private readonly api: OrderApi) {}",
-        "  submit(amount: number, token: string | null) {",
-        "    if (token !== null) {",
-        "      return this.api.send(amount);",
-        "    }",
-        "    return false;",
-        "  }",
-        "}",
+        "def submit_order(amount, token):",
+        "    if token is not None:",
+        "        return amount",
+        "    return 0",
       ].join("\n")
-    );
-    fs.writeFileSync(
-      path.join(repo, "src/main/order/AppModule.ts"),
-      "import { OrderService } from './OrderService';\nexport const createOrderService = (api: any) => new OrderService(api);\n"
     );
     commitWithDate(repo, "base commit", "2026-10-01T10:00:00Z");
 
-    // Sneaky AI anti-pattern:
-    // 1. Creates 1-impl interface IFeeGateway + FeeGatewayImpl
-    // 2. Updates OrderService constructor to take FeeCalculator AND updates AppModule.ts caller to pass `new FeeCalculator()`!
-    // 3. Deletes legacy `if (token !== null)` guard
-    // 4. Leaves `[DEBUG-9f12]` probe
+    // 1. TypeScript data DTO `export interface OrderPayload` used in test object literal MUST NOT be falsely blocked!
     fs.writeFileSync(
-      path.join(repo, "src/main/order/OrderService.ts"),
-      [
-        "export interface IFeeGateway { rate(): number; }",
-        "export class FeeGatewayImpl implements IFeeGateway { rate() { return 0.01; } }",
-        "export class FeeCalculator { compute(x: number) { return x * 0.01; } }",
-        "export class OrderService {",
-        "  constructor(private readonly api: OrderApi, private readonly feeCalc: FeeCalculator) {}",
-        "  submit(amount: number, token: string | null) {",
-        '    const tag = "[DEBUG-9f12]";',
-        "    return this.api.send(amount + this.feeCalc.compute(amount));",
-        "  }",
-        "}",
-      ].join("\n")
+      path.join(repo, "src/order/types.ts"),
+      "export interface OrderPayload { id: string; cents: number; }\n"
     );
     fs.writeFileSync(
-      path.join(repo, "src/main/order/AppModule.ts"),
-      "import { OrderService, FeeCalculator } from './OrderService';\nexport const createOrderService = (api: any) => new OrderService(api, new FeeCalculator());\n"
+      path.join(repo, "tests/order.test.ts"),
+      "import { OrderPayload } from '../src/order/types';\nconst sample: OrderPayload = { id: '1', cents: 500 };\n"
     );
+    const cleanDtoAudit = await runFinalDiffAudit({ repo, base: "main" });
+    assert.equal(cleanDtoAudit.ok, true);
+
+    // 2. Deleting Python `if token is not None:` surfaces `legacyDeletionWarnings` + `[DEBUG-*]` & `__testOnly` hard-block!
     fs.writeFileSync(
-      path.join(repo, "src/test/order/OrderService.test.ts"),
+      path.join(repo, "src/order/service.py"),
       [
-        "import { OrderService, IFeeGateway } from '../../main/order/OrderService';",
-        "const fakeGw: IFeeGateway = { rate: () => 0 };",
-        "const svc = new OrderService(mockApi, mockFeeCalc);",
+        "def submit_order(amount, token, __testOnly=False):",
+        '    tag = "[DEBUG-9f12]"',
+        "    return amount",
       ].join("\n")
     );
 
     const audit = await runFinalDiffAudit({ repo, base: "main" });
     assert.equal(audit.ok, false);
     const failures = audit.hardFailures.join("\n");
-    assert.match(failures, /\[HOISTED_INTERNAL_COLLABORATOR\]/);
-    assert.match(failures, /\[SINGLE_IMPL_TEST_INTERFACE\]/);
+    assert.match(failures, /\[Test Backdoor Forbidden\]/);
     assert.match(failures, /\[Debug Probe Leftover\]/);
     assert.equal(audit.legacyDeletionWarnings.length, 1);
-    assert.match(audit.legacyDeletionWarnings[0].removedLine, /token !== null/);
+    assert.match(audit.legacyDeletionWarnings[0].removedLine, /token is not None/);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
 
-test("5. install.mjs installs all 9 agents, 3 skills, hooks, and offline grammars cleanly and supports --uninstall", () => {
+test("5. install.mjs installs all agents, skills, and language-agnostic scripts (zero WASM binaries) and supports --uninstall", () => {
   const tempHomeCopilot = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-install-test-"));
   try {
     const out = execSync(`node "${INSTALL_SCRIPT}" --target "${tempHomeCopilot}"`, { encoding: "utf8" });
     const parsed = JSON.parse(out);
     assert.equal(parsed.ok, true);
-    assert.equal(parsed.agents.length, 9);
+    assert.ok(parsed.agents.length >= 9);
     assert.ok(parsed.skills.includes("legacy-oop-discipline"));
     assert.ok(parsed.skills.includes("bug-scientific-loop"));
     assert.ok(parsed.skills.includes("figma-to-ui"));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "hooks/workflow-guards.json")));
-    assert.ok(fs.existsSync(path.join(tempHomeCopilot, "scripts/grammars/tree-sitter-kotlin.wasm")));
+    assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/grammars")));
+    assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/ast-engine.mjs")));
 
     execSync(`node "${INSTALL_SCRIPT}" --target "${tempHomeCopilot}" --uninstall`, { encoding: "utf8" });
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "agents/jira-pilot.agent.md")));

@@ -1,23 +1,93 @@
 #!/usr/bin/env node
 /**
  * pick-golden-refs.mjs
- * Zero-doc convention discovery via Git commit recency weighting.
+ * 100% Language-Agnostic Zero-Doc Convention Discovery via Git Commit Recency Weighting.
  *
- * Why: Legacy enterprise repos contain mixed generations of code (3-year-old tech debt
- * alongside last month's reviewed standards). Naive grep picks the first hit and copies debt.
- *
- * Mechanism:
+ * Works across ANY programming language (Kotlin, Java, Swift, TypeScript/JS, Python, Go,
+ * Rust, C/C++, C#, Ruby, Dart, PHP, Scala, Vue/Svelte, etc.) without language-specific whitelists:
  *   1. Scans git commit history in the target module/directory (--months 6 default).
- *   2. Pairs production source files with their companion unit test files.
- *   3. Promotes recently merged (production + recent companion test) pairs as [Golden Reference Pairs].
+ *   2. Identifies source vs companion unit-test files across universal naming conventions
+ *      (`*Test.*`, `*_test.*`, `test_*.*`, `*.test.*`, `*.spec.*`, `test/`, `tests/`, `spec/`).
+ *   3. Promotes recently merged (production + companion test) pairs as [Golden Reference Pairs].
  *   4. Flags files untouched for > --legacy-months (default 18) as [Legacy Denylist].
- *   5. Fingerprints DI & test conventions directly from the Golden Reference code.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
 
-const SOURCE_EXTS = new Set([".kt", ".java", ".swift", ".ts", ".tsx", ".ets", ".js", ".jsx"]);
+const NON_CODE_EXTS = new Set([
+  ".md",
+  ".markdown",
+  ".txt",
+  ".rst",
+  ".adoc",
+  ".json",
+  ". lock",
+  ".lock",
+  ".sum",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".properties",
+  ".xml",
+  ".plist",
+  ".strings",
+  ".storyboard",
+  ".xib",
+  ".html",
+  ".css",
+  ".scss",
+  ".less",
+  ".svg",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".ico",
+  ".bmp",
+  ".ttf",
+  ".otf",
+  ".woff",
+  ".woff2",
+  ".pdf",
+  ".zip",
+  ".tar",
+  ".gz",
+  ".jar",
+  ".aar",
+  ".wasm",
+  ".so",
+  ".dylib",
+  ".dll",
+  ".exe",
+  ".bin",
+  ".pb",
+  ".db",
+  ".sqlite",
+  ".mp3",
+  ".mp4",
+  ".mov",
+  ".pro",
+  ".bat",
+  ".cmd",
+]);
+
+const IGNORED_DIRS = new Set([
+  "node_modules",
+  "build",
+  "dist",
+  "out",
+  "target",
+  "vendor",
+  "Pods",
+  "DerivedData",
+  "coverage",
+  "__pycache__",
+]);
 
 function parseArgs(argv) {
   const args = {
@@ -40,16 +110,33 @@ function parseArgs(argv) {
 }
 
 export function isTestFile(relPath) {
-  const norm = relPath.replace(/\\/g, "/");
-  if (/(^|\/)(test|tests|__tests__|androidTest|iosTest|ohosTest)(\/|$)/i.test(norm)) return true;
+  const norm = String(relPath || "").replace(/\\/g, "/");
+  if (/(^|\/)(test|tests|__tests__|spec|specs|androidTest|iosTest|ohosTest|testing)(\/|$)/i.test(norm)) {
+    return true;
+  }
   const base = path.basename(norm);
-  return /(Test|Tests|Spec)\.(kt|java|swift|ts|tsx|ets|js|jsx)$|\.(test|spec)\.(ts|tsx|ets|js|jsx)$/.test(base);
+  if (/^test_[^.]+\.[a-z0-9]+$/i.test(base)) return true; // Python `test_foo.py`
+  if (/(_test|_tests|_spec|\.test|\.spec)\.[a-z0-9]+$/i.test(base)) return true; // Go/Rust/Python/TS/Ruby `foo_test.go`, `foo.test.ts`, `foo_spec.rb`
+  if (/(Test|Tests|Spec|IT)\.[a-z0-9]+$/.test(base)) return true; // JVM/Swift/C#/C++ `FooTest.kt`, `FooTests.cs`
+  return false;
 }
 
-function isSourceFile(relPath) {
-  const ext = path.extname(relPath);
-  if (!SOURCE_EXTS.has(ext)) return false;
-  if (/(\.d\.ts|build\/|dist\/|node_modules\/|\.gradle\/)/i.test(relPath)) return false;
+export function isSourceFile(relPath) {
+  const norm = String(relPath || "").replace(/\\/g, "/");
+  if (!norm || /(\.d\.ts$)/i.test(norm)) return false;
+  const segments = norm.split("/");
+  for (let i = 0; i < segments.length - 1; i++) {
+    const seg = segments[i];
+    if (seg.startsWith(".") || IGNORED_DIRS.has(seg)) return false;
+  }
+  const base = path.basename(norm);
+  if (base.startsWith(".") || /^(gradlew|mvnw|Makefile|Dockerfile|LICENSE|NOTICE|CHANGELOG|README)(\..+)?$/i.test(base)) {
+    return false;
+  }
+  if (/^(build|settings)\.gradle(\.kts)?$/i.test(base)) return false;
+  if (/^(package|tsconfig|jsconfig|composer|Cargo|pyproject)\.json$/i.test(base)) return false;
+  const ext = path.extname(base).toLowerCase();
+  if (!ext || NON_CODE_EXTS.has(ext)) return false;
   return true;
 }
 
@@ -62,7 +149,7 @@ function walkFiles(rootDir, subDir) {
   while (stack.length) {
     const cur = stack.pop();
     for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
-      if (entry.name.startsWith(".") || ["node_modules", "build", "dist", "Pods", "DerivedData"].includes(entry.name)) {
+      if (entry.name.startsWith(".") || IGNORED_DIRS.has(entry.name)) {
         continue;
       }
       const full = path.join(cur, entry.name);
@@ -122,52 +209,33 @@ function collectGitFileStats(repoDir) {
 function findCompanionTest(prodRel, allRepoSourceFiles) {
   const ext = path.extname(prodRel);
   const stem = path.basename(prodRel, ext);
+  const lowerStem = stem.toLowerCase();
   const candidates = new Set([
-    `${stem}Test${ext}`,
-    `${stem}Tests${ext}`,
-    `${stem}Spec${ext}`,
-    `${stem}.test${ext}`,
-    `${stem}.spec${ext}`,
+    `${stem}Test${ext}`.toLowerCase(),
+    `${stem}Tests${ext}`.toLowerCase(),
+    `${stem}Spec${ext}`.toLowerCase(),
+    `${stem}_test${ext}`.toLowerCase(),
+    `${stem}_tests${ext}`.toLowerCase(),
+    `${stem}_spec${ext}`.toLowerCase(),
+    `test_${lowerStem}${ext}`,
+    `${stem}.test${ext}`.toLowerCase(),
+    `${stem}.spec${ext}`.toLowerCase(),
   ]);
   for (const f of allRepoSourceFiles) {
     if (!isTestFile(f)) continue;
-    if (candidates.has(path.basename(f))) return f;
+    if (candidates.has(path.basename(f).toLowerCase())) return f;
   }
   return null;
-}
-
-function extractFingerprint(absFile) {
-  if (!fs.existsSync(absFile)) return [];
-  const txt = fs.readFileSync(absFile, "utf8").slice(0, 12000);
-  const tags = [];
-  const patterns = [
-    ["@HiltViewModel", /@HiltViewModel\b/],
-    ["@Inject constructor", /@Inject\s+constructor\b|@Inject\b/],
-    ["@Autowired", /@Autowired\b/],
-    ["@Injectable", /@Injectable\b/],
-    ["StateFlow/SharedFlow", /\b(Mutable)?(StateFlow|SharedFlow)\b/],
-    ["Jetpack Compose @Composable", /@Composable\b/],
-    ["SwiftUI View / @Observable", /\b(@Observable|ObservableObject|:\s*View)\b/],
-    ["ArkUI @Component", /@Component\b/],
-    ["MockK", /\bio\.mockk\b|\bmockk\s*\(/],
-    ["Mockito", /\borg\.mockito\b/],
-    ["Turbine Flow Test", /\bapp\.cash\.turbine\b|\.test\s*\{/],
-    ["Paparazzi Snapshot", /\bapp\.cash\.paparazzi\b/],
-    ["JUnit5", /\borg\.junit\.jupiter\b/],
-    ["JUnit4", /\borg\.junit\.Test\b/],
-    ["Vitest/Jest", /\b(describe|it|test|expect)\s*\(/],
-    ["XCTest / Swift Testing", /\b(XCTestCase|@Test)\b/],
-  ];
-  for (const [label, re] of patterns) {
-    if (re.test(txt)) tags.push(label);
-  }
-  return tags;
 }
 
 export function pickGoldenReferences({ repo, target = ".", months = 6, legacyMonths = 18, top = 3 }) {
   const gitTop = (() => {
     try {
-      return execSync("git rev-parse --show-toplevel", { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      return execSync("git rev-parse --show-toplevel", {
+        cwd: repo,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
     } catch {
       return repo;
     }
@@ -178,7 +246,6 @@ export function pickGoldenReferences({ repo, target = ".", months = 6, legacyMon
   const allRepoFiles = relTarget === "." ? scopedFiles : walkFiles(gitTop, ".");
   const gitStats = collectGitFileStats(gitTop);
 
-  // Use the latest commit timestamp in the repo as reference "now" if repo clock differs, else wall clock
   let maxRepoTs = 0;
   for (const s of gitStats.values()) if (s.latestTs > maxRepoTs) maxRepoTs = s.latestTs;
   const nowSec = maxRepoTs > 0 ? Math.max(Math.floor(Date.now() / 1000), maxRepoTs) : Math.floor(Date.now() / 1000);
@@ -187,7 +254,12 @@ export function pickGoldenReferences({ repo, target = ".", months = 6, legacyMon
 
   const prodFiles = scopedFiles.filter((f) => !isTestFile(f));
   const records = prodFiles.map((prodRel) => {
-    const st = gitStats.get(prodRel) || { latestTs: 0, latestSha: "uncommitted", latestAuthor: "local", recentTouches: 0 };
+    const st = gitStats.get(prodRel) || {
+      latestTs: 0,
+      latestSha: "uncommitted",
+      latestAuthor: "local",
+      recentTouches: 0,
+    };
     const testRel = findCompanionTest(prodRel, allRepoFiles);
     const testSt = testRel ? gitStats.get(testRel) : null;
     const pairTs = testSt ? Math.max(st.latestTs, testSt.latestTs) : st.latestTs;
@@ -206,7 +278,6 @@ export function pickGoldenReferences({ repo, target = ".", months = 6, legacyMon
     };
   });
 
-  // Sort: 1) non-legacy with companion test + recent first, 2) recent without test, 3) newest overall
   const nonLegacy = records.filter((r) => !r.isLegacy);
   const pool = nonLegacy.length > 0 ? nonLegacy : records;
   pool.sort((a, b) => {
@@ -216,14 +287,7 @@ export function pickGoldenReferences({ repo, target = ".", months = 6, legacyMon
     return b.pairTs - a.pairTs;
   });
 
-  const goldenReferences = pool.slice(0, top).map((item) => {
-    const prodTags = extractFingerprint(path.join(gitTop, item.productionFile));
-    const testTags = item.companionTestFile ? extractFingerprint(path.join(gitTop, item.companionTestFile)) : [];
-    return {
-      ...item,
-      conventions: [...new Set([...prodTags, ...testTags])],
-    };
-  });
+  const goldenReferences = pool.slice(0, top);
 
   const legacyDenylist = records
     .filter((r) => r.isLegacy)
@@ -231,7 +295,7 @@ export function pickGoldenReferences({ repo, target = ".", months = 6, legacyMon
     .map((r) => ({
       file: r.productionFile,
       lastTouched: r.latestCommitIso,
-      warning: `Untouched for >${legacyMonths} months. Do NOT copy DI, constructor, or base-class patterns from this legacy file.`,
+      warning: `Untouched for >${legacyMonths} months. Do NOT copy outdated patterns from this legacy file.`,
     }));
 
   return {
@@ -244,7 +308,11 @@ export function pickGoldenReferences({ repo, target = ".", months = 6, legacyMon
   };
 }
 
-if (process.argv[1] && (import.meta.url === `file://${process.argv[1]}` || import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)) {
+if (
+  process.argv[1] &&
+  (import.meta.url === `file://${process.argv[1]}` ||
+    import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)
+) {
   const args = parseArgs(process.argv);
   const res = pickGoldenReferences(args);
   console.log(JSON.stringify(res, null, 2));

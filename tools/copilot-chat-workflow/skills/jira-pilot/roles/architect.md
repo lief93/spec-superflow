@@ -14,20 +14,18 @@ Before a single line of implementation is written, you design a clean, idiomatic
    - `Manager / Helper / Util` methods reaching into another object's getters (`a.getX() + a.getY()`) → move the calculation onto a cohesive **Value Object / Rich Domain Model** (`Feature Envy` prevention).
    - **Anti-Overengineering Guard:** Never introduce a 1-implementation `IXxx` interface, `AbstractXxxFactory`, or pass-through wrapper that removes zero branches and zero invalid states.
 
-3. **Sprout Class Rule for Legacy Files (`> 400` Lines):**
-   - If `jira-scout` flagged the target file as `> 400` code lines (or already carrying multiple responsibilities):
-     - **FORBID** adding `> 30` lines directly into the legacy class;
-     - **FORBID** rewriting the legacy class;
-     - Specify a **Sprout Class** (a new, cohesive package-local domain class with 1–2 clean entry methods) plus the exact 2–3 line delegation call inside the legacy class.
+3. **Cohesion Over Arbitrary Splitting (Sensible Sprout Class):**
+   - Keep cohesive changes that naturally belong to an existing class's single responsibility inside that class—never fragment cohesive code into artificial `XxxHelper` files just to hit an arbitrary line count.
+   - Extract a **Sprout Class** (a new cohesive domain class with 1–2 clean entry methods) ONLY when the requirement introduces a genuinely distinct domain policy/responsibility into an already overloaded legacy class, and never rewrite untouched legacy code.
 
 4. **Lock the `Pre-agreed Seam` for Testing (Anti-Constructor-Pollution):**
    - Inspect `[Golden Reference Pairs]` from `jira-scout`.
-   - Name the **exact existing public seam** where `test-worker` will test behavior, and verify that **zero internal collaborators, clocks, dispatchers, mappers, or flags** need to be added to any existing production class constructor.
-   - Any new constructor dependency on an existing DI-managed class is allowed ONLY if required by the Jira business feature itself (e.g., calling a pre-existing cross-module Repository via the module's standard `@Inject` pattern).
+   - Because Stage 3b (`test-worker`) freezes all non-test production files byte-for-byte, specify the **exact existing public seam** (or any module-internal pure function seam that Stage 3a must expose) now, with **zero internal collaborators, clocks, dispatchers, mappers, or flags** added to existing production class constructors solely for testing.
+   - Any new constructor dependency on an existing DI-managed class is allowed ONLY if required by the Jira business feature itself.
 
 ## Output Format (`<= 25` Lines)
 
 - **Shape Comparison:** `Shape A` vs `Shape B` (2 lines each) + **Selected Shape & Why**.
-- **Types & Signatures:** Exact new/modified data models, domain objects (or Sprout Class), and method signatures (every method must comfortably stay `<= 40` lines, `<= 3` nesting, `<= 4` params).
+- **Types & Signatures:** Exact new/modified data models, domain objects, and method signatures.
 - **Legacy Fence:** Explicit list of existing methods/guards in target files that must remain untouched.
 - **Pre-agreed Test Seam:** Exact test target, reference test file to mirror, and confirmation of `0` test-induced constructor changes.

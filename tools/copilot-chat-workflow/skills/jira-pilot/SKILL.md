@@ -1,13 +1,13 @@
 ---
 name: jira-pilot
-description: "Universal Jira-to-PR production workflow for enterprise repositories (Claude Code, Cursor, Codex, Antigravity, OpenCode, and GitHub Copilot Chat). Zero repo docs, git-recency reference discovery, OOP anti-God-class Sprout Class design, offline Tree-sitter AST constructor signature freeze, blast-radius proof, and dual-axis blind review."
+description: "Universal language-agnostic Jira-to-PR production workflow for enterprise repositories (Claude Code, Cursor, Codex, Antigravity, OpenCode, and GitHub Copilot Chat). Zero repo docs, git-recency reference discovery, cohesive OOP design, SHA-256 production-file freeze during test authoring, blast-radius proof, and dual-axis blind review."
 ---
 
 # Jira-Pilot (Universal Enterprise Jira -> Zero-Defect PR Workflow)
 
-Works identically across **Claude Code, Cursor, Codex, Antigravity, OpenCode, and VS Code Copilot Chat**.
+Works identically across **Claude Code, Cursor, Codex, Antigravity, OpenCode, and VS Code Copilot Chat** for **any programming language**.
 
-Deterministic scripts & offline Tree-sitter WASM grammars live at `~/.agent-workflow/scripts/` (mirrored at `~/.copilot/scripts/`). All temporary run state lives outside the repository under `~/.agent-workflow/runs/` (`~/.copilot/runs/`).
+Deterministic language-agnostic scripts live at `~/.agent-workflow/scripts/` (mirrored at `~/.copilot/scripts/`). All temporary run state lives outside the repository under `~/.agent-workflow/runs/` (`~/.copilot/runs/`).
 
 ## Non-Negotiable Principles
 
@@ -38,22 +38,21 @@ Spawn a **read-only subagent** instructed to follow [`roles/scout.md`](roles/sco
 1. **If Bug Fix:** Spawn a verifier subagent with `bug-scientific-loop` to construct and run **one fast, deterministic command/test that fails in RED** on the exact symptom. Paste the failing output. No RED command = no code edits.
 2. Spawn a **read-only subagent** instructed to follow [`roles/architect.md`](roles/architect.md) (applying `legacy-oop-discipline`):
    - Sketch **Shape A** vs **Shape B** (`Design It Twice`) and pick the deeper module;
-   - Replace `>=2` synced booleans with a Sealed State Machine, and multi-branch `if/when/switch` ladders with Polymorphism / Strategy objects;
-   - Enforce **Sprout Class** when touching any legacy file `> 400` code lines (new cohesive package-local domain class + `2–3` line delegation in the legacy file);
-   - Lock the **`Pre-agreed Test Seam`** reusing existing public seams and `[Golden Reference Test]` (`0` test-induced constructor params).
+   - Replace `>=2` synced booleans with an explicit State Machine / Discriminated Union, and multi-branch dispatch ladders with Polymorphism / Strategy objects where appropriate;
+   - Extract a cohesive domain collaborator (**Sprout Class**) only when adding a genuinely independent domain responsibility to an already overloaded legacy class (never fragment cohesive handlers just for line-count cosmetics);
+   - Lock the **`Pre-agreed Test Seam`** reusing existing public seams and `[Golden Reference Test]` (`0` test-induced constructor params; if a framework shell requires an internal pure helper seam, specify it now so Stage 3a implements it before production files freeze).
 
-### Stage 3: Physically Separated Implementation & Signature-Frozen Unit Testing
+### Stage 3: Physically Separated Implementation & Production-Frozen Unit Testing
 1. **Stage 3a — Production Implementation Only (`roles/impl-worker.md`):**
    - If currently on `main` / `master` / `develop`, cut a clean branch first (`git checkout -b feat/<issue-key-lowercase>` or `fix/<issue-key-lowercase>`) so local `main` remains untouched.
    - Spawn a fresh coding subagent. Write **only production code** (`0` unit test edits; if Figma URLs exist, run `figma-to-ui` dual gates).
-   - Compile/typecheck green, then run:
+   - Compile/typecheck green, then lock all non-test production files (SHA-256) before test authoring:
      ```bash
      node ~/.agent-workflow/scripts/signature-and-quality-gate.mjs --mode=post-impl --repo <repoRoot>
      ```
-   - Must exit `0` (`<=40` lines/business fn, `<=65` UI fn, `<=3` nesting, `<=8` cyclomatic complexity, `<=4` params, `<=30` net added lines on `>400`-line legacy files, and snapshots all production constructors into `prod-signatures.json`).
-2. **Stage 3b — Signature-Frozen Unit Test Authoring (`roles/test-worker.md`):**
+2. **Stage 3b — Production-Frozen Unit Test Authoring (`roles/test-worker.md`):**
    - Spawn a **separate fresh subagent** to write behavioral tests at the `Pre-agreed Seam`.
-   - All production class constructors (`public` and `internal`/`init`) and public method signatures are **FROZEN**. Only stateless package-private / `internal` / non-exported pure helper extraction is permitted if a legacy framework shell cannot be instantiated.
+   - All non-test production files are **BYTE-FOR-BYTE FROZEN (`prod-files-lock.json`)** during Stage 3b across all programming languages, physically preventing test-induced production constructor or backdoor mutations.
    - Run unit tests green, then verify & unlock:
      ```bash
      node ~/.agent-workflow/scripts/signature-and-quality-gate.mjs --mode=guard-test --repo <repoRoot> && \

@@ -30,6 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execSync, spawnSync } from "node:child_process";
+import { isTestFile, isSourceFile } from "./pick-golden-refs.mjs";
 
 export const MAX_INDEX_LINES = 200;
 export const MAX_INDEX_BYTES = 25_000;
@@ -692,7 +693,7 @@ export function markBugRedRequiredIfBugPrompt({ repo = process.cwd(), promptText
 
 export function recordBugRedTestResult({ repo = process.cwd(), commandLine = "", toolOutput = "", isError = false }) {
   const cmd = String(commandLine || "");
-  if (!/\b(gradlew\s+.*test|gradle\s+.*test|npm\s+test|pnpm\s+test|yarn\s+test|pytest|jest|vitest|node\s+--test|cargo\s+test|go\s+test|swift\s+test|xcodebuild\s+test)\b/i.test(cmd)) {
+  if (!/\b(test|tests|pytest|jest|vitest|rspec|ctest|xunit|nunit|dotnet\s+test|go\s+test|cargo\s+test|swift\s+test|xcodebuild\s+.*test|mvn\s+.*test|gradle\S*\s+.*test)\b/i.test(cmd)) {
     return { provedNow: false };
   }
   const { dirs } = loadMergedMemories(repo);
@@ -729,10 +730,10 @@ export function checkBugRedGateBeforeWrite({ repo = process.cwd(), toolName = ""
   const relFile = toRepoRelative(repo, targetFile);
   if (!relFile) return { blocked: false };
   // Test files are ALWAYS allowed so the agent can author the RED reproduction test!
-  if (/(^|\/)(test|tests|androidTest|__tests__|spec|specs)\/|(_test|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/.test(relFile)) {
+  if (isTestFile(relFile)) {
     return { blocked: false };
   }
-  if (!/\.(kt|java|swift|ts|tsx|js|jsx|py|go|rs)$/.test(relFile)) {
+  if (!isSourceFile(relFile)) {
     return { blocked: false };
   }
   const { dirs } = loadMergedMemories(repo);
@@ -745,7 +746,7 @@ export function checkBugRedGateBeforeWrite({ repo = process.cwd(), toolName = ""
         blocked: true,
         reason:
           `[BUG_SCIENTIFIC_RED_LOOP_REQUIRED] Active ticket is Type: Bug, and no failing RED test has been executed yet.\n` +
-          `Do NOT edit production file '${relFile}' yet. First spawn or use a test subagent to write a deterministic reproduction test under src/test and run the test suite so it fails in RED; only AFTER observing RED failure may a separate subagent edit production code.`,
+          `Do NOT edit production file '${relFile}' yet. First spawn or use a test subagent to write a deterministic reproduction test and run the project's test command so it fails in RED; only AFTER observing RED failure may a separate subagent edit production code.`,
       };
     }
   } catch {}
@@ -778,9 +779,7 @@ export function enforceBugRedPostBashRollback({ repo = process.cwd() }) {
     .split(/\r?\n/)
     .filter(Boolean);
 
-  const testRe =
-    /(^|\/)(test|tests|androidTest|__tests__|spec|specs)\/|(_test|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/;
-  const prodModified = dirty.filter((f) => !testRe.test(f) && /\.(kt|java|swift|ts|tsx|js|jsx|py|go|rs)$/.test(f));
+  const prodModified = dirty.filter((f) => !isTestFile(f) && isSourceFile(f));
   for (const f of prodModified) {
     try {
       execSync(`git checkout -- "${f}"`, { cwd: gitTop, stdio: "ignore" });
@@ -801,11 +800,9 @@ export function verifyBugRedSatisfiedForCommit({ repo = process.cwd(), changedFi
         "[BUG_RED_PROOF_MISSING] Active Bug fix has not demonstrated a failing RED reproduction test run prior to production changes."
       );
     }
-    const testRe =
-      /(^|\/)(test|tests|androidTest|__tests__|spec|specs)\/|(_test|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/;
-    if (st.required && Array.isArray(changedFiles) && changedFiles.length > 0 && !changedFiles.some((f) => testRe.test(f))) {
+    if (st.required && Array.isArray(changedFiles) && changedFiles.length > 0 && !changedFiles.some((f) => isTestFile(f))) {
       violations.push(
-        "[BUG_REGRESSION_TEST_MISSING] Bug fix commit must include the regression unit test under src/test."
+        "[BUG_REGRESSION_TEST_MISSING] Bug fix commit must include the regression unit test."
       );
     }
     return { ok: violations.length === 0, violations };

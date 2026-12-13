@@ -20,17 +20,17 @@ You run in an isolated read-only context alongside `spec-reviewer`. Your job is 
 ## Three Strict Audit Axes
 
 ### 1. Zero Constructor & Seam Pollution (Hard Gate)
-- Any failure from `final-diff-audit.mjs` (`TEST_ONLY_CONSTRUCTOR_PARAM`, `HOISTED_INTERNAL_COLLABORATOR`, `SINGLE_IMPL_TEST_INTERFACE`, `@VisibleForTesting`) is an **automatic `FAIL`**.
-- Inspect every changed constructor in `git diff`: if an internal helper, mapper, clock, dispatcher, lambda, or flag was exposed on a constructor solely for testing → `FAIL` immediately.
+- Any failure from `final-diff-audit.mjs` (`@VisibleForTesting`, `__testOnly`, `[DEBUG-*]`, repo clutter, or project-memory violations) is an **automatic `FAIL`**.
+- Inspect **every changed constructor** in `git diff`: if an internal helper, mapper, clock, dispatcher, lambda, or flag was exposed on a constructor solely for unit-test mocking (even if production callers were updated to hardcode `new Helper()`) → `FAIL` immediately.
 
 ### 2. Local Team Idiom Alignment (Grounded Strictly in `[Golden Reference Pairs]`)
 - Compare feature layering, naming, DI annotations, state/effect management, error handling, and **UI conventions** directly against `[Golden Reference Pairs]`:
-  - **Strings / Copy:** If `[Golden Reference Pairs]` in this repo consistently extract user-facing UI strings via `stringResource(R.string.*)` / i18n resources, then hardcoding user-facing English literals in new `@Composable` `Text("...")` calls is a **`FAIL`** (cite the golden reference `file:line`). Conversely, if `[Golden Reference Pairs]` in this repo directly use inline string literals `Text("...")`, **allow inline strings (`PASS`)**—never force `strings.xml` on a repo that doesn't use it!
+  - **Strings / Copy:** If `[Golden Reference Pairs]` in this repo consistently extract user-facing UI strings via resource/i18n mechanisms, then hardcoding user-facing literals in new UI components is a **`FAIL`** (cite the golden reference `file:line`). Conversely, if `[Golden Reference Pairs]` directly use inline string literals, **allow inline strings (`PASS`)**—never force external i18n rules on a repo that doesn't use them!
   - **Theme / Colors / Components:** Check whether shared components and theme/color conventions match `[Golden Reference Pairs]`.
 
 ### 3. Martin Fowler OOP Smell & Unit-Test Authenticity Baseline
 Audit all newly added/modified code and tests against these concrete smells:
-- **Divergent Change (God Class):** Bloating a `>400`-line legacy class instead of extracting a cohesive **Sprout Class** → `FAIL`.
+- **Divergent Change (God Class):** Stuffing an unrelated new domain subsystem directly into an already overloaded class (unrelated responsibilities mixed together) instead of a cohesive domain collaborator → `FAIL` (do NOT fail cohesive additions that naturally belong to the class).
 - **Feature Envy (Procedural Manager):** A method repeatedly pulling data out of another object (`x.getA()`, `x.getB()`) instead of putting behavior on the domain type → `FAIL`.
 - **Boolean Soup / Illegal State Combinations:** Using 3+ synchronized independent boolean flags (`isLoading`, `isError`, `isSaved`, `isEditing`) that permit impossible combined states where a Sealed State Machine / enum / domain value object belongs → `FAIL`.
 - **Speculative Generality & Middle Man:** Single-implementation interfaces or pass-through wrappers that hide zero complexity (unless `[Golden Reference Pairs]` mandate that exact DI layer) → `FAIL`.

@@ -35,7 +35,7 @@ const READ_TOOL_RE =
 const BASH_TOOL_RE =
   /^(bash|sh|zsh|shell|run_command|run_in_terminal)$/i;
 const TEST_PATH_RE =
-  /(^|\/)(test|tests|androidTest|__tests__|spec|specs)\/|(_test|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/;
+  /(^|\/)(test|tests|androidTest|iosTest|ohosTest|__tests__|spec|specs|testing)(\/|$)|(^|\/)test_[^/]+\.[a-z0-9]+$|(_test|_tests|_spec|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/;
 
 function resolveScriptsDir() {
   if (process.env.AGENT_WORKFLOW_HOME) {
@@ -59,9 +59,11 @@ async function loadWorkflowModules() {
       const scriptsDir = resolveScriptsDir();
       const memUrl = pathToFileURL(path.join(scriptsDir, "memory-engine.mjs")).href;
       const sigUrl = pathToFileURL(path.join(scriptsDir, "signature-and-quality-gate.mjs")).href;
+      const pickUrl = pathToFileURL(path.join(scriptsDir, "pick-golden-refs.mjs")).href;
       const mem = await import(memUrl);
       const sig = await import(sigUrl);
-      return { mem, sig };
+      const pick = await import(pickUrl);
+      return { mem, sig, pick };
     })().catch((err) => {
       cachedModulesPromise = null;
       throw err;
@@ -160,7 +162,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         // statelessly attaching <=5 matched cards to the transient LLM payload ensures every step in the turn sees it!
         const rec = mem.recallForPrompt({ repo: repoDir, prompt: promptText, sessionId: "" });
         const bugBanner = bugInfo.bugMode
-          ? "<system-reminder>\n[ACTIVE BUG SCIENTIFIC RED-LOOP GATE]: Because this ticket is Type: Bug, all production source edits are PHYSICALLY LOCKED until a failing RED test runs! Your FIRST coding subagent ('task', subagent_type: \"general\") MUST ONLY write a deterministic reproduction test under src/test and run './gradlew :app:testDebugUnitTest --tests ...' to observe RED failure. Only AFTER RED failure is recorded, spawn a SECOND separate 'task' subagent to fix the production code and re-run GREEN.\n</system-reminder>"
+          ? "<system-reminder>\n[ACTIVE BUG SCIENTIFIC RED-LOOP GATE]: Because this ticket is Type: Bug, all production source edits are PHYSICALLY LOCKED until a failing RED test runs! Your FIRST coding subagent ('task', subagent_type: \"general\") MUST ONLY write a deterministic reproduction test and run the project's test command to observe RED failure. Only AFTER RED failure is recorded, spawn a SECOND separate 'task' subagent to fix the production code and re-run GREEN.\n</system-reminder>"
           : "";
         const combinedReminder = [rec?.reminder || "", bugBanner].filter(Boolean).join("\n\n");
         if (!combinedReminder) return;
@@ -185,7 +187,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
       const args = output?.args || {};
       rememberCallArgs(input?.callID, args);
 
-      const { mem, sig } = await loadWorkflowModules();
+      const { mem, sig, pick } = await loadWorkflowModules();
       const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
       const repoDir = getRepoDir(targetFile, commandLine);
 
@@ -258,17 +260,22 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
               `and Stage 3b unit test authoring to a SEPARATE fresh 'task' subagent (subagent_type: "general").`
           );
         }
-        if (BASH_TOOL_RE.test(toolName) && /\bgradlew\b/.test(String(commandLine || ""))) {
+        if (
+          BASH_TOOL_RE.test(toolName) &&
+          /\b(gradlew|gradle|mvn|mvnw|xcodebuild|cargo\s+(?:build|test)|go\s+test|pytest|dotnet\s+(?:build|test)|(?:npm|pnpm|yarn)\s+test)\b/.test(
+            String(commandLine || "")
+          )
+        ) {
           throw new Error(
-            `[COORDINATOR_SUBAGENT_REQUIRED] Do NOT run heavy './gradlew' builds directly in the root Coordinator session (prevents 100k+ token log bloat). ` +
+            `[COORDINATOR_SUBAGENT_REQUIRED] Do NOT run heavy build/test suites directly in the root Coordinator session (prevents log bloat). ` +
               `Delegate test execution and verification to a fresh child subagent via the 'task' tool (subagent_type: "general").`
           );
         }
       } else if (rootCoordinatorSessionId && sessionID && WRITE_TOOL_RE.test(toolName) && targetFile) {
-        // Child subagent physical separation: a single child subagent cannot write BOTH production code AND unit tests!
+        // Language-agnostic child subagent physical separation: a single child subagent cannot write BOTH production code AND unit tests!
         const normRel = String(targetFile).replace(/\\/g, "/");
-        if (/\.(kt|java|swift|ts|tsx|js|jsx)$/.test(normRel)) {
-          const isTest = TEST_PATH_RE.test(normRel);
+        if (pick.isSourceFile(path.basename(normRel)) || TEST_PATH_RE.test(normRel)) {
+          const isTest = pick.isTestFile(normRel) || TEST_PATH_RE.test(normRel);
           if (isTest && childProdWriteSessions.has(sessionID)) {
             throw new Error(
               `[PHYSICAL_IMPL_TEST_SEPARATION] This subagent already modified production source code in this context. ` +
@@ -317,7 +324,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const args = input?.args || callArgsCache.get(input?.callID) || {};
         callArgsCache.delete(input?.callID);
 
-        const { mem, sig } = await loadWorkflowModules();
+        const { mem, sig, pick } = await loadWorkflowModules();
         const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
         const repoDir = getRepoDir(targetFile, commandLine);
 
@@ -362,9 +369,9 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
           if (!check.ok && output && typeof output.output === "string") {
             output.output =
               `${output.output}\n\n<system-reminder>\n` +
-              `AST Signature Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
+              `Production File Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
               check.violations.join("\n") +
-              `\nKeep all production constructors and public signatures untouched.\n</system-reminder>`;
+              `\nKeep all non-test production files untouched during Stage 3b test authoring.\n</system-reminder>`;
           }
         }
       } catch {}
@@ -398,7 +405,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const prevBounces = sessionIdleBounces.get(sessionID) || 0;
         if (prevBounces >= 2) return;
 
-        const { mem, sig } = await loadWorkflowModules();
+        const { mem, sig, pick } = await loadWorkflowModules();
         const repoDir = getRepoDir();
         if (sig.isTestAuthoringActive(repoDir).active) return;
 

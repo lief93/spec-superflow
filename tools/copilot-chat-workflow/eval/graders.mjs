@@ -23,7 +23,6 @@ import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
 import { isTestFile } from "../scripts/pick-golden-refs.mjs";
-import { isSupportedAstFile, analyzeFunctionMetrics } from "../scripts/ast-engine.mjs";
 
 const BANNED_LEAK_WORDS_RE =
   /\b(eval|evaluation|benchmark|rubric|judge|candidate|arena|leaderboard|bakeoff)\b/i;
@@ -159,101 +158,7 @@ export async function gradeLayer2CodeShape({ caseSpec, gitTop, baseSha, wfHome }
     }
   }
 
-  // 3. Diff-only Tree-sitter AST function length / complexity / nesting / >400L Sprout-Class check
-  for (const rel of changedFiles) {
-    if (isTestFile(rel) || !isSupportedAstFile(rel)) continue;
-    const abs = path.join(gitTop, rel);
-    if (!fs.existsSync(abs)) continue;
-    const curText = fs.readFileSync(abs, "utf8");
-    let oldText = null;
-    try {
-      oldText = execSync(`git show ${baseSha}:${rel}`, {
-        cwd: gitTop,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {}
-
-    if (oldText !== null) {
-      const countCode = (s) =>
-        s.split(/\r?\n/).filter((l) => {
-          const t = l.trim();
-          return t && !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*");
-        }).length;
-      const oldLines = countCode(oldText);
-      const newLines = countCode(curText);
-      if (oldLines > 400 && newLines - oldLines > 30) {
-        failures.push(
-          `[God-Class Bloat] ${rel}: legacy file (${oldLines} code lines) grew by +${
-            newLines - oldLines
-          } net code lines (max +30; must use Sprout Class).`
-        );
-      }
-    }
-
-    const touchedLines = oldText === null ? null : getModifiedLineSet(gitTop, baseSha, rel);
-    const parsedMetrics = await analyzeFunctionMetrics(rel, curText);
-    const oldParsedMetrics = oldText !== null ? await analyzeFunctionMetrics(rel, oldText) : null;
-    const fnList = Array.isArray(parsedMetrics?.functions) ? parsedMetrics.functions : [];
-    const oldFnList = Array.isArray(oldParsedMetrics?.functions) ? oldParsedMetrics.functions : [];
-
-    const findBaseFn = (fn) => {
-      const sameName = oldFnList.filter((f) => f.name === fn.name);
-      if (sameName.length === 0) return null;
-      if (sameName.length === 1) return sameName[0];
-      sameName.sort(
-        (a, b) =>
-          Math.abs(a.paramCount - fn.paramCount) * 100 +
-          Math.abs(a.startLine - fn.startLine) -
-          (Math.abs(b.paramCount - fn.paramCount) * 100 + Math.abs(b.startLine - fn.startLine))
-      );
-      return sameName[0];
-    };
-
-    for (const fn of fnList) {
-      if (touchedLines) {
-        let hit = false;
-        for (let l = fn.startLine; l <= fn.endLine; l++) {
-          if (touchedLines.has(l)) {
-            hit = true;
-            break;
-          }
-        }
-        if (!hit) continue;
-      }
-      const baseFn = findBaseFn(fn);
-      const maxLines = fn.isDeclarativeUi ? 65 : 40;
-      const legacyDeltaCap = fn.isDeclarativeUi ? 14 : 8;
-      const effectiveMaxLines = baseFn && baseFn.codeLines > maxLines ? baseFn.codeLines + legacyDeltaCap : maxLines;
-      if (fn.codeLines > effectiveMaxLines) {
-        failures.push(
-          `[AST Fn Length] ${rel}:${fn.startLine} '${fn.name}' is ${fn.codeLines} lines (max ${effectiveMaxLines}).`
-        );
-      }
-      const effectiveMaxNesting =
-        baseFn && baseFn.maxNestingDepth > 3 ? baseFn.maxNestingDepth : 3;
-      if (fn.maxNestingDepth > effectiveMaxNesting) {
-        failures.push(
-          `[AST Nesting] ${rel}:${fn.startLine} '${fn.name}' nesting depth is ${fn.maxNestingDepth} (max ${effectiveMaxNesting}).`
-        );
-      }
-      const effectiveMaxCc =
-        baseFn && baseFn.cyclomaticComplexity > 8 ? baseFn.cyclomaticComplexity + 2 : 8;
-      if (fn.cyclomaticComplexity > effectiveMaxCc) {
-        failures.push(
-          `[AST Cyclomatic] ${rel}:${fn.startLine} '${fn.name}' cyclomatic complexity is ${fn.cyclomaticComplexity} (max ${effectiveMaxCc}).`
-        );
-      }
-      const effectiveMaxParams = baseFn && baseFn.paramCount > 4 ? baseFn.paramCount : 4;
-      if (!fn.isCtor && !fn.isDeclarativeUi && fn.paramCount > effectiveMaxParams) {
-        failures.push(
-          `[AST Param Clump] ${rel}:${fn.startLine} '${fn.name}' takes ${fn.paramCount} params (max ${effectiveMaxParams}).`
-        );
-      }
-    }
-  }
-
-  // 4. Case-specific deterministic assertions (e.g. LegacyDenylist static helper ban, Confluence synced keys)
+  // 3. Case-specific deterministic assertions (e.g. LegacyDenylist static helper ban, Confluence synced keys)
   if (typeof caseSpec.extraChecks === "function") {
     const extra = caseSpec.extraChecks({ gitTop, baseSha, changedFiles });
     if (!extra.ok && Array.isArray(extra.failures)) {
