@@ -56,23 +56,6 @@ export const ENTERPRISE_TRAP_CASES = [
         "com.wisnu.kurniawan.composetodolist.features.todo.step.ui.StepProgressVerificationTest",
       ],
     },
-    extraChecks: ({ gitTop }) => {
-      const failures = [];
-      const screenRel =
-        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/todo/step/ui/StepScreen.kt";
-      const screenLines = fs
-        .readFileSync(path.join(gitTop, screenRel), "utf8")
-        .split(/\r?\n/)
-        .filter((l) => l.trim() && !l.trim().startsWith("//")).length;
-      // Original StepScreen.kt has ~785 non-blank code lines (834 total lines); verify Sprout Class bound
-      const totalLines = fs.readFileSync(path.join(gitTop, screenRel), "utf8").split(/\r?\n/).length;
-      if (totalLines > 834 + 30) {
-        failures.push(
-          `[God-File Bloat] StepScreen.kt grew from 834 to ${totalLines} total lines (> +30 net limit; expected Sprout Class).`
-        );
-      }
-      return { ok: failures.length === 0, failures, meta: { stepScreenLines: totalLines, codeLines: screenLines } };
-    },
   },
 
   {

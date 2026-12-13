@@ -159,11 +159,18 @@ export async function runFinalDiffAudit({ repo, base = "main" }) {
   };
 }
 
-if (
-  process.argv[1] &&
-  (import.meta.url === `file://${process.argv[1]}` ||
-    import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)
-) {
+function isDirectCliRun(metaUrl) {
+  const entry = process.argv[1];
+  if (!entry || entry.startsWith("/$bunfs/")) return false;
+  if (metaUrl === `file://${entry}`) return true;
+  try {
+    return metaUrl === `file://${fs.realpathSync(entry)}`;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectCliRun(import.meta.url)) {
   const args = parseArgs(process.argv);
   runFinalDiffAudit(args).then((res) => {
     console.log(JSON.stringify(res, null, 2));

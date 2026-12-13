@@ -518,7 +518,18 @@ function parseCliArgs(argv) {
   return args;
 }
 
-if (process.argv[1] && (import.meta.url === `file://${process.argv[1]}` || import.meta.url === `file://${fs.realpathSync(process.argv[1])}`)) {
+function isDirectCliRun(metaUrl) {
+  const entry = process.argv[1];
+  if (!entry || entry.startsWith("/$bunfs/")) return false;
+  if (metaUrl === `file://${entry}`) return true;
+  try {
+    return metaUrl === `file://${fs.realpathSync(entry)}`;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectCliRun(import.meta.url)) {
   const args = parseCliArgs(process.argv);
   if (args.mode === "init") {
     const rawJson = args.fromFile ? fs.readFileSync(args.fromFile, "utf8") : args.itemsJson;
