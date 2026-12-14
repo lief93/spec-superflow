@@ -535,19 +535,15 @@ if (isDirectCliRun(import.meta.url)) {
     const rawJson = args.fromFile ? fs.readFileSync(args.fromFile, "utf8") : args.itemsJson;
     const items = JSON.parse(rawJson);
     const res = initFeatureList({ repo: args.repo, issueKey: args.issue, items });
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(0);
-  }
-  if (args.mode === "pass") {
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else if (args.mode === "pass") {
     const indices = String(args.index || "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
     const res = markFeaturePassed({ repo: args.repo, issueKey: args.issue, indices });
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(0);
-  }
-  if (args.mode === "review") {
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else if (args.mode === "review") {
     const failedIndices = String(args.failedIndices || "")
       .split(",")
       .map((s) => s.trim())
@@ -561,10 +557,8 @@ if (isDirectCliRun(import.meta.url)) {
       summary: args.summary,
       base: args.base,
     });
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(0);
-  }
-  if (args.mode === "show") {
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else if (args.mode === "show") {
     const paths = resolveFeatureListPaths(args.repo, args.issue);
     const stateFile = path.join(paths.runRoot, "state.json");
     const jiraFile = path.join(paths.issueDir, "jira-context.json");
@@ -576,8 +570,8 @@ if (isDirectCliRun(import.meta.url)) {
         return null;
       }
     };
-    console.log(
-      JSON.stringify(
+    process.stdout.write(
+      `${JSON.stringify(
         {
           ok: true,
           issueKey: paths.issueKey,
@@ -590,20 +584,19 @@ if (isDirectCliRun(import.meta.url)) {
         },
         null,
         2
-      )
+      )}\n`
     );
-    process.exit(0);
-  }
-  if (args.mode === "verify") {
+  } else if (args.mode === "verify") {
     const res = verifyFeatureList({
       repo: args.repo,
       issueKey: args.issue,
       requireReviewSignoff: args.requireReview,
       base: args.base,
     });
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(res.ok ? 0 : 1);
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    process.exitCode = res.ok ? 0 : 1;
+  } else {
+    console.error(`Unknown --mode=${args.mode}`);
+    process.exitCode = 1;
   }
-  console.error(`Unknown --mode=${args.mode}`);
-  process.exit(1);
 }

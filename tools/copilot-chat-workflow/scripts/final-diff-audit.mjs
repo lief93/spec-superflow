@@ -173,7 +173,7 @@ function isDirectCliRun(metaUrl) {
 if (isDirectCliRun(import.meta.url)) {
   const args = parseArgs(process.argv);
   runFinalDiffAudit(args).then((res) => {
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(res.ok ? 0 : 1);
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    process.exitCode = res.ok ? 0 : 1;
   });
 }

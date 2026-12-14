@@ -127,8 +127,11 @@ async function main() {
       payload = await fetchFromJiraApi(args.issue);
     } catch (err) {
       if (!rawText) {
-        console.error(JSON.stringify({ ok: false, error: err.message, hint: "Set JIRA_BASE_URL & JIRA_TOKEN or pass pasted ticket text via --text / --text-file." }, null, 2));
-        process.exit(1);
+        process.stderr.write(
+          `${JSON.stringify({ ok: false, error: err.message, hint: "Set JIRA_BASE_URL & JIRA_TOKEN or pass pasted ticket text via --text / --text-file." }, null, 2)}\n`
+        );
+        process.exitCode = 1;
+        return;
       }
     }
   }
@@ -137,8 +140,11 @@ async function main() {
     const key = extractIssueKey(args.issue || rawText) || `LOCAL-${Date.now()}`;
     const combined = [args.issue, rawText].filter(Boolean).join("\n").trim();
     if (!combined) {
-      console.error(JSON.stringify({ ok: false, error: "No Jira issue URL/key or pasted ticket content provided." }, null, 2));
-      process.exit(1);
+      process.stderr.write(
+        `${JSON.stringify({ ok: false, error: "No Jira issue URL/key or pasted ticket content provided." }, null, 2)}\n`
+      );
+      process.exitCode = 1;
+      return;
     }
     payload = {
       source: "pasted-input",

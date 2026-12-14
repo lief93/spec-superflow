@@ -409,12 +409,13 @@ function isDirectCliRun(metaUrl) {
 if (isDirectCliRun(import.meta.url)) {
   const args = parseArgs(process.argv);
   if (!args.featureDir || !args.composable) {
-    console.error(
-      "Usage: node legacy-compose-snapshot.mjs --repo <dir> --feature-dir <relDir> --composable <fqName> [--figma-dir <dir>]"
+    process.stderr.write(
+      "Usage: node legacy-compose-snapshot.mjs --repo <dir> --feature-dir <relDir> --composable <fqName> [--figma-dir <dir>]\n"
     );
-    process.exit(2);
+    process.exitCode = 2;
+  } else {
+    const res = runLegacyComposeSnapshot(args);
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    process.exitCode = res.ok ? 0 : 1;
   }
-  const res = runLegacyComposeSnapshot(args);
-  console.log(JSON.stringify(res, null, 2));
-  process.exit(res.ok ? 0 : 1);
 }

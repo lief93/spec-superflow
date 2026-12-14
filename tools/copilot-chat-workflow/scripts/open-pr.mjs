@@ -402,11 +402,11 @@ if (isDirectCliRun(import.meta.url)) {
   const args = parseArgs(process.argv);
   publishPullRequest(args)
     .then((res) => {
-      console.log(JSON.stringify(res, null, 2));
-      process.exit(res.ok ? 0 : 1);
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      process.exitCode = res.ok ? 0 : 1;
     })
     .catch((err) => {
-      console.error(JSON.stringify({ ok: false, error: err.message }, null, 2));
-      process.exit(1);
+      process.stderr.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);
+      process.exitCode = 1;
     });
 }

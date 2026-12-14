@@ -894,10 +894,16 @@ export function checkFileAccess({
     return { ok: true, decision: "allow", relFile, reminder: "", matchedRules: matched.map((m) => m.id) };
   }
 
+  // Cap per-file advise injection so hundreds of advise rules never bloat a single tool read,
+  // while ALWAYS keeping every enforceable (`block-write` / `require-companion`) rule!
+  const hardMatched = toInject.filter((t) => t.enforcement !== "advise");
+  const adviseMatched = toInject.filter((t) => t.enforcement === "advise").slice(0, 15);
+  const cappedInject = [...hardMatched, ...adviseMatched];
+
   const reminder = [
     "<system-reminder>",
     `Project memory rules matched for '${relFile}':`,
-    ...toInject.map(formatTopicCard),
+    ...cappedInject.map(formatTopicCard),
     "</system-reminder>",
   ].join("\n");
 
@@ -1405,24 +1411,26 @@ async function main() {
       commandLine: args.command,
       sessionId: args.sessionId,
     });
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(res.ok ? 0 : 2);
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    process.exitCode = res.ok ? 0 : 2;
+    return;
   }
   if (args.mode === "recall-compact") {
-    console.log(JSON.stringify(recallForCompaction({ repo: args.repo }), null, 2));
+    process.stdout.write(`${JSON.stringify(recallForCompaction({ repo: args.repo }), null, 2)}\n`);
     return;
   }
   if (args.mode === "audit-diff") {
     const res = auditDiffAgainstMemory({ repo: args.repo, base: args.base });
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(res.ok ? 0 : 1);
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    process.exitCode = res.ok ? 0 : 1;
+    return;
   }
   if (args.mode === "record-sync") {
-    console.log(JSON.stringify(recordApprovedSyncCommand({ repo: args.repo, commandLine: args.command }), null, 2));
+    process.stdout.write(`${JSON.stringify(recordApprovedSyncCommand({ repo: args.repo, commandLine: args.command }), null, 2)}\n`);
     return;
   }
   console.error(`Unknown --mode=${args.mode}`);
-  process.exit(1);
+  process.exitCode = 1;
 }
 
 function isDirectCliRun(metaUrl) {

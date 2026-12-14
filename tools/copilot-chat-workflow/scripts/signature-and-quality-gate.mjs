@@ -384,17 +384,25 @@ function checkStopBounceAllowed(repoDir, sessionId) {
   }
 }
 
+async function writeOutAndSetExit(obj, code = 0) {
+  const line = `${typeof obj === "string" ? obj : JSON.stringify(obj)}\n`;
+  await new Promise((resolve) => {
+    process.stdout.write(line, "utf8", () => resolve());
+  });
+  process.exitCode = code;
+}
+
 async function handleVsCodeHook() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString("utf8").trim();
-  if (!raw) process.exit(0);
+  if (!raw) return;
 
   let payload;
   try {
     payload = JSON.parse(raw);
   } catch {
-    process.exit(0);
+    return;
   }
 
   const cwd = payload.cwd || process.cwd();
@@ -412,15 +420,13 @@ async function handleVsCodeHook() {
   if (/^(sessionStart|subagentStart)$/i.test(eventName)) {
     const canonical = /^subagent/i.test(eventName) ? "SubagentStart" : "SessionStart";
     const mem = recallSession({ repo: gitTop });
-    console.log(
-      JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: canonical,
-          additionalContext: mem.context,
-        },
-      })
-    );
-    process.exit(0);
+    await writeOutAndSetExit({
+      hookSpecificOutput: {
+        hookEventName: canonical,
+        additionalContext: mem.context,
+      },
+    });
+    return;
   }
 
   // Timing 2: UserPromptSubmit -> attach <=5 matched memory cards & detect Bug tickets
@@ -429,32 +435,28 @@ async function handleVsCodeHook() {
     markBugRedRequiredIfBugPrompt({ repo: gitTop, promptText: prompt });
     const rec = recallForPrompt({ repo: gitTop, prompt, sessionId });
     if (rec.reminder) {
-      console.log(
-        JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "UserPromptSubmit",
-            additionalContext: rec.reminder,
-          },
-        })
-      );
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "UserPromptSubmit",
+          additionalContext: rec.reminder,
+        },
+      });
     }
-    process.exit(0);
+    return;
   }
 
   // Timing 4: PreCompact -> preserve critical project rules across compaction
   if (/^preCompact$/i.test(eventName)) {
     const comp = recallForCompaction({ repo: gitTop });
     if (comp.context) {
-      console.log(
-        JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreCompact",
-            additionalContext: comp.context,
-          },
-        })
-      );
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "PreCompact",
+          additionalContext: comp.context,
+        },
+      });
     }
-    process.exit(0);
+    return;
   }
 
   // Timing 3a: PreToolUse -> Destructive Git Guard + Project Memory `block-write` + Stage 3b Production File Freeze
@@ -464,16 +466,14 @@ async function handleVsCodeHook() {
 
     const destructivePre = checkDestructiveCommandOrLock({ targetFile: resolvedTarget, commandLine });
     if (destructivePre.blocked) {
-      console.log(
-        JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: destructivePre.reason,
-          },
-        })
-      );
-      process.exit(0);
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: destructivePre.reason,
+        },
+      });
+      return;
     }
 
     const memPre = checkFileAccess({
@@ -485,62 +485,54 @@ async function handleVsCodeHook() {
       sessionId,
     });
     if (!memPre.ok && memPre.decision === "deny") {
-      console.log(
-        JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: memPre.reason,
-          },
-        })
-      );
-      process.exit(0);
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: memPre.reason,
+        },
+      });
+      return;
     }
 
     const redPre = checkBugRedGateBeforeWrite({ repo: gitTop, toolName, targetFile: resolvedTarget });
     if (redPre.blocked) {
-      console.log(
-        JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: redPre.reason,
-          },
-        })
-      );
-      process.exit(0);
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: redPre.reason,
+        },
+      });
+      return;
     }
 
     if (/terminal|bash|shell|command/i.test(toolName) && commandLine) {
       const preCommit = await evaluatePreCommitGates({ repoDir: gitTop, commandLine });
       if (preCommit.blocked) {
-        console.log(
-          JSON.stringify({
-            hookSpecificOutput: {
-              hookEventName: "PreToolUse",
-              permissionDecision: "deny",
-              permissionDecisionReason: preCommit.reason,
-            },
-          })
-        );
-        process.exit(0);
+        await writeOutAndSetExit({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: preCommit.reason,
+          },
+        });
+        return;
       }
     }
 
     const sigPre = await evaluatePreToolSignatureFreeze({ repoDir: cwd, toolName, input });
     if (sigPre.blocked) {
-      console.log(
-        JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: sigPre.reason,
-          },
-        })
-      );
-      process.exit(0);
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: sigPre.reason,
+        },
+      });
+      return;
     }
-    process.exit(0);
+    return;
   }
 
   // Timing 3b: PostToolUse -> 0-token-distance rule injection + Advisory Repo Linter + Bug RED stamp + Production Freeze auto-rollback
@@ -570,33 +562,29 @@ async function handleVsCodeHook() {
     if (active) {
       const check = await runTestSignatureGuard({ repo: gitTop, restore: true });
       if (!check.ok) {
-        console.log(
-          JSON.stringify({
-            decision: "block",
-            reason:
-              `Production File Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
-              check.violations.join("\n") +
-              `\nKeep all non-test production files untouched during Stage 3b test authoring.`,
-            ...(combinedPostReminder
-              ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: combinedPostReminder } }
-              : {}),
-          })
-        );
-        process.exit(0);
+        await writeOutAndSetExit({
+          decision: "block",
+          reason:
+            `Production File Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
+            check.violations.join("\n") +
+            `\nKeep all non-test production files untouched during Stage 3b test authoring.`,
+          ...(combinedPostReminder
+            ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: combinedPostReminder } }
+            : {}),
+        });
+        return;
       }
     }
 
     if (combinedPostReminder) {
-      console.log(
-        JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PostToolUse",
-            additionalContext: combinedPostReminder,
-          },
-        })
-      );
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "PostToolUse",
+          additionalContext: combinedPostReminder,
+        },
+      });
     }
-    process.exit(0);
+    return;
   }
 
   // Timing 5: SubagentStop / Stop -> Production Freeze check + Project Memory Companion/Readonly Audit
@@ -610,18 +598,16 @@ async function handleVsCodeHook() {
           `Production File Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
           check.violations.join("\n") +
           `\nKeep all non-test production files untouched during Stage 3b test authoring.`;
-        console.log(
-          JSON.stringify({
+        await writeOutAndSetExit({
+          decision: "block",
+          reason,
+          hookSpecificOutput: {
+            hookEventName: canonical,
             decision: "block",
             reason,
-            hookSpecificOutput: {
-              hookEventName: canonical,
-              decision: "block",
-              reason,
-            },
-          })
-        );
-        process.exit(0);
+          },
+        });
+        return;
       }
     }
 
@@ -633,23 +619,20 @@ async function handleVsCodeHook() {
           const reason =
             `Project Memory Definition-of-Done check failed before completion:\n` +
             memAudit.violations.join("\n");
-          console.log(
-            JSON.stringify({
+          await writeOutAndSetExit({
+            decision: "block",
+            reason,
+            hookSpecificOutput: {
+              hookEventName: "Stop",
               decision: "block",
               reason,
-              hookSpecificOutput: {
-                hookEventName: "Stop",
-                decision: "block",
-                reason,
-              },
-            })
-          );
-          process.exit(0);
+            },
+          });
+          return;
         }
       }
     }
   }
-  process.exit(0);
 }
 
 async function main() {
@@ -660,19 +643,19 @@ async function main() {
   }
   if (args.mode === "post-impl") {
     const res = await runPostImplGate(args);
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(res.ok ? 0 : 1);
+    await writeOutAndSetExit(JSON.stringify(res, null, 2), res.ok ? 0 : 1);
+    return;
   }
   if (args.mode === "guard-test") {
     const res = await runTestSignatureGuard(args);
-    console.log(JSON.stringify(res, null, 2));
-    process.exit(res.ok ? 0 : 1);
+    await writeOutAndSetExit(JSON.stringify(res, null, 2), res.ok ? 0 : 1);
+    return;
   }
   if (args.mode === "unlock") {
     const check = await runTestSignatureGuard({ ...args, restore: false });
     if (!check.ok) {
-      console.log(JSON.stringify(check, null, 2));
-      process.exit(1);
+      await writeOutAndSetExit(JSON.stringify(check, null, 2), 1);
+      return;
     }
     const gitTop = getGitTop(args.repo);
     const runRoot = computeWorkspaceRunRoot(gitTop);
@@ -683,11 +666,11 @@ async function main() {
       st.updatedAt = new Date().toISOString();
       fs.writeFileSync(statePath, JSON.stringify(st, null, 2), "utf8");
     }
-    console.log(JSON.stringify({ ok: true, phase: "VERIFICATION" }, null, 2));
-    process.exit(0);
+    await writeOutAndSetExit(JSON.stringify({ ok: true, phase: "VERIFICATION" }, null, 2), 0);
+    return;
   }
   console.error(`Unknown --mode=${args.mode}`);
-  process.exit(1);
+  process.exitCode = 1;
 }
 
 function isDirectCliRun(metaUrl) {
