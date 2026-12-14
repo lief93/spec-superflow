@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Jira-Pilot — 企业级 AI 研发工作流整体骨架与核心优势</title>
+<title>spec-superflow — 企业级 AI 研发工作流整体骨架与核心优势</title>
 <style>
   :root,
   [data-theme="dark"] {
@@ -765,7 +765,7 @@
   <div class="topbar-inner">
     <div class="brand">
       <span class="brand-dot"></span>
-      <span class="mono">Jira-Pilot</span>
+      <span class="mono">spec-superflow</span>
       <span style="color: var(--text-muted); font-weight: 400; font-size: 13px;">| 企业级 AI 研发工作流骨架与优势</span>
     </div>
     <nav class="nav-links">
@@ -792,7 +792,7 @@
       <span class="pill mono">100% Language-Agnostic · 全语言通用</span>
       <span class="pill mono">VS Code Copilot Chat &amp; OpenCode 双端同源</span>
     </div>
-    <h1>Jira-Pilot：企业级 AI 研发交付工作流</h1>
+    <h1>spec-superflow：企业级 AI 研发交付工作流</h1>
     <p class="subtitle">
       融合业界成熟开源工程设计（pstack · Matt Pocock · Anthropic 官方 Harness 规范），以<strong>“主从分舱调度 + 确定性引擎门禁 + 双轴独立盲审”</strong>构成完整交付骨架，将一条 Jira 链接（及可选 Figma 设计稿）稳定转化为符合存量项目规范的生产级 PR。
     </p>
@@ -845,7 +845,7 @@
       </div>
 
       <div class="flowchart-scroll">
-        <svg class="flowchart-svg" viewBox="0 0 1080 1190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Jira-Pilot 全链路闭环流程图">
+        <svg class="flowchart-svg" viewBox="0 0 1080 1190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="spec-superflow 全链路闭环流程图">
           <defs>
             <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
               <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" />
@@ -910,7 +910,7 @@
           <path d="M 610 60 L 610 84" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#arr-blue)" />
 
           <rect x="320" y="86" width="580" height="52" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.8" />
-          <text x="610" y="108" text-anchor="middle" fill="var(--accent-strong)" font-size="13.5" font-weight="800" class="mono-svg">主控调度器 Coordinator (jira-pilot.agent.md)</text>
+          <text x="610" y="108" text-anchor="middle" fill="var(--accent-strong)" font-size="13.5" font-weight="800" class="mono-svg">主控入口 Agent：Spec Superflow (spec-superflow.agent.md)</text>
           <text x="610" y="127" text-anchor="middle" fill="var(--text-secondary)" font-size="12">只管状态机路由与门禁裁决 · 物理禁止直接改代码或跑重型构建（主窗口零膨胀）</text>
 
           <path d="M 610 138 L 610 162" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#arr-blue)" />
@@ -923,7 +923,7 @@
 
           <!-- Scout Node -->
           <rect x="284" y="198" width="406" height="62" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.4" />
-          <text x="487" y="220" text-anchor="middle" fill="var(--cyan)" font-size="12.5" font-weight="800" class="mono-svg">只读子代理 Jira-Scout + jira-fetch.mjs</text>
+          <text x="487" y="220" text-anchor="middle" fill="var(--cyan)" font-size="12.5" font-weight="800" class="mono-svg">只读探路子代理 Scout + jira-fetch.mjs</text>
           <text x="487" y="239" text-anchor="middle" fill="var(--text-primary)" font-size="12">拉取正文与全量评论时间线 · 扫描爆炸半径</text>
           <text x="487" y="254" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">pick-golden-refs：提权近 6 个月标杆对，标记 &gt;18m Legacy 禁抄</text>
 
@@ -1038,13 +1038,13 @@
 
           <!-- Blind Reviewer A: Spec -->
           <rect x="284" y="938" width="314" height="72" rx="8" fill="var(--surface-raised)" stroke="var(--amber)" stroke-width="1.5" />
-          <text x="441" y="959" text-anchor="middle" fill="var(--amber)" font-size="12.5" font-weight="800" class="mono-svg">只读盲审 A：Spec-Reviewer</text>
+          <text x="441" y="959" text-anchor="middle" fill="var(--amber)" font-size="12" font-weight="800" class="mono-svg">Spec Superflow Reviewer (Spec 轴)</text>
           <text x="441" y="978" text-anchor="middle" fill="var(--text-primary)" font-size="11.5">对照原始 Jira+评论逐条核查漏做与越界</text>
           <text x="441" y="995" text-anchor="middle" fill="var(--text-secondary)" font-size="11">严审旧防护删除 · 未达标直接撤回 passes</text>
 
           <!-- Blind Reviewer B: Standards -->
           <rect x="622" y="938" width="314" height="72" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.5" />
-          <text x="779" y="959" text-anchor="middle" fill="var(--cyan)" font-size="12.5" font-weight="800" class="mono-svg">只读盲审 B：Standards-Reviewer</text>
+          <text x="779" y="959" text-anchor="middle" fill="var(--cyan)" font-size="12" font-weight="800" class="mono-svg">Spec Superflow Reviewer (Standards 轴)</text>
           <text x="779" y="978" text-anchor="middle" fill="var(--text-primary)" font-size="11.5">对照本仓黄金参考核查本地习惯与资源规范</text>
           <text x="779" y="995" text-anchor="middle" fill="var(--text-secondary)" font-size="11">审查面向对象深度模块与测试真实有效性</text>
 
@@ -1086,7 +1086,7 @@
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 01</span>
             <span class="spine-stage-name">探路与判歧</span>
-            <span class="spine-stage-role mono">Jira-Scout</span>
+            <span class="spine-stage-role mono">Scout 子代理</span>
           </div>
           <div class="spine-main">
             <strong>合并评论时间线 + 黄金参考分拣：</strong>自动识别后期评论对早期需求的推翻修正；提取近 6 个月活跃配对代码为标杆，发现歧义立即 0 改动停机提问。
@@ -1101,7 +1101,7 @@
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 02</span>
             <span class="spine-stage-name">立约与分流</span>
-            <span class="spine-stage-role mono">Coordinator</span>
+            <span class="spine-stage-role mono">Spec Superflow</span>
           </div>
           <div class="spine-main">
             <strong>锁定不可篡改考卷 + 专线路由：</strong>初始化结构化验收表并写入 SHA-256 题目哈希锁；按工单性质分流至 Bug 先复现专线、常规深模块线或 Figma 零视觉还原线。
@@ -1131,7 +1131,7 @@
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 04/05</span>
             <span class="spine-stage-name">双盲审与发 PR</span>
-            <span class="spine-stage-role mono">Spec ∥ Standards</span>
+            <span class="spine-stage-role mono">Spec Superflow Reviewer</span>
           </div>
           <div class="spine-main">
             <strong>指纹绑定双签章交付：</strong>两路只读盲审分别把关需求完整性与本地架构质量，任一不通过自动撤回并打回返工；双轴签章哈希匹配当前最新 Diff 方可创建 PR。
@@ -1186,24 +1186,24 @@
         </div>
         <div class="arch-blocks">
           <div class="arch-chip">
-            <strong class="mono">Coordinator (主调度)</strong>
-            <span>推进 6 阶段状态机与异常回退；严禁自己写代码或跑构建。</span>
+            <strong class="mono">Spec Superflow (主控入口)</strong>
+            <span>对外唯一可见主 Agent，推进 6 阶段状态机与回退；严禁自己写代码或跑构建。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">Jira-Scout (只读侦察)</strong>
+            <strong class="mono">Scout (只读侦察子代理)</strong>
             <span>定位受影响模块、共享接口消费方爆炸半径与既有构建命令。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">Impl-Worker (纯生产实现)</strong>
+            <strong class="mono">Impl-Worker (生产实现子代理)</strong>
             <span>只允许修改非测试生产代码；与验证编写会话物理隔离。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">Test-Worker (纯独立验证)</strong>
+            <strong class="mono">Test-Worker (独立验证子代理)</strong>
             <span>在生产文件字节冻结下独立编写验证用例并跑通构建。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">Spec / Standards 双盲审</strong>
-            <span>两个独立只读裁判，隔离开发推理过程，只按真实 Diff 与原始需求签章。</span>
+            <strong class="mono">Spec Superflow Reviewer (双盲审)</strong>
+            <span>并行启动 Spec 轴与 Standards 轴两个隐藏只读裁判，隔离开发推理，按真实 Diff 签章。</span>
           </div>
         </div>
       </div>
@@ -1249,13 +1249,13 @@
           </thead>
           <tbody>
             <tr>
-              <td class="mono"><strong>Coordinator</strong></td>
+              <td class="mono"><strong>Spec Superflow</strong></td>
               <td>Jira 摘要、各子 Agent 精简返回结论、当前阶段状态文件</td>
               <td><strong>禁止</strong>直接编辑仓内源码；读仓内文件 <strong>&lt;3 个</strong>；<strong>禁止</strong>直接跑重型构建</td>
               <td>阶段流转调度、冲突停机提问、最终交付</td>
             </tr>
             <tr>
-              <td class="mono"><strong>Jira-Scout</strong></td>
+              <td class="mono"><strong>Scout 子代理</strong></td>
               <td>Jira 全文与评论、目标仓库目录树、Git 提交历史</td>
               <td><strong>只读权限</strong>，禁止修改任何仓库文件</td>
               <td>影响面清单、黄金参考对路径、构建启动命令</td>
@@ -1273,15 +1273,15 @@
               <td>独立验证用例 + 构建回归状态 + 验收项更新</td>
             </tr>
             <tr>
-              <td class="mono"><strong>Spec-Reviewer</strong></td>
+              <td class="mono"><strong>Spec Superflow Reviewer<br>(Spec 轴)</strong></td>
               <td>原始 Jira 正文与全部评论、<span class="mono">feature_list.json</span>、真实 <span class="mono">git diff</span>、旧防护删除线索</td>
               <td><strong>完全盲审</strong>（看不到开发 Agent 的对话与辩解）；只读不改业务代码</td>
               <td>逐条需求核验、打回未达标项、<span class="mono">review_signoff.spec.json</span></td>
             </tr>
             <tr>
-              <td class="mono"><strong>Standards-Reviewer</strong></td>
+              <td class="mono"><strong>Spec Superflow Reviewer<br>(Standards 轴)</strong></td>
               <td>真实 <span class="mono">git diff</span>、本仓库黄金参考代码对、项目记忆规范</td>
-              <td><strong>完全盲审</strong>（独立于 Spec-Reviewer 并行运行）；只读不改业务代码</td>
+              <td><strong>完全盲审</strong>（独立于 Spec 轴并行运行）；只读不改业务代码</td>
               <td>本地架构对齐审查、代码质量把关、<span class="mono">review_signoff.standards.json</span></td>
             </tr>
           </tbody>
@@ -1512,7 +1512,7 @@
               <th>裸用 Copilot / 普通 Agent</th>
               <th>pstack (极简零文档流)</th>
               <th>Matt Pocock Skills (规格流)</th>
-              <th>Jira-Pilot（本方案骨架）</th>
+              <th>spec-superflow（本方案骨架）</th>
             </tr>
           </thead>
           <tbody>
@@ -1585,7 +1585,7 @@
 
 <footer>
   <div class="container">
-    <span class="mono">Jira-Pilot Enterprise Workflow</span> &middot; 主从分舱骨架 &middot; 零业务仓侵入 &middot; 全语言通用 &middot; 双轴独立盲审
+    <span class="mono">spec-superflow (Spec Superflow Agent)</span> &middot; 主从分舱骨架 &middot; 零业务仓侵入 &middot; 全语言通用 &middot; 双轴独立盲审
   </div>
 </footer>
 
