@@ -63,7 +63,7 @@ Copy the 5 stages below into your todo tracker at task start and advance strictl
   - If either returns `FAIL`, route exact fixes back through `impl-worker` / `test-worker` and re-verify (any code edit automatically invalidates old diff-fingerprint signoffs).
 - Once `feature-list.mjs --mode=verify --require-review` confirms `ok: true`:
   - Organize changes into 1–4 clean, atomic commits matching the repo's recent `git log` commit style.
-  - Write the `<40`-line engineering PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`) into `~/.agent-workflow/runs/.../pr-body.md` and publish the PR via:
+  - Write the `<40`-line engineering PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`; or populate `.github/pull_request_template.md` if present) into `~/.agent-workflow/runs/.../pr-body.md` and publish the PR via `open-pr.mjs` (which automatically attaches `## Jira` link, zero-pollution `## UI Screenshots` from `<issueDir>/screenshots/` or `--screenshot`, and `## Checklist` from `feature_list.json`):
     ```bash
     node ~/.copilot/scripts/open-pr.mjs --repo <repoRoot> --title "<PR Title>" --body-file "<externalPrBodyFile>"
     ```

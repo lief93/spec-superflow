@@ -10,7 +10,12 @@ import { pickGoldenReferences } from "../scripts/pick-golden-refs.mjs";
 import { runPostImplGate, runTestSignatureGuard } from "../scripts/signature-and-quality-gate.mjs";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
 import { computeWorkspaceRunRoot } from "../scripts/jira-fetch.mjs";
-import { parseGitHubRemote, resolveGitHubApiBase, publishPullRequest } from "../scripts/open-pr.mjs";
+import {
+  parseGitHubRemote,
+  resolveGitHubApiBase,
+  publishPullRequest,
+  stageScreenshotsToOrphanBranch,
+} from "../scripts/open-pr.mjs";
 import {
   MAX_INDEX_LINES,
   MAX_INDEX_BYTES,
@@ -411,6 +416,103 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
     assert.equal(ready.headBranch, "feat/proj-909");
     const activeBranch = execSync("git symbolic-ref --short HEAD", { cwd: repo, encoding: "utf8" }).trim();
     assert.equal(activeBranch, "feat/proj-909");
+
+    // 3. Structured PR Body: auto-embeds clickable Jira link, Checklist from feature_list.json, and orphan-branch UI Screenshots with 0 PR diff pollution!
+    const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-pr-assets-"));
+    const bareRemote = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-pr-origin-"));
+    const prevWf = process.env.AGENT_WORKFLOW_HOME;
+    try {
+      process.env.AGENT_WORKFLOW_HOME = wfHome;
+      execSync("git init --bare", { cwd: bareRemote, stdio: "ignore" });
+      execSync(`git remote add localbare "${bareRemote}"`, { cwd: repo, stdio: "ignore" });
+
+      const jiraScript = path.resolve(__dirname, "../scripts/jira-fetch.mjs");
+      spawnSync(
+        process.execPath,
+        [
+          jiraScript,
+          "--repo",
+          repo,
+          "--issue",
+          "PROJ-909",
+          "--text",
+          "https://jira.corp.internal/browse/PROJ-909\nProfile Header UI refresh\nDesign: https://www.figma.com/design/abc123/Profile?node-id=1-2",
+        ],
+        { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+
+      const flRes = initFeatureList({
+        repo,
+        issueKey: "PROJ-909",
+        items: [
+          {
+            category: "ui",
+            description: "Render updated Profile Header card matching Figma spec",
+            steps: ["Verify avatar, title, and action button spacing"],
+          },
+        ],
+      });
+      markFeaturePassed({ repo, issueKey: "PROJ-909", indices: [1] });
+      recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "spec", verdict: "PASS", summary: "All steps met", base: "main" });
+      recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "standards", verdict: "PASS", summary: "Clean idioms", base: "main" });
+
+      // Stage 2 fake PNG screenshots in external run folder `<issueDir>/screenshots/`
+      const shotsDir = path.join(path.dirname(flRes.listPath), "screenshots");
+      fs.mkdirSync(shotsDir, { recursive: true });
+      const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const refPng = path.join(shotsDir, "01-figma-reference.png");
+      const actPng = path.join(shotsDir, "02-ui-rendered.png");
+      fs.writeFileSync(refPng, pngMagic);
+      fs.writeFileSync(actPng, pngMagic);
+
+      // Verify real Git plumbing upload to `localbare` pushes `refs/heads/pr-assets/feat-proj-909` with 0 files touched in working tree!
+      const uploadRes = stageScreenshotsToOrphanBranch({
+        gitTop: repo,
+        remoteName: "localbare",
+        ghRemote: { host: "ghe.corp.internal", owner: "mobile", repo: "demo" },
+        headBranch: "feat/proj-909",
+        screenshots: [
+          { label: "Figma Reference", filePath: refPng, externalUrl: "" },
+          { label: "Rendered UI", filePath: actPng, externalUrl: "" },
+        ],
+        dryRun: false,
+      });
+      assert.equal(uploadRes.pushed, true);
+      assert.equal(uploadRes.assetBranch, "pr-assets/feat-proj-909");
+      const bareFiles = execSync("git ls-tree --name-only refs/heads/pr-assets/feat-proj-909", {
+        cwd: bareRemote,
+        encoding: "utf8",
+      }).trim();
+      assert.match(bareFiles, /01-01-figma-reference\.png/);
+      assert.match(bareFiles, /02-02-ui-rendered\.png/);
+      // Feature branch & working tree remain 100% free of `.png` pollution!
+      const featDiffFiles = execSync("git diff --name-only main..feat/proj-909", { cwd: repo, encoding: "utf8" }).trim();
+      assert.doesNotMatch(featDiffFiles, /\.png$/);
+
+      // Verify full `publishPullRequest` structured body includes Jira link, Figma link, UI Screenshots table, and [x] Checklist!
+      const richPr = await publishPullRequest({
+        repo,
+        base: "main",
+        branch: "feat/proj-909",
+        body: "## Why\nRefresh profile header.\n\n## What changed\n- Updated `src/App.kt`",
+        dryRun: true,
+      });
+      assert.equal(richPr.ok, true);
+      assert.match(richPr.body, /## Jira/);
+      assert.match(richPr.body, /\[PROJ-909\]\(https:\/\/jira\.corp\.internal\/browse\/PROJ-909\)/);
+      assert.match(richPr.body, /\[Figma Design\]\(https:\/\/www\.figma\.com\/design\/abc123\/Profile\?node-id=1-2\)/);
+      assert.match(richPr.body, /## UI Screenshots/);
+      assert.match(richPr.body, /blob\/pr-assets\/feat-proj-909\/01-01-figma-reference\.png\?raw=true/);
+      assert.match(richPr.body, /blob\/pr-assets\/feat-proj-909\/02-02-ui-rendered\.png\?raw=true/);
+      assert.match(richPr.body, /## Checklist/);
+      assert.match(richPr.body, /- \[x\] \*\*\[ui\]\*\* Render updated Profile Header card matching Figma spec/);
+      assert.match(richPr.body, /- \[x\] Dual-axis blind review passed/);
+    } finally {
+      if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+      else process.env.AGENT_WORKFLOW_HOME = prevWf;
+      fs.rmSync(wfHome, { recursive: true, force: true });
+      fs.rmSync(bareRemote, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

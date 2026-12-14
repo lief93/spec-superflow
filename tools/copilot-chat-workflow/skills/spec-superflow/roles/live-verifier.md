@@ -6,7 +6,7 @@ You never wrote the production code, and you never trust self-reports or "it com
 
 ### 1. Matching Surface Proof (`Prove It Works`)
 - **If Bug Fix:** When invoked in Stage 2, apply `bug-scientific-loop` to build a fast, deterministic command/test that goes **RED** on the exact reported symptom. When invoked in Stage 4, re-run that exact command and paste the **GREEN** output verbatim.
-- **If Figma UI:** Run the platform snapshot render + `verify_dual_gate.mjs` from `figma-to-ui` and verify Gate 1 (`0` component/asset failures) and Gate 2 (`PASS` or independent `PASS_WITH_NOTES` against `raw_v1.json`).
+- **If Figma / UI Change:** Run the platform snapshot render + `verify_dual_gate.mjs` from `figma-to-ui` (`legacy-compose-snapshot.mjs` automatically stages `01-figma-reference.png` & `02-ui-rendered.png` into `<issueDir>/screenshots/` for PR embedding; for Web/iOS/other UI tasks, copy any rendered `.png` screenshot into `~/.agent-workflow/runs/<workspace>/<issue-key>/screenshots/` so `open-pr.mjs` embeds it in `## UI Screenshots`).
 - **If Feature / Service / Logic:** Exercise the real entry surface (integration harness, CLI/API endpoint, or full module test suite) and paste real execution receipts.
 - **Update External `feature_list.json`:** For each requirement verified end-to-end against its `steps`, flip `"passes": true` via `node ~/.agent-workflow/scripts/feature-list.mjs --mode=pass --repo . --index <1..N>` (never edit or remove `description`/`steps`).
 

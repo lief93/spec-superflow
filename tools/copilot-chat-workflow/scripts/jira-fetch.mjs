@@ -47,6 +47,16 @@ function extractIssueKey(input) {
   return m ? m[1] : "";
 }
 
+function extractJiraBrowseUrl(input, key, baseUrl = "") {
+  const m = String(input || "").match(/https?:\/\/[^\s)"'<>]+\/browse\/[A-Z][A-Z0-9_]+-\d+/i);
+  if (m) return m[0];
+  const cleanBase = String(baseUrl || process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
+  if (cleanBase && key && !/^LOCAL-\d+$/i.test(key)) {
+    return `${cleanBase}/browse/${key}`;
+  }
+  return "";
+}
+
 function extractFigmaUrls(text) {
   const urls = new Set();
   const re = /https?:\/\/[^\s)"'<>]*figma\.com\/(?:design|file|proto)\/[^\s)"'<>]+/gi;
@@ -98,9 +108,11 @@ async function fetchFromJiraApi(issueInput) {
   }));
 
   const combinedText = [fields.summary || "", description, ...comments.map((c) => c.body)].join("\n\n");
+  const resolvedKey = data.key || key;
   return {
     source: "jira-rest-api",
-    issueKey: data.key || key,
+    issueKey: resolvedKey,
+    issueUrl: extractJiraBrowseUrl(issueInput, resolvedKey, baseUrl),
     issueType: fields.issuetype?.name || "Unknown",
     status: fields.status?.name || "Unknown",
     summary: fields.summary || "",
@@ -149,6 +161,7 @@ async function main() {
     payload = {
       source: "pasted-input",
       issueKey: key,
+      issueUrl: extractJiraBrowseUrl(combined, key),
       issueType: /bug|crash|defect|error|regression|异常|报错|崩溃/i.test(combined) ? "Bug" : "Story",
       status: "Open",
       summary: combined.split(/\r?\n/)[0].slice(0, 160),

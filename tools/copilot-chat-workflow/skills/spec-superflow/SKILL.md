@@ -74,7 +74,7 @@ Spawn a verification subagent following [`roles/live-verifier.md`](roles/live-ve
 3. Run `node ~/.agent-workflow/scripts/feature-list.mjs --mode=verify --require-review --repo <repoRoot>` to confirm `0` unpassed checklist items and valid dual `PASS` signoffs on the current diff fingerprint.
 4. Once verified:
    - Organize into 1–4 atomic commits matching the repo's commit style (if still on `main`/`master`, `open-pr.mjs` will automatically cut `feat/<issue-key>` or `fix/<issue-key>`).
-   - Write a `<40`-line unslopped PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`) to the external run directory (`~/.agent-workflow/runs/<workspace>/<issue-key>/pr-body.md`) and automatically push & publish the GitHub Pull Request:
+   - Write a `<40`-line unslopped PR briefing (`## Why`, `## What changed`, `## Blast Radius`, `## Verification`; or fill `.github/pull_request_template.md` if the repository defines one) to `~/.agent-workflow/runs/<workspace>/<issue-key>/pr-body.md`, and publish the Pull Request via `open-pr.mjs` (which automatically attaches the clickable `## Jira` link, uploads any staged UI screenshots from `<issueDir>/screenshots/` or `--screenshot <png>` to `pr-assets/<branch>` with zero PR-diff clutter, and appends the `[x]` `## Checklist` from `feature_list.json`):
      ```bash
      node ~/.agent-workflow/scripts/open-pr.mjs --repo <repoRoot> --title "<PR Title>" --body-file "<externalPrBodyFile>"
      ```

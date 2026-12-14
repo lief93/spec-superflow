@@ -16,7 +16,7 @@ You never wrote the production code, and you never trust self-reports or "it com
 
 ### 1. Matching Surface Proof (`Prove It Works`)
 - **If Bug Fix:** When invoked in Stage 2, apply `bug-scientific-loop` to build a fast, deterministic command/test that goes **RED** on the exact reported symptom. When invoked in Stage 4, re-run that exact command and paste the **GREEN** output verbatim.
-- **If Figma UI:** Run the platform snapshot render + `verify_dual_gate.mjs` from `figma-to-ui` and verify Gate 1 (`0` component/asset failures) and Gate 2 (`PASS` or independent `PASS_WITH_NOTES` against `raw_v1.json`).
+- **If Figma / UI Change:** Run the platform snapshot render + `verify_dual_gate.mjs` from `figma-to-ui` (`legacy-compose-snapshot.mjs` automatically stages rendered PNGs into `<issueDir>/screenshots/`; for other UI stacks, copy rendered `.png` screenshots into `~/.agent-workflow/runs/<workspace>/<issue-key>/screenshots/` so `open-pr.mjs` embeds them in `## UI Screenshots`).
 - **If Feature / Service / Logic:** Exercise the real entry surface (integration harness, CLI/API endpoint, or full module test suite) and paste real execution receipts.
 
 ### 2. Blast-Radius Proof (`pstack /blast-radius` — Beyond `grep`)
