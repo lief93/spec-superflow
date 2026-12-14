@@ -134,7 +134,7 @@
   .nav-links {
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 18px;
     font-size: 13px;
   }
 
@@ -171,7 +171,7 @@
 
   /* Hero */
   .hero {
-    padding: 80px 0 64px;
+    padding: 78px 0 62px;
     text-align: center;
     position: relative;
   }
@@ -286,13 +286,13 @@
 
   /* Generic Section */
   section {
-    padding: 74px 0;
+    padding: 72px 0;
     border-top: 1px solid var(--border);
   }
 
   .sec-header {
-    max-width: 820px;
-    margin-bottom: 36px;
+    max-width: 840px;
+    margin-bottom: 32px;
   }
 
   .sec-eyebrow {
@@ -318,109 +318,112 @@
   }
 
   /* =========================================================
-     SECTION 01: END-TO-END WORKFLOW SKELETON TOPOLOGY DIAGRAM
+     SVG DIRECTED FLOWCHART PANEL
      ========================================================= */
-  .skeleton-board {
+  .flowchart-panel {
     background: var(--surface);
     border: 1px solid var(--border-accent);
     border-radius: 14px;
-    padding: 28px;
+    padding: 24px 20px 20px;
     box-shadow: var(--shadow-card);
-    position: relative;
+    margin-bottom: 28px;
   }
 
-  .hook-rail {
-    background: var(--bg-subtle);
-    border: 1px dashed var(--purple);
-    border-radius: 10px;
-    padding: 14px 18px;
-    margin-bottom: 22px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-
-  .hook-rail-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    font-weight: 700;
-    color: var(--purple);
-  }
-
-  .hook-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .hook-tag {
-    font-size: 11px;
-    padding: 3px 9px;
-    border-radius: 5px;
-    background: var(--purple-soft);
-    color: var(--purple);
-    font-weight: 600;
-  }
-
-  .coord-spine {
-    background: var(--accent-soft);
-    border: 1px solid var(--accent);
-    border-radius: 10px;
-    padding: 14px 18px;
-    margin-bottom: 24px;
+  .flowchart-legend {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-  }
-
-  .coord-spine-left {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 13.5px;
-    font-weight: 700;
-    color: var(--accent-strong);
-  }
-
-  .coord-spine-right {
+    padding: 0 8px 16px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border);
     font-size: 12px;
     color: var(--text-secondary);
+  }
+
+  .legend-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .legend-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+
+  .flowchart-scroll {
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  .flowchart-svg {
+    width: 100%;
+    min-width: 880px;
+    height: auto;
+    display: block;
+  }
+
+  .flowchart-svg text {
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", -apple-system, sans-serif;
+  }
+
+  .flowchart-svg text.mono-svg {
+    font-family: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  /* Stage Breakdown List below Flowchart */
+  .skeleton-board {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 24px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .board-caption {
+    font-size: 16px;
+    font-weight: 800;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .spine-steps {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    position: relative;
+    gap: 12px;
   }
 
   .spine-row {
     display: grid;
-    grid-template-columns: 128px 1fr 250px;
+    grid-template-columns: 126px 1fr 248px;
     gap: 16px;
     align-items: stretch;
     background: var(--surface-raised);
     border: 1px solid var(--border);
-    border-radius: 11px;
-    padding: 18px 20px;
-    position: relative;
-    transition: border-color 0.18s;
+    border-radius: 10px;
+    padding: 15px 18px;
   }
-
-  .spine-row:hover { border-color: var(--accent); }
 
   .spine-stage-badge {
     display: flex;
     flex-direction: column;
     justify-content: center;
     border-right: 1px solid var(--border);
-    padding-right: 14px;
+    padding-right: 12px;
   }
 
   .spine-stage-code {
@@ -431,14 +434,14 @@
   }
 
   .spine-stage-name {
-    font-size: 15px;
+    font-size: 14.5px;
     font-weight: 800;
-    margin-top: 3px;
+    margin-top: 2px;
     line-height: 1.3;
   }
 
   .spine-stage-role {
-    margin-top: 8px;
+    margin-top: 7px;
     display: inline-block;
     font-size: 11px;
     padding: 2px 7px;
@@ -453,63 +456,21 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 8px;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.58;
   }
 
-  .spine-actions {
-    font-size: 13.5px;
-    color: var(--text-primary);
-    line-height: 1.6;
-  }
-
-  .branch-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 2px;
-  }
-
-  .branch-pill {
-    font-size: 11.5px;
-    padding: 4px 10px;
-    border-radius: 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    line-height: 1.4;
-  }
-
-  .branch-pill.stop {
-    background: var(--red-soft);
-    color: var(--red);
-    border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
-  }
-
-  .branch-pill.route {
-    background: var(--amber-soft);
-    color: var(--amber);
-    border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
-  }
-
-  .branch-pill.loop {
-    background: var(--purple-soft);
-    color: var(--purple);
-    border: 1px solid color-mix(in srgb, var(--purple) 35%, transparent);
-  }
-
-  .branch-pill.pass {
-    background: var(--green-soft);
-    color: var(--green);
-    border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
-  }
+  .spine-main strong { color: var(--text-primary); }
 
   .spine-io {
     border-left: 1px solid var(--border);
-    padding-left: 16px;
+    padding-left: 14px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 6px;
+    gap: 5px;
     font-size: 12px;
   }
 
@@ -527,20 +488,10 @@
     font-weight: 700;
     padding: 1px 6px;
     border-radius: 4px;
-    margin-top: 1px;
   }
 
   .io-tag.script { background: var(--accent-soft); color: var(--accent-strong); }
   .io-tag.file { background: var(--green-soft); color: var(--green); }
-
-  .spine-connector {
-    text-align: center;
-    color: var(--accent);
-    font-size: 14px;
-    line-height: 1;
-    margin: -6px 0;
-    font-weight: 700;
-  }
 
   /* =========================================================
      SECTION 02: 3-LAYER SYSTEM ARCHITECTURE & SUBAGENT MATRIX
@@ -782,16 +733,8 @@
     margin-bottom: 8px;
   }
 
-  .deploy-card h4 {
-    font-size: 16.5px;
-    font-weight: 700;
-    margin-bottom: 8px;
-  }
-
-  .deploy-card p {
-    font-size: 13.5px;
-    color: var(--text-secondary);
-  }
+  .deploy-card h4 { font-size: 16.5px; font-weight: 700; margin-bottom: 8px; }
+  .deploy-card p { font-size: 13.5px; color: var(--text-secondary); }
 
   footer {
     border-top: 1px solid var(--border);
@@ -826,7 +769,7 @@
       <span style="color: var(--text-muted); font-weight: 400; font-size: 13px;">| 企业级 AI 研发工作流骨架与优势</span>
     </div>
     <nav class="nav-links">
-      <a href="#skeleton">01 整体流程骨架</a>
+      <a href="#flowchart">01 全链路流程图</a>
       <a href="#architecture">02 三层架构与分舱</a>
       <a href="#advantages">03 四大核心优势</a>
       <a href="#memory">04 五时机项目记忆</a>
@@ -858,12 +801,12 @@
       <div class="kpi-card">
         <div class="kpi-num mono">1 主 + 5 子</div>
         <div class="kpi-title">物理隔离的多智能体骨架</div>
-        <div class="kpi-desc">主会话只管状态机编排，探查、生产编码、测试编写与两路盲审各自在独立上下文运行，互不污染。</div>
+        <div class="kpi-desc">主会话只管状态机编排，探查、生产编码、独立验证与两路盲审各自在独立上下文运行，互不污染。</div>
       </div>
       <div class="kpi-card green">
         <div class="kpi-num mono">6 阶闭环</div>
         <div class="kpi-title">受控状态管线与返工回路</div>
-        <div class="kpi-desc">内置需求歧义停机熔断、Bug 单先复现解锁、写测字节级冻结锁及双轴盲审一票否决打回闭环。</div>
+        <div class="kpi-desc">内置需求歧义停机熔断、Bug 单先复现解锁、字节级冻结锁及双轴盲审一票否决打回闭环。</div>
       </div>
       <div class="kpi-card amber">
         <div class="kpi-num mono">0 仓库侵入</div>
@@ -879,185 +822,325 @@
   </div>
 
   <!-- =========================================================
-       SECTION 01: COMPLETE WORKFLOW SKELETON TOPOLOGY
+       SECTION 01: DIRECTED FLOWCHART + STAGE BREAKDOWN
        ========================================================= -->
-  <section id="skeleton">
+  <section id="flowchart">
     <div class="sec-header">
-      <div class="sec-eyebrow mono">01 / End-to-End Workflow Skeleton</div>
-      <h2>整体流程主干骨架：一条 Jira 链接是如何一步步变成 PR 的？</h2>
-      <p>整个工作流不是“一段大 Prompt 让 AI 自由发挥”，而是由<strong>顶层生命周期拦截器全程护航、主会话状态机串行推进、5 类隔离子 Agent 分工执行、仓外确定性状态文件层层交接</strong>的闭环流水线（含 3 条条件路由分支与 2 条打回返工回路）：</p>
+      <div class="sec-eyebrow mono">01 / End-to-End Workflow Flowchart</div>
+      <h2>全链路闭环流转总图：1 个主控调度 + 5 类分舱子代理 + 确定性门禁</h2>
+      <p>吸收 pstack 的“无文档探路与上下文守卫”及 Matt Pocock 的“接缝隔离与双轴盲审”，辅以仓外字节冻结锁与五时机分层记忆，完整流转拓扑如下：</p>
     </div>
 
+    <div class="flowchart-panel">
+      <div class="flowchart-legend">
+        <div class="legend-items">
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--accent);"></span>主控调度与引擎门禁脚本</span>
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--cyan);"></span>物理隔离专职子 Agent</span>
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--purple);"></span>全程横切项目记忆 / Hook 注入</span>
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--amber);"></span>分流判断与条件专线</span>
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--red);"></span>拦截熔断 / 打回返工回路</span>
+          <span class="legend-item"><span class="legend-swatch" style="background: var(--green);"></span>双盲签章放行与 PR 交付</span>
+        </div>
+        <span class="mono" style="font-size: 11.5px;">Flowchart Topology · Jira → Zero-Defect PR</span>
+      </div>
+
+      <div class="flowchart-scroll">
+        <svg class="flowchart-svg" viewBox="0 0 1080 1190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Jira-Pilot 全链路闭环流程图">
+          <defs>
+            <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" />
+            </marker>
+            <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--amber)" />
+            </marker>
+            <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--red)" />
+            </marker>
+            <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--purple)" />
+            </marker>
+            <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--green)" />
+            </marker>
+          </defs>
+
+          <!-- ==========================================
+               LEFT SIDEBAR: CROSS-CUTTING MEMORY & HOOKS
+               ========================================== -->
+          <rect x="20" y="156" width="204" height="924" rx="12" fill="var(--bg-subtle)" stroke="var(--purple)" stroke-width="1.5" stroke-dasharray="6 4" />
+          <text x="122" y="182" text-anchor="middle" fill="var(--purple)" font-size="12.5" font-weight="800">⚡ 全程横切护航底座</text>
+          <text x="122" y="200" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5" class="mono-svg">Hooks + memory-engine</text>
+
+          <!-- Memory Timing 1 & 2 -->
+          <rect x="34" y="220" width="176" height="82" rx="8" fill="var(--surface-raised)" stroke="var(--border-accent)" stroke-width="1" />
+          <text x="122" y="242" text-anchor="middle" fill="var(--purple)" font-size="11.5" font-weight="700" class="mono-svg">Timing 1 &amp; 2</text>
+          <text x="122" y="262" text-anchor="middle" fill="var(--text-primary)" font-size="12" font-weight="600">启动挂载 &lt;=200 行索引</text>
+          <text x="122" y="281" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">提问按需召回模块记忆卡</text>
+          <path d="M 210 261 L 257 261" stroke="var(--purple)" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-purple)" />
+
+          <!-- Memory Timing 3 -->
+          <rect x="34" y="544" width="176" height="92" rx="8" fill="var(--surface-raised)" stroke="var(--border-accent)" stroke-width="1" />
+          <text x="122" y="566" text-anchor="middle" fill="var(--purple)" font-size="11.5" font-weight="700" class="mono-svg">Timing 3 · Pre/PostTool</text>
+          <text x="122" y="586" text-anchor="middle" fill="var(--text-primary)" font-size="12" font-weight="600">0-Token 距离路径执法</text>
+          <text x="122" y="605" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">禁改路径阻断并提示脚本</text>
+          <text x="122" y="622" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">读文件紧贴注入目录规范</text>
+          <path d="M 210 582 L 302 582" stroke="var(--purple)" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-purple)" />
+
+          <!-- Stage 3b Freeze & Log Compaction Hook -->
+          <rect x="34" y="704" width="176" height="84" rx="8" fill="var(--surface-raised)" stroke="var(--border-accent)" stroke-width="1" />
+          <text x="122" y="726" text-anchor="middle" fill="var(--purple)" font-size="11.5" font-weight="700" class="mono-svg">Freeze &amp; Log Guard</text>
+          <text x="122" y="746" text-anchor="middle" fill="var(--text-primary)" font-size="12" font-weight="600">写测字节锁 + 日志折叠</text>
+          <text x="122" y="765" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">防篡改生产文件与日志膨胀</text>
+          <path d="M 210 742 L 302 742" stroke="var(--purple)" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-purple)" />
+
+          <!-- Memory Timing 4 & 5 -->
+          <rect x="34" y="866" width="176" height="90" rx="8" fill="var(--surface-raised)" stroke="var(--border-accent)" stroke-width="1" />
+          <text x="122" y="888" text-anchor="middle" fill="var(--purple)" font-size="11.5" font-weight="700" class="mono-svg">Timing 4 &amp; 5</text>
+          <text x="122" y="908" text-anchor="middle" fill="var(--text-primary)" font-size="12" font-weight="600">跨压缩免失忆 &amp; 终审</text>
+          <text x="122" y="927" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">Compact 重锚定活跃约束</text>
+          <text x="122" y="944" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">核验伴随文件与脚本凭证</text>
+          <path d="M 210 894 L 322 894" stroke="var(--purple)" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-purple)" />
+
+          <!-- ==========================================
+               TOP ENTRY & COORDINATOR
+               ========================================== -->
+          <rect x="360" y="16" width="500" height="44" rx="22" fill="var(--surface-raised)" stroke="var(--border-accent)" stroke-width="1.5" />
+          <text x="610" y="43" text-anchor="middle" fill="var(--text-primary)" font-size="13.5" font-weight="700">用户输入：Jira 链接 / 单号（可选附 Figma 设计稿链接）</text>
+
+          <path d="M 610 60 L 610 84" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#arr-blue)" />
+
+          <rect x="320" y="86" width="580" height="52" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.8" />
+          <text x="610" y="108" text-anchor="middle" fill="var(--accent-strong)" font-size="13.5" font-weight="800" class="mono-svg">主控调度器 Coordinator (jira-pilot.agent.md)</text>
+          <text x="610" y="127" text-anchor="middle" fill="var(--text-secondary)" font-size="12">只管状态机路由与门禁裁决 · 物理禁止直接改代码或跑重型构建（主窗口零膨胀）</text>
+
+          <path d="M 610 138 L 610 162" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#arr-blue)" />
+
+          <!-- ==========================================
+               SUBGRAPH STAGE 1: SCOUTING, TRIAGE & LOCK
+               ========================================== -->
+          <rect x="260" y="164" width="700" height="236" rx="12" fill="var(--bg-subtle)" stroke="var(--border-accent)" stroke-width="1.4" />
+          <text x="280" y="186" fill="var(--accent)" font-size="12" font-weight="800" class="mono-svg">STAGE 1 · 只读探路、无文档选标杆与验收锁题</text>
+
+          <!-- Scout Node -->
+          <rect x="284" y="198" width="406" height="62" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.4" />
+          <text x="487" y="220" text-anchor="middle" fill="var(--cyan)" font-size="12.5" font-weight="800" class="mono-svg">只读子代理 Jira-Scout + jira-fetch.mjs</text>
+          <text x="487" y="239" text-anchor="middle" fill="var(--text-primary)" font-size="12">拉取正文与全量评论时间线 · 扫描爆炸半径</text>
+          <text x="487" y="254" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">pick-golden-refs：提权近 6 个月标杆对，标记 &gt;18m Legacy 禁抄</text>
+
+          <path d="M 487 260 L 487 282" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
+
+          <!-- Decision Gate 0: Ambiguity -->
+          <polygon points="487,284 612,306 487,328 362,306" fill="var(--amber-soft)" stroke="var(--amber)" stroke-width="1.5" />
+          <text x="487" y="310" text-anchor="middle" fill="var(--amber)" font-size="12" font-weight="800">需求有歧义或冲突 ?</text>
+
+          <!-- Branch Right: Stop & Ask User -->
+          <path d="M 612 306 L 710 306" stroke="var(--red)" stroke-width="1.6" fill="none" marker-end="url(#arr-red)" />
+          <text x="661" y="298" text-anchor="middle" fill="var(--red)" font-size="11.5" font-weight="700">有盲区</text>
+
+          <rect x="714" y="277" width="228" height="58" rx="8" fill="var(--red-soft)" stroke="var(--red)" stroke-width="1.4" />
+          <text x="828" y="301" text-anchor="middle" fill="var(--red)" font-size="12.5" font-weight="800">🛑 0 文件改动停机追问</text>
+          <text x="828" y="321" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">向开发者澄清冲突，绝不瞎猜硬写</text>
+
+          <!-- Loop from Stop & Ask back to Scout -->
+          <path d="M 828 277 L 828 229 L 693 229" stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-amber)" />
+          <text x="772" y="221" text-anchor="middle" fill="var(--amber)" font-size="11">确认后继续</text>
+
+          <!-- Branch Down: Contract Lock -->
+          <path d="M 487 328 L 487 346" stroke="var(--green)" stroke-width="1.6" fill="none" marker-end="url(#arr-green)" />
+          <text x="454" y="342" text-anchor="end" fill="var(--green)" font-size="11.5" font-weight="700">清晰无冲突</text>
+
+          <rect x="284" y="348" width="658" height="40" rx="8" fill="var(--surface-raised)" stroke="var(--accent)" stroke-width="1.3" />
+          <text x="613" y="372" text-anchor="middle" fill="var(--text-primary)" font-size="12.5" font-weight="700">
+            契约立约 feature-list.mjs (--mode=init)：拆解结构化验收表 feature_list.json + 写入 SHA-256 题目哈希锁
+          </text>
+
+          <!-- ==========================================
+               STAGE 2: TASK TYPE ROUTING FORK
+               ========================================== -->
+          <path d="M 610 388 L 610 414" stroke="var(--accent)" stroke-width="1.8" fill="none" />
+          <path d="M 380 414 L 840 414" stroke="var(--amber)" stroke-width="1.6" fill="none" />
+          <path d="M 380 414 L 380 432" stroke="var(--amber)" stroke-width="1.6" fill="none" marker-end="url(#arr-amber)" />
+          <path d="M 610 414 L 610 432" stroke="var(--amber)" stroke-width="1.6" fill="none" marker-end="url(#arr-amber)" />
+          <path d="M 840 414 L 840 432" stroke="var(--amber)" stroke-width="1.6" fill="none" marker-end="url(#arr-amber)" />
+
+          <!-- Left Route: Bug Scientific RED Loop -->
+          <rect x="272" y="434" width="216" height="58" rx="8" fill="var(--surface-raised)" stroke="var(--amber)" stroke-width="1.4" />
+          <text x="380" y="456" text-anchor="middle" fill="var(--amber)" font-size="12" font-weight="800">🐞 Bug 修复专线</text>
+          <text x="380" y="474" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">独立子代理先跑出必红复现 (RED)</text>
+          <text x="380" y="488" text-anchor="middle" fill="var(--text-muted)" font-size="11">无 RED 失败物理锁死生产源码</text>
+
+          <!-- Center Route: Feature / OOP Shaping -->
+          <rect x="502" y="434" width="216" height="58" rx="8" fill="var(--surface-raised)" stroke="var(--accent)" stroke-width="1.4" />
+          <text x="610" y="456" text-anchor="middle" fill="var(--accent-strong)" font-size="12" font-weight="800">🧩 新功能 / 存量改造</text>
+          <text x="610" y="474" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">深模块 OOP 定型与锁测试接缝</text>
+          <text x="610" y="488" text-anchor="middle" fill="var(--text-muted)" font-size="11">共享契约只增不破 · 最小改动面</text>
+
+          <!-- Right Route: Figma Zero-Vision UI -->
+          <rect x="732" y="434" width="216" height="58" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.4" />
+          <text x="840" y="456" text-anchor="middle" fill="var(--cyan)" font-size="12" font-weight="800">🎨 含 Figma UI 专线</text>
+          <text x="840" y="474" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">figma-to-ui 零视觉确定性提取</text>
+          <text x="840" y="488" text-anchor="middle" fill="var(--text-muted)" font-size="11">搭配仓外独立快照桥比对闭环</text>
+
+          <!-- Merge 3 routes into Stage 3 -->
+          <path d="M 380 492 L 380 506 L 840 506 L 840 492" stroke="var(--accent)" stroke-width="1.5" fill="none" />
+          <path d="M 610 492 L 610 522" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#arr-blue)" />
+
+          <!-- ==========================================
+               SUBGRAPH STAGE 3: PHYSICAL IMPL / TEST SPLIT
+               ========================================== -->
+          <rect x="260" y="524" width="700" height="284" rx="12" fill="var(--bg-subtle)" stroke="var(--border-accent)" stroke-width="1.4" />
+          <text x="280" y="546" fill="var(--accent)" font-size="12" font-weight="800" class="mono-svg">STAGE 3 · 生产实现与独立验证物理拆步（根治为写单测篡改生产构造函数）</text>
+
+          <!-- Stage 3a: Impl-Worker -->
+          <rect x="306" y="558" width="608" height="58" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.5" />
+          <text x="610" y="580" text-anchor="middle" fill="var(--cyan)" font-size="13" font-weight="800" class="mono-svg">Stage 3a · 业务编码子代理 Impl-Worker（独立写生产会话）</text>
+          <text x="610" y="600" text-anchor="middle" fill="var(--text-secondary)" font-size="12">严格对齐黄金参考分层与资源规范 · 同步跨模块消费方 · 禁写测试文件 · 禁顺手删改无关旧代码</text>
+
+          <path d="M 610 616 L 610 636" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
+
+          <!-- Post-Impl SHA-256 Lock Script -->
+          <rect x="306" y="638" width="608" height="50" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.4" />
+          <text x="610" y="659" text-anchor="middle" fill="var(--accent-strong)" font-size="12.5" font-weight="800" class="mono-svg">门禁脚本 signature-and-quality-gate.mjs (--mode=post-impl)</text>
+          <text x="610" y="677" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">扫除调试探针/后门注解 + 拍下全仓非测试生产文件 SHA-256 字节冻结锁 (prod-files-lock.json)</text>
+
+          <path d="M 610 688 L 610 708" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
+
+          <!-- Stage 3b: Test-Worker -->
+          <rect x="306" y="710" width="608" height="64" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.5" />
+          <text x="610" y="732" text-anchor="middle" fill="var(--cyan)" font-size="13" font-weight="800" class="mono-svg">Stage 3b · 独立验证子代理 Test-Worker（全新隔离会话 + Hook 字节硬锁）</text>
+          <text x="610" y="751" text-anchor="middle" fill="var(--text-primary)" font-size="12">生产文件触碰 1 字节即阻断并原样回滚 · 编写独立行为测试并跑通回归构建</text>
+          <text x="610" y="767" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">逐项验证通过后调用 feature-list.mjs (--mode=pass) 更新验收状态</text>
+
+          <!-- Feedback Loop 1: Test-Worker discovers real prod bug -> back to Impl-Worker -->
+          <path d="M 914 742 L 992 742 L 992 587 L 917 587" stroke="var(--purple)" stroke-width="1.6" stroke-dasharray="5 3" fill="none" marker-end="url(#arr-purple)" />
+          <rect x="930" y="646" width="118" height="36" rx="6" fill="var(--surface)" stroke="var(--purple)" stroke-width="1" />
+          <text x="989" y="661" text-anchor="middle" fill="var(--purple)" font-size="10.5" font-weight="700">打回回路 1</text>
+          <text x="989" y="675" text-anchor="middle" fill="var(--text-secondary)" font-size="10.5">真缺陷回退重锁</text>
+
+          <path d="M 610 774 L 610 826" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#arr-blue)" />
+
+          <!-- ==========================================
+               SUBGRAPH STAGE 4: DUAL-AXIS BLIND REVIEW
+               ========================================== -->
+          <rect x="260" y="828" width="700" height="252" rx="12" fill="var(--bg-subtle)" stroke="var(--border-accent)" stroke-width="1.4" />
+          <text x="280" y="850" fill="var(--accent)" font-size="12" font-weight="800" class="mono-svg">STAGE 4 · 静态终审扫描 + 并行双轴独立盲审（隔离开发借口，一票否决）</text>
+
+          <!-- Final Diff Audit Script -->
+          <rect x="324" y="864" width="572" height="46" rx="8" fill="var(--surface-raised)" stroke="var(--accent)" stroke-width="1.3" />
+          <text x="610" y="884" text-anchor="middle" fill="var(--accent-strong)" font-size="12.5" font-weight="800" class="mono-svg">终审脚本 final-diff-audit.mjs</text>
+          <text x="610" y="901" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">核验团队记忆伴随文件 · 拦截 [DEBUG-*]/后门残留/未跟踪脏文件 · 提取旧防护删除线索</text>
+
+          <!-- Fork into Parallel Blind Reviewers -->
+          <path d="M 610 910 L 610 922" stroke="var(--accent)" stroke-width="1.6" fill="none" />
+          <path d="M 442 922 L 778 922" stroke="var(--accent)" stroke-width="1.6" fill="none" />
+          <path d="M 442 922 L 442 936" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
+          <path d="M 778 922 L 778 936" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
+
+          <!-- Blind Reviewer A: Spec -->
+          <rect x="284" y="938" width="314" height="72" rx="8" fill="var(--surface-raised)" stroke="var(--amber)" stroke-width="1.5" />
+          <text x="441" y="959" text-anchor="middle" fill="var(--amber)" font-size="12.5" font-weight="800" class="mono-svg">只读盲审 A：Spec-Reviewer</text>
+          <text x="441" y="978" text-anchor="middle" fill="var(--text-primary)" font-size="11.5">对照原始 Jira+评论逐条核查漏做与越界</text>
+          <text x="441" y="995" text-anchor="middle" fill="var(--text-secondary)" font-size="11">严审旧防护删除 · 未达标直接撤回 passes</text>
+
+          <!-- Blind Reviewer B: Standards -->
+          <rect x="622" y="938" width="314" height="72" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.5" />
+          <text x="779" y="959" text-anchor="middle" fill="var(--cyan)" font-size="12.5" font-weight="800" class="mono-svg">只读盲审 B：Standards-Reviewer</text>
+          <text x="779" y="978" text-anchor="middle" fill="var(--text-primary)" font-size="11.5">对照本仓黄金参考核查本地习惯与资源规范</text>
+          <text x="779" y="995" text-anchor="middle" fill="var(--text-secondary)" font-size="11">审查面向对象深度模块与测试真实有效性</text>
+
+          <!-- Join into Signoff Gate -->
+          <path d="M 441 1010 L 441 1022 L 779 1022 L 779 1010" stroke="var(--accent)" stroke-width="1.5" fill="none" />
+          <path d="M 610 1022 L 610 1032" stroke="var(--accent)" stroke-width="1.6" fill="none" />
+
+          <rect x="424" y="1032" width="372" height="36" rx="18" fill="var(--green-soft)" stroke="var(--green)" stroke-width="1.5" />
+          <text x="610" y="1055" text-anchor="middle" fill="var(--green)" font-size="12" font-weight="800">双轴同时 PASS 并写入当前 Diff 指纹签章 ?</text>
+
+          <!-- Feedback Loop 2: Either Reviewer FAIL -> back up outer right lane to Stage 3 -->
+          <path d="M 796 1050 L 1060 1050 L 1060 572 L 917 572" stroke="var(--red)" stroke-width="1.7" fill="none" marker-end="url(#arr-red)" />
+          <rect x="966" y="802" width="108" height="48" rx="6" fill="var(--surface)" stroke="var(--red)" stroke-width="1.2" />
+          <text x="1020" y="820" text-anchor="middle" fill="var(--red)" font-size="10.5" font-weight="800">打回回路 2 (FAIL)</text>
+          <text x="1020" y="834" text-anchor="middle" fill="var(--text-secondary)" font-size="10">代码重改旧签章</text>
+          <text x="1020" y="846" text-anchor="middle" fill="var(--text-secondary)" font-size="10">指纹自动失效重审</text>
+
+          <!-- ==========================================
+               STAGE 5: OPEN-PR DELIVERY
+               ========================================== -->
+          <path d="M 610 1068 L 610 1108" stroke="var(--green)" stroke-width="2" fill="none" marker-end="url(#arr-green)" />
+          <text x="622" y="1096" fill="var(--green)" font-size="11.5" font-weight="800">全绿放行</text>
+
+          <rect x="306" y="1110" width="608" height="62" rx="10" fill="var(--green-soft)" stroke="var(--green)" stroke-width="2" />
+          <text x="610" y="1135" text-anchor="middle" fill="var(--green)" font-size="14" font-weight="800" class="mono-svg">Stage 5 · 发布门禁 open-pr.mjs → 产出生产级 Pull Request</text>
+          <text x="610" y="1156" text-anchor="middle" fill="var(--text-primary)" font-size="12">强校验全部验收项完成 + 双轴最新 git diff 指纹签章 → 自动切特性分支推送并生成无 AI 腔工程简报 PR</text>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Concise Stage IO Summary Card -->
     <div class="skeleton-board">
-      <!-- Lifecycle Hook Guardrail Rail -->
-      <div class="hook-rail">
-        <div class="hook-rail-title mono">
-          <span>⚡ 全程横切护航层：双端统一 Hook / Plugin 拦截底座（VS Code Hooks &amp; OpenCode Plugin）</span>
-        </div>
-        <div class="hook-tags mono">
-          <span class="hook-tag">① SessionStart 挂载记忆索引</span>
-          <span class="hook-tag">② PromptSubmit 按需召回 + Bug锁激活</span>
-          <span class="hook-tag">③ PreToolUse 写测分舱 / 字节冻结 / 禁改文件阻断</span>
-          <span class="hook-tag">④ PostToolUse 路径规范提醒 + 构建日志折叠</span>
-          <span class="hook-tag">⑤ PreCommit &amp; Stop 伴随产物审计</span>
-        </div>
+      <div class="board-caption">
+        <span>各阶段底层引擎脚本与仓外状态工件对照清单</span>
+        <span class="mono" style="font-size: 12px; color: var(--text-muted); font-weight: 500;">全部落盘于 ~/.agent-workflow/runs/ · 业务仓 0 污染</span>
       </div>
-
-      <!-- Root Coordinator Spine -->
-      <div class="coord-spine">
-        <div class="coord-spine-left mono">
-          <span>🎯 顶层调度主干：Root Coordinator（主会话状态机）</span>
-        </div>
-        <div class="coord-spine-right">
-          硬约束：主会话<strong>物理禁止</strong>直接调编辑工具改代码、禁止直接跑重型编译、读仓内文件上限 3 个 → 彻底杜绝主上下文膨胀失忆
-        </div>
-      </div>
-
-      <!-- 6-Node Execution Spine -->
       <div class="spine-steps">
-
-        <!-- NODE 1 -->
         <div class="spine-row">
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 01</span>
-            <span class="spine-stage-name">需求准入<br>与歧义熔断</span>
-            <span class="spine-stage-role mono">Jira-Scout (只读)</span>
+            <span class="spine-stage-name">探路与判歧</span>
+            <span class="spine-stage-role mono">Jira-Scout</span>
           </div>
           <div class="spine-main">
-            <div class="spine-actions">
-              <strong>拉单与全量评论时间线合并：</strong>拉取 Jira 正文、验收条件与全部评论（识别后期评论对早期方案的覆盖修改），初探代码仓目录并自动匹配仓外项目记忆。
-            </div>
-            <div class="branch-strip">
-              <span class="branch-pill stop">🛑 <strong>分支 A（歧义熔断）：</strong>正文与评论冲突或关键边界缺失 → <strong>0 文件改动停机</strong>向开发者提问确认</span>
-              <span class="branch-pill route">🔀 <strong>分支 B（工单定型）：</strong>自动识别 <strong>Bug 单</strong>（激活先复现状态锁） / <strong>常规 Feature</strong> / <strong>含 Figma UI 单</strong></span>
-            </div>
+            <strong>合并评论时间线 + 黄金参考分拣：</strong>自动识别后期评论对早期需求的推翻修正；提取近 6 个月活跃配对代码为标杆，发现歧义立即 0 改动停机提问。
           </div>
           <div class="spine-io">
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">jira-fetch.mjs</span></div>
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">memory-engine.mjs</span></div>
-            <div class="io-line"><span class="io-tag file mono">产物</span><span class="mono">jira-context.json</span></div>
-            <div class="io-line"><span class="io-tag file mono">状态</span><span class="mono">bug-red-state.json</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">jira-fetch / pick-golden-refs</span></div>
+            <div class="io-line"><span class="io-tag file mono">工件</span><span class="mono">jira-context.json</span></div>
           </div>
         </div>
 
-        <div class="spine-connector mono">↓ 需求无歧义，进入架构探测与契约锁定</div>
-
-        <!-- NODE 2 -->
         <div class="spine-row">
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 02</span>
-            <span class="spine-stage-name">黄金参考探测<br>与验收锁题</span>
-            <span class="spine-stage-role mono">Coordinator + 脚本</span>
+            <span class="spine-stage-name">立约与分流</span>
+            <span class="spine-stage-role mono">Coordinator</span>
           </div>
           <div class="spine-main">
-            <div class="spine-actions">
-              <strong>零文档摸清本地架构 + 冻结验收考卷：</strong>扫描目标模块 Git 历史，提取近 6 个月活跃的“生产代码 + 测试”配对作为唯一模仿标杆（拉黑 &gt;18 个月陈旧代码）；同时将所有需求点（含评论补充）拆解为结构化验收表，全部初始化为待通过状态并写入 SHA-256 题目哈希锁。
-            </div>
+            <strong>锁定不可篡改考卷 + 专线路由：</strong>初始化结构化验收表并写入 SHA-256 题目哈希锁；按工单性质分流至 Bug 先复现专线、常规深模块线或 Figma 零视觉还原线。
           </div>
           <div class="spine-io">
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">pick-golden-refs.mjs</span></div>
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">feature-list.mjs --mode=init</span></div>
-            <div class="io-line"><span class="io-tag file mono">产物</span><span class="mono">feature_list.json</span></div>
-            <div class="io-line"><span class="io-tag file mono">锁题</span><span class="mono">feature_list.lock.json</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">feature-list.mjs (--mode=init)</span></div>
+            <div class="io-line"><span class="io-tag file mono">工件</span><span class="mono">feature_list.lock.json</span></div>
           </div>
         </div>
 
-        <div class="spine-connector mono">↓ 下发黄金参考路径与锁题清单，开启写/测分舱执行</div>
-
-        <!-- NODE 3 -->
         <div class="spine-row">
           <div class="spine-stage-badge">
-            <span class="spine-stage-code mono">STAGE 03a</span>
-            <span class="spine-stage-name">内聚生产实现<br>与字节快照加锁</span>
-            <span class="spine-stage-role mono">Impl-Worker (独立写)</span>
+            <span class="spine-stage-code mono">STAGE 03a/b</span>
+            <span class="spine-stage-name">实现与冻结验证</span>
+            <span class="spine-stage-role mono">Impl / Test 分舱</span>
           </div>
           <div class="spine-main">
-            <div class="spine-actions">
-              <strong>模仿近期标杆完成业务实现：</strong>全新 <span class="mono">Impl-Worker</span> 子 Agent 按本地分层、面向对象内聚边界与资源规范编写生产代码（严禁触碰测试目录），同步扫描修改共享接口/SQL 的全仓下游消费方；完成后立即对全仓非测试文件生成 SHA-256 字节冻结快照。
-            </div>
-            <div class="branch-strip">
-              <span class="branch-pill route">🐞 <strong>Bug 前置分支：</strong>必须先由独立子 Agent 编写复现用例并跑出失败记录（<strong>RED</strong>），才解锁本阶段生产代码写权限</span>
-              <span class="branch-pill route">🎨 <strong>Figma UI 分支：</strong>调用 <span class="mono">figma-to-ui</span> 零视觉模型确定性还原 + 仓外独立快照桥比对</span>
-            </div>
+            <strong>物理隔离与字节级只读保护：</strong>生产编码完成后立即对全仓非测试文件拍下 SHA-256 快照锁；全新验证子会话触碰生产文件 1 字节即阻断回滚。
           </div>
           <div class="spine-io">
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">signature-and-quality-gate --mode=post-impl</span></div>
-            <div class="io-line"><span class="io-tag script mono">可选</span><span class="mono">legacy-compose-snapshot.mjs</span></div>
-            <div class="io-line"><span class="io-tag file mono">冻结锁</span><span class="mono">prod-files-lock.json</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">signature-and-quality-gate.mjs</span></div>
+            <div class="io-line"><span class="io-tag file mono">工件</span><span class="mono">prod-files-lock.json</span></div>
           </div>
         </div>
 
-        <div class="spine-connector mono">↓ 生产文件进入 SHA-256 只读冻结态，切换全新验证子 Agent</div>
-
-        <!-- NODE 4 -->
         <div class="spine-row">
           <div class="spine-stage-badge">
-            <span class="spine-stage-code mono">STAGE 03b</span>
-            <span class="spine-stage-name">冻结态独立验证<br>与构建回归</span>
-            <span class="spine-stage-role mono">Test-Worker (独立测)</span>
+            <span class="spine-stage-code mono">STAGE 04/05</span>
+            <span class="spine-stage-name">双盲审与发 PR</span>
+            <span class="spine-stage-role mono">Spec ∥ Standards</span>
           </div>
           <div class="spine-main">
-            <div class="spine-actions">
-              <strong>无实现偏见的独立验证：</strong>拉起<strong>全新的</strong> <span class="mono">Test-Worker</span> 子 Agent（与写生产代码的子 Agent 物理隔离），在生产文件完全锁死的前提下按仓库既有规范补齐验证代码、跑通编译与回归构建，并逐条核销 <span class="mono">feature_list.json</span>。
-            </div>
-            <div class="branch-strip">
-              <span class="branch-pill stop">🔒 <strong>防篡改硬拦截：</strong>若试图为方便 Mock 偷改任何生产文件 1 字节，工具层当场阻断并字节级还原</span>
-              <span class="branch-pill loop">↩ <strong>打回回路 1：</strong>若发现生产逻辑确有缺陷，上报 Coordinator 显式回退 Stage 03a 修复后重新加锁再验</span>
-            </div>
+            <strong>指纹绑定双签章交付：</strong>两路只读盲审分别把关需求完整性与本地架构质量，任一不通过自动撤回并打回返工；双轴签章哈希匹配当前最新 Diff 方可创建 PR。
           </div>
           <div class="spine-io">
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">signature-and-quality-gate --mode=guard-test / unlock</span></div>
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">feature-list.mjs --mode=pass</span></div>
-            <div class="io-line"><span class="io-tag file mono">更新</span><span class="mono">feature_list.json (passes)</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">final-diff-audit / open-pr.mjs</span></div>
+            <div class="io-line"><span class="io-tag file mono">工件</span><span class="mono">review_signoff.{spec,standards}</span></div>
           </div>
         </div>
-
-        <div class="spine-connector mono">↓ 构建回归通过，并行拉起两个只读盲审子 Agent</div>
-
-        <!-- NODE 5 -->
-        <div class="spine-row">
-          <div class="spine-stage-badge">
-            <span class="spine-stage-code mono">STAGE 04</span>
-            <span class="spine-stage-name">双轴并行<br>独立盲审签章</span>
-            <span class="spine-stage-role mono">Spec + Standards 双盲</span>
-          </div>
-          <div class="spine-main">
-            <div class="spine-actions">
-              <strong>剥离开发借口的交叉审判：</strong>并行启动两个全新只读子 Agent —— <strong>Spec-Reviewer</strong> 只对照原始 Jira、全量评论与真实 <span class="mono">git diff</span> 核查每条验收项与被删旧防护；<strong>Standards-Reviewer</strong> 对照阶段 2 黄金参考核查本地规范一致性、模块内聚度与测试有效性。
-            </div>
-            <div class="branch-strip">
-              <span class="branch-pill loop">↩ <strong>打回回路 2（一票否决）：</strong>任一轴未通过（Spec 可直接将未达标项撤回未完成状态）→ 回退定向返工；代码一改旧签章指纹自动失效，必须重审</span>
-              <span class="branch-pill pass">✔ <strong>双轴通过：</strong>各自写入绑定当前仓库 <span class="mono">diffFingerprint</span> 的电子签章</span>
-            </div>
-          </div>
-          <div class="spine-io">
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">feature-list.mjs --mode=review</span></div>
-            <div class="io-line"><span class="io-tag file mono">签章 A</span><span class="mono">review_signoff.spec.json</span></div>
-            <div class="io-line"><span class="io-tag file mono">签章 B</span><span class="mono">review_signoff.standards.json</span></div>
-          </div>
-        </div>
-
-        <div class="spine-connector mono">↓ 双轴签章齐备且指纹匹配，进入终审与自动发 PR</div>
-
-        <!-- NODE 6 -->
-        <div class="spine-row">
-          <div class="spine-stage-badge">
-            <span class="spine-stage-code mono">STAGE 05</span>
-            <span class="spine-stage-name">终审门禁核验<br>与自动化提 PR</span>
-            <span class="spine-stage-role mono">Final Audit + Publisher</span>
-          </div>
-          <div class="spine-main">
-            <div class="spine-actions">
-              <strong>多重指纹核验后自动交付：</strong>复核团队项目记忆伴随文件（如 CHANGELOG、同步脚本执行凭证）、确认无残留 <span class="mono">[DEBUG-*]</span> / 测试后门 / 未跟踪临时文件、校验 <span class="mono">feature_list.json</span> 全部完成且双轴签章哈希与当前工作树完全一致后，自动切特性分支推送并创建结构化 PR。
-            </div>
-          </div>
-          <div class="spine-io">
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">final-diff-audit.mjs</span></div>
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">open-pr.mjs</span></div>
-            <div class="io-line"><span class="io-tag file mono">交付</span><span class="mono">GitHub / GHE Pull Request</span></div>
-          </div>
-        </div>
-
       </div>
     </div>
   </section>
@@ -1214,7 +1297,7 @@
     <div class="sec-header">
       <div class="sec-eyebrow mono">03 / Core Production Advantages</div>
       <h2>这套流程骨架解决的四大生产级痛点</h2>
-      <p>上述骨架中的每一个节点，都精准针对传统 AI 写代码在企业存量生产仓库中最容易引发返工与线上隐患的四大短板：</p>
+      <p>流程图中每一个关键分叉与锁机制，都精准针对传统 AI 写代码在企业存量生产仓库中最容易引发返工与线上隐患的四大短板：</p>
     </div>
 
     <div class="vs-list">
@@ -1226,7 +1309,7 @@
         </div>
         <div class="vs-mid mono">→</div>
         <div class="vs-box sol">
-          <span class="vs-badge mono">骨架对应 · Stage 02 黄金参考 + Stage 04 旧防护盲审</span>
+          <span class="vs-badge mono">流程图对应 · Stage 1 黄金参考 + Stage 4 旧防护盲审</span>
           <h4>代码即唯一真理：自动锚定近 6 个月活跃标杆，严查旧防护删除</h4>
           <p>无需人工写文档指定参考谁，Git 活跃度自动筛选近期优质配对代码作为模板；任何删除旧条件分支/异常捕获的改动自动提取交由盲审员核验。</p>
         </div>
@@ -1240,9 +1323,9 @@
         </div>
         <div class="vs-mid mono">→</div>
         <div class="vs-box sol">
-          <span class="vs-badge mono">骨架对应 · Stage 03a/03b 物理分舱 + SHA-256 字节锁</span>
+          <span class="vs-badge mono">流程图对应 · Stage 3a/3b 物理分舱 + SHA-256 字节锁</span>
           <h4>实现与验证彻底分家，验证期间生产代码字节级只读</h4>
-          <p>从物理层面切断“改生产代码迁就验证”的捷径，倒逼业务代码在 Stage 03a 保持清晰内聚的领域接口，Stage 03b 只能通过真实公开契约调用。</p>
+          <p>从物理层面切断“改生产代码迁就验证”的捷径，倒逼业务代码在 Stage 3a 保持清晰内聚的领域接口，Stage 3b 只能通过真实公开契约调用。</p>
         </div>
       </div>
 
@@ -1254,7 +1337,7 @@
         </div>
         <div class="vs-mid mono">→</div>
         <div class="vs-box sol">
-          <span class="vs-badge mono">骨架对应 · 全程横切护航层（仓外分层项目记忆）</span>
+          <span class="vs-badge mono">流程图对应 · 左侧横切底座（仓外分层项目记忆）</span>
           <h4>使用者口头交代一次，按文件路径在 5 个时机精准拦截与提醒</h4>
           <p>零业务仓文件污染；任意子 Agent 一旦触碰受保护文件，工具层当场拒绝手改并直接提示正确的同步脚本命令，收口阶段再做伴随文件核查。</p>
         </div>
@@ -1268,7 +1351,7 @@
         </div>
         <div class="vs-mid mono">→</div>
         <div class="vs-box sol">
-          <span class="vs-badge mono">骨架对应 · Stage 02 锁题考卷 + Stage 04/05 双盲指纹签章</span>
+          <span class="vs-badge mono">流程图对应 · Stage 1 锁题考卷 + Stage 4 双盲指纹签章</span>
           <h4>不可删改验收表 + 双轴独立盲审一票否决</h4>
           <p>验收考卷提前哈希锁死；两个只读盲审子 Agent 分别独立把关“需求有没有漏做”与“代码符不符合本仓规范”，签章与最新 Diff 哈希强绑定。</p>
         </div>
@@ -1347,7 +1430,7 @@
         <div class="gate-item">
           <div class="gate-num mono">3</div>
           <div class="gate-body">
-            <strong>Stage 03b 生产文件 SHA-256 字节级冻结</strong>
+            <strong>Stage 3b 生产文件 SHA-256 字节级冻结</strong>
             <span>验证阶段全仓非测试文件锁定 SHA-256，触碰 1 字节即当场阻断并原样还原。</span>
           </div>
         </div>
@@ -1452,7 +1535,7 @@
               <td class="comp-badge-no">无</td>
               <td class="comp-badge-partial">仅靠提示词软约束</td>
               <td class="comp-badge-partial">仅靠流程约定</td>
-              <td class="comp-badge-yes">✔ Stage 03b 全仓生产文件 SHA-256 字节锁</td>
+              <td class="comp-badge-yes">✔ Stage 3b 全仓生产文件 SHA-256 字节锁</td>
             </tr>
             <tr>
               <td><strong>存量旧代码保护机制</strong></td>
