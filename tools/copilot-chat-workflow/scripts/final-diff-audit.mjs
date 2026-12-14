@@ -70,7 +70,7 @@ export async function runFinalDiffAudit({ repo, base = "main" }) {
     .filter(Boolean);
   const untracked = execSync("git ls-files --others --exclude-standard", { cwd: gitTop, encoding: "utf8" })
     .split(/\r?\n/)
-    .filter((f) => f && !/^(\.audit|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f));
+    .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f));
   const changedFiles = [...new Set([...diffNames, ...untracked])];
 
   const hardFailures = [];

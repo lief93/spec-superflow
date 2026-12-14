@@ -19,6 +19,8 @@ Composes the **`sf-*` atomic skills** with external state & guardrails (`~/.agen
 | **`sf-figma`** / **`sf-test`** | Zero-vision single-screen Figma restoration (`sf-figma`) / behavioral seam tests on real repo stack (`sf-test`) |
 | **`sf-blast-radius`** | Beyond-grep cross-boundary risk analysis proven by running real code |
 | **`sf-review`** / **`sf-interrogate`** | Two-axis parallel blind review (`Spec` + `Standards`) / empirical adversarial stress-testing |
+| **`sf-babysit`** / **`sf-conflict`** | Post-PR review-thread & CI triage (`Conflicts -> Threads -> CI`) / intent-aware Git merge/rebase conflict resolution |
+| **`sf-pickup`** / **`sf-create-verify`** | Safe atomic pause & cold-start session resume via `.audit/` / generate a project-specific live verification driver |
 | **`sf-unslop`** / **`sf-memory`** | Strip AI filler from PR/commit prose (`sf-unslop`) / 5-timing say-once project memory (`sf-memory`) |
 
 ## Non-Negotiable Principles
@@ -37,6 +39,7 @@ Composes the **`sf-*` atomic skills** with external state & guardrails (`~/.agen
 Spawn a **read-only subagent** (`explore` / `readonly: true`) to:
 - Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo <repoRoot> --issue "<ticket-or-urls>"` (supports single or multi-Jira in `combined` 1-PR mode, `separate` multi-PR queue mode, or `auto`, plus whole-repo Figma screen-node inspection) and `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>`. Read all Jira comments chronologically.
 - Apply **`sf-how`** across every affected subsystem (feature, state, data/mock/environment config, dependency manifests, and existing test directories) and **`sf-why`** (`git log --no-merges -n 10 --format="%h %cs %s" --stat` + `git log -p` relative to `HEAD`).
+- **Concept Redundancy Check (Reuse-Before-Invent):** Search the codebase by **domain & infrastructure concept** (not just the ticket's surface phrasing) to verify whether any requested behavior, component, or environment pipeline (such as an existing `rawfile`/mock loader, shared validator, or design-system widget) already exists in the repository. Report where you looked so downstream steps reuse existing implementations rather than reinventing them.
 - If `figmaScreenResolutionRequired: true` (and `FIGMA_TOKEN` is set without `candidateFrames`), run `node ~/.agent-workflow/skills/sf-figma/scripts/figma_fetch.mjs --discover <fileKey> --query "<Jira title>"`.
 - **Gate 1:** If any requirement ambiguity, multi-ticket delivery choice, or unresolved Figma screen `node-id` exists, stop with `0` edits and ask via **`sf-clarify`** (presenting any `candidateFrames`). Once clear, lock the immutable requirement checklist (`"passes": false`):
   ```bash
@@ -54,7 +57,7 @@ Spawn a **read-only subagent** (`explore` / `readonly: true`) to:
 
 ### 3. Delegate Execution & Sequence Verifiable Commits (`sf-sequence` + `sf-figma` + `sf-test`)
 - Cut a clean branch off trunk if still on `main`/`master`/`develop` (`git checkout -b feat/<issue-key-lowercase>` or `fix/<issue-key-lowercase>`).
-- Delegate code-writing to a fresh general subagent with a standalone brief (**file paths, named data shape & organizing structure, existing repo infrastructure to reuse, test suites/seams per `sf-test`, and checkable success criteria**; include **`sf-figma`** when confirmed single-screen Figma URLs are in scope):
+- Delegate code-writing to a fresh general subagent with a standalone brief (**file paths, named data shape & organizing structure, existing repo infrastructure to reuse, explicit `Out of scope` boundaries that MUST NOT be touched, test suites/seams per `sf-test`, and checkable success criteria**; include **`sf-figma`** when confirmed single-screen Figma URLs are in scope):
   - Follow **`sf-sequence`**: core data shape/scaffold first, then feature/UI, then behavioral tests (`sf-test` using only installed repo test packages). Each unit ends in a runnable check; **do not advance until the current unit is green**. Commit liberally as each unit passes, then **rebase into small, ordered commits** that prove themselves to a reviewer (`Bug: failing test -> fix`; `Feature: core types/data wiring -> UI/feature slice -> behavioral tests`).
   - For multi-step or fan-out work, log each completed unit's commit SHA and check result via **`sf-trail`** (`.audit/<issue-key>.tsv`, excluded via `.git/info/exclude`), review `git diff` at each boundary, and spawn a **fresh subagent** for the next sequential step or any fix round.
 
@@ -70,4 +73,4 @@ Spawn a **read-only subagent** (`explore` / `readonly: true`) to:
   ```bash
   node ~/.agent-workflow/scripts/open-pr.mjs --repo <repoRoot> --title "<PR Title>" --body-file "<externalPrBodyFile>"
   ```
-  *(If running a `separate` multi-Jira queue with `remainingQueuedIssues`, advance off clean trunk via `node ~/.agent-workflow/scripts/jira-fetch.mjs --advance-queue --repo <repoRoot>` and repeat Steps 1–5.)*
+  *(If running a `separate` multi-Jira queue with `remainingQueuedIssues`, advance off clean trunk via `node ~/.agent-workflow/scripts/jira-fetch.mjs --advance-queue --repo <repoRoot>` and repeat Steps 1–5. For post-PR review comments or CI failures, use **`sf-babysit`**; to pause mid-run or resume in a new session, use **`sf-pickup`**.)*
