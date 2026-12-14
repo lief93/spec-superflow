@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Jira-Pilot — 企业级零侵入 AI 研发交付引擎</title>
+<title>Jira-Pilot — 企业级 AI 研发工作流整体骨架与优势报告</title>
 <style>
   :root,
   [data-theme="dark"] {
@@ -28,6 +28,8 @@
     --red-soft: rgba(229, 100, 100, 0.13);
     --purple: #9b87f5;
     --purple-soft: rgba(155, 135, 245, 0.14);
+    --cyan: #2dd4bf;
+    --cyan-soft: rgba(45, 212, 191, 0.13);
     --grid-line: rgba(79, 156, 249, 0.035);
     --hero-grad-start: #ffffff;
     --hero-grad-end: #9db2ce;
@@ -56,6 +58,8 @@
     --red-soft: rgba(185, 28, 28, 0.09);
     --purple: #6d28d9;
     --purple-soft: rgba(109, 40, 217, 0.09);
+    --cyan: #0f766e;
+    --cyan-soft: rgba(15, 118, 110, 0.1);
     --grid-line: rgba(29, 108, 224, 0.045);
     --hero-grad-start: #0f172a;
     --hero-grad-end: #2b4c7e;
@@ -63,7 +67,6 @@
   }
 
   * { margin: 0; padding: 0; box-sizing: border-box; }
-
   html { scroll-behavior: smooth; }
 
   body {
@@ -91,21 +94,21 @@
     z-index: 0;
   }
 
-  /* Top Sticky Nav */
+  /* Sticky Topbar */
   .topbar {
     position: sticky;
     top: 0;
     z-index: 50;
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
-    background: color-mix(in srgb, var(--bg) 84%, transparent);
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
     border-bottom: 1px solid var(--border);
   }
 
   .topbar-inner {
-    max-width: 1120px;
+    max-width: 1160px;
     margin: 0 auto;
-    padding: 14px 28px;
+    padding: 13px 28px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -118,7 +121,6 @@
     gap: 10px;
     font-weight: 700;
     font-size: 15px;
-    letter-spacing: -0.2px;
   }
 
   .brand-dot {
@@ -132,7 +134,7 @@
   .nav-links {
     display: flex;
     align-items: center;
-    gap: 22px;
+    gap: 20px;
     font-size: 13px;
   }
 
@@ -142,9 +144,7 @@
     transition: color 0.18s;
   }
 
-  .nav-links a:hover {
-    color: var(--text-primary);
-  }
+  .nav-links a:hover { color: var(--text-primary); }
 
   .theme-btn {
     background: var(--surface);
@@ -157,15 +157,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    transition: background 0.18s, border-color 0.18s;
   }
 
-  .theme-btn:hover {
-    background: var(--surface-hover);
-  }
+  .theme-btn:hover { background: var(--surface-hover); }
 
   .container {
-    max-width: 1120px;
+    max-width: 1160px;
     margin: 0 auto;
     padding: 0 28px;
     position: relative;
@@ -174,17 +171,17 @@
 
   /* Hero */
   .hero {
-    padding: 88px 0 72px;
+    padding: 80px 0 64px;
     text-align: center;
     position: relative;
   }
 
   .hero-glow {
     position: absolute;
-    top: 16px;
+    top: 10px;
     left: 50%;
     transform: translateX(-50%);
-    width: 620px;
+    width: 640px;
     height: 240px;
     background: radial-gradient(ellipse, var(--accent-soft) 0%, transparent 72%);
     pointer-events: none;
@@ -196,7 +193,7 @@
     flex-wrap: wrap;
     justify-content: center;
     gap: 8px;
-    margin-bottom: 26px;
+    margin-bottom: 24px;
   }
 
   .pill {
@@ -218,12 +215,12 @@
   }
 
   .hero h1 {
-    font-size: 52px;
+    font-size: 50px;
     font-weight: 900;
-    letter-spacing: -1.4px;
+    letter-spacing: -1.3px;
     line-height: 1.16;
-    max-width: 880px;
-    margin: 0 auto 22px;
+    max-width: 900px;
+    margin: 0 auto 20px;
     background: linear-gradient(180deg, var(--hero-grad-start) 0%, var(--hero-grad-end) 100%);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
@@ -231,68 +228,23 @@
   }
 
   .hero .subtitle {
-    font-size: 19px;
+    font-size: 18px;
     color: var(--text-secondary);
-    max-width: 760px;
-    margin: 0 auto 44px;
-    font-weight: 400;
+    max-width: 780px;
+    margin: 0 auto 40px;
   }
 
-  /* Flow Banner inside Hero */
-  .hero-flow {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin: 0 auto 48px;
-    max-width: 960px;
-  }
-
-  .flow-chip {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    padding: 10px 16px;
-    border-radius: 8px;
-    font-size: 13px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    box-shadow: var(--shadow-card);
-  }
-
-  .flow-chip.core {
-    border-color: var(--accent);
-    background: var(--surface-raised);
-  }
-
-  .flow-chip .tag {
-    font-size: 11px;
-    padding: 2px 7px;
-    border-radius: 4px;
-    background: var(--accent-soft);
-    color: var(--accent-strong);
-  }
-
-  .flow-arrow {
-    color: var(--accent);
-    font-weight: 700;
-    font-size: 16px;
-  }
-
-  /* KPI Metrics Strip */
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 18px;
-    margin-top: 12px;
+    gap: 16px;
   }
 
   .kpi-card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 24px 20px;
+    padding: 22px 18px;
     text-align: left;
     box-shadow: var(--shadow-card);
     position: relative;
@@ -314,18 +266,16 @@
   .kpi-card.purple::after { background: var(--purple); }
 
   .kpi-num {
-    font-size: 34px;
+    font-size: 32px;
     font-weight: 800;
     line-height: 1.1;
     margin-bottom: 8px;
-    color: var(--text-primary);
   }
 
   .kpi-title {
     font-size: 14px;
     font-weight: 700;
-    margin-bottom: 6px;
-    color: var(--text-primary);
+    margin-bottom: 5px;
   }
 
   .kpi-desc {
@@ -336,13 +286,13 @@
 
   /* Generic Section */
   section {
-    padding: 76px 0;
+    padding: 74px 0;
     border-top: 1px solid var(--border);
   }
 
   .sec-header {
-    max-width: 760px;
-    margin-bottom: 40px;
+    max-width: 820px;
+    margin-bottom: 36px;
   }
 
   .sec-eyebrow {
@@ -355,102 +305,348 @@
   }
 
   .sec-header h2 {
-    font-size: 32px;
+    font-size: 31px;
     font-weight: 800;
-    letter-spacing: -0.6px;
-    margin-bottom: 14px;
-    line-height: 1.25;
+    letter-spacing: -0.5px;
+    margin-bottom: 12px;
+    line-height: 1.26;
   }
 
   .sec-header p {
-    font-size: 16px;
+    font-size: 15.5px;
     color: var(--text-secondary);
   }
 
-  /* Pain vs Solution Paired Matrix */
-  .vs-list {
+  /* =========================================================
+     SECTION 01: END-TO-END WORKFLOW SKELETON TOPOLOGY DIAGRAM
+     ========================================================= */
+  .skeleton-board {
+    background: var(--surface);
+    border: 1px solid var(--border-accent);
+    border-radius: 14px;
+    padding: 28px;
+    box-shadow: var(--shadow-card);
+    position: relative;
+  }
+
+  /* Continuous Top Hook Guardrail Rail */
+  .hook-rail {
+    background: var(--bg-subtle);
+    border: 1px dashed var(--purple);
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 22px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .hook-rail-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--purple);
+  }
+
+  .hook-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .hook-tag {
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 5px;
+    background: var(--purple-soft);
+    color: var(--purple);
+    font-weight: 600;
+  }
+
+  /* Coordinator Spine Banner */
+  .coord-spine {
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .coord-spine-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--accent-strong);
+  }
+
+  .coord-spine-right {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  /* Vertical Spine Stepper inside Skeleton Board */
+  .spine-steps {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 16px;
+    position: relative;
   }
 
-  .vs-row {
+  .spine-row {
     display: grid;
-    grid-template-columns: 1fr 44px 1.15fr;
+    grid-template-columns: 128px 1fr 250px;
+    gap: 16px;
     align-items: stretch;
-    gap: 14px;
-  }
-
-  .vs-box {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 22px 24px;
-  }
-
-  .vs-box.pain {
-    border-left: 3px solid var(--red);
-  }
-
-  .vs-box.sol {
-    border-left: 3px solid var(--green);
     background: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 18px 20px;
+    position: relative;
+    transition: border-color 0.18s;
   }
 
-  .vs-badge {
+  .spine-row:hover {
+    border-color: var(--accent);
+  }
+
+  .spine-stage-badge {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    border-right: 1px solid var(--border);
+    padding-right: 14px;
+  }
+
+  .spine-stage-code {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--accent);
+    letter-spacing: 0.8px;
+  }
+
+  .spine-stage-name {
+    font-size: 15px;
+    font-weight: 800;
+    margin-top: 3px;
+    line-height: 1.3;
+  }
+
+  .spine-stage-role {
+    margin-top: 8px;
     display: inline-block;
     font-size: 11px;
-    font-weight: 700;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: 4px;
-    margin-bottom: 10px;
-    letter-spacing: 0.4px;
+    background: var(--cyan-soft);
+    color: var(--cyan);
+    font-weight: 600;
+    width: fit-content;
   }
 
-  .vs-box.pain .vs-badge {
+  .spine-main {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .spine-actions {
+    font-size: 13.5px;
+    color: var(--text-primary);
+    line-height: 1.6;
+  }
+
+  /* Conditional Branches & Feedback Loops inside a Stage */
+  .branch-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  .branch-pill {
+    font-size: 11.5px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    line-height: 1.4;
+  }
+
+  .branch-pill.stop {
     background: var(--red-soft);
     color: var(--red);
+    border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
   }
 
-  .vs-box.sol .vs-badge {
+  .branch-pill.route {
+    background: var(--amber-soft);
+    color: var(--amber);
+    border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+  }
+
+  .branch-pill.loop {
+    background: var(--purple-soft);
+    color: var(--purple);
+    border: 1px solid color-mix(in srgb, var(--purple) 35%, transparent);
+  }
+
+  .branch-pill.pass {
+    background: var(--green-soft);
+    color: var(--green);
+    border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
+  }
+
+  /* Right column: Scripts & Artifacts */
+  .spine-io {
+    border-left: 1px solid var(--border);
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .io-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+  }
+
+  .io-tag {
+    flex-shrink: 0;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    margin-top: 1px;
+  }
+
+  .io-tag.script {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+  }
+
+  .io-tag.file {
     background: var(--green-soft);
     color: var(--green);
   }
 
-  .vs-box h4 {
-    font-size: 16.5px;
-    font-weight: 700;
-    margin-bottom: 8px;
-  }
-
-  .vs-box p {
-    font-size: 13.5px;
-    color: var(--text-secondary);
-    line-height: 1.62;
-  }
-
-  .vs-mid {
-    display: flex;
-    align-items: center;
-    justify-content: center;
+  .spine-connector {
+    text-align: center;
     color: var(--accent);
-    font-size: 20px;
+    font-size: 14px;
+    line-height: 1;
+    margin: -6px 0;
     font-weight: 700;
   }
 
-  /* Interactive 6-Stage Pipeline */
+  /* =========================================================
+     SECTION 02: 3-LAYER SYSTEM ARCHITECTURE & SUBAGENT MATRIX
+     ========================================================= */
+  .arch-layers {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    margin-bottom: 30px;
+  }
+
+  .arch-layer {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 22px 24px;
+    display: grid;
+    grid-template-columns: 230px 1fr;
+    gap: 22px;
+    align-items: center;
+  }
+
+  .arch-layer.l1 { border-left: 4px solid var(--accent); }
+  .arch-layer.l2 { border-left: 4px solid var(--cyan); }
+  .arch-layer.l3 { border-left: 4px solid var(--green); }
+
+  .arch-layer-meta .layer-no {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 1.2px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+  }
+
+  .arch-layer-meta h3 {
+    font-size: 17px;
+    font-weight: 800;
+    margin: 4px 0 6px;
+  }
+
+  .arch-layer-meta p {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .arch-blocks {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    gap: 10px;
+  }
+
+  .arch-chip {
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+
+  .arch-chip strong {
+    display: block;
+    font-size: 13px;
+    margin-bottom: 3px;
+    color: var(--text-primary);
+  }
+
+  .arch-chip span {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+  }
+
+  /* Role Isolation Table */
+  .subhead-title {
+    font-size: 18px;
+    font-weight: 800;
+    margin-bottom: 12px;
+  }
+
+  /* Interactive Stage Inspector */
   .stage-bar {
     display: grid;
     grid-template-columns: repeat(6, 1fr);
     gap: 10px;
-    margin-bottom: 22px;
+    margin-top: 26px;
+    margin-bottom: 16px;
   }
 
   .stage-btn {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 14px 12px;
+    padding: 12px;
     text-align: left;
     cursor: pointer;
     color: var(--text-primary);
@@ -472,26 +668,19 @@
     font-size: 11px;
     color: var(--accent);
     font-weight: 700;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
 
   .stage-title {
-    font-size: 13.5px;
+    font-size: 13px;
     font-weight: 700;
-    margin-bottom: 2px;
-  }
-
-  .stage-sub {
-    font-size: 11.5px;
-    color: var(--text-muted);
   }
 
   .stage-detail {
     background: var(--surface-raised);
     border: 1px solid var(--border-accent);
     border-radius: 12px;
-    padding: 28px 30px;
-    box-shadow: var(--shadow-card);
+    padding: 24px 26px;
   }
 
   .stage-detail-top {
@@ -500,13 +689,13 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding-bottom: 18px;
-    margin-bottom: 20px;
+    padding-bottom: 14px;
+    margin-bottom: 16px;
     border-bottom: 1px solid var(--border);
   }
 
   .stage-detail-top h3 {
-    font-size: 20px;
+    font-size: 18px;
     font-weight: 800;
   }
 
@@ -522,14 +711,14 @@
   .stage-cols {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 20px;
+    gap: 16px;
   }
 
   .stage-col {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 18px;
+    padding: 16px;
   }
 
   .stage-col-label {
@@ -538,13 +727,61 @@
     color: var(--text-muted);
     text-transform: uppercase;
     letter-spacing: 1px;
-    margin-bottom: 8px;
+    margin-bottom: 6px;
   }
 
   .stage-col p {
-    font-size: 13.5px;
+    font-size: 13px;
     color: var(--text-secondary);
-    line-height: 1.62;
+    line-height: 1.6;
+  }
+
+  /* Pain vs Solution Paired Matrix */
+  .vs-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .vs-row {
+    display: grid;
+    grid-template-columns: 1fr 40px 1.15fr;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .vs-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px 22px;
+  }
+
+  .vs-box.pain { border-left: 3px solid var(--red); }
+  .vs-box.sol { border-left: 3px solid var(--green); background: var(--surface-raised); }
+
+  .vs-badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 4px;
+    margin-bottom: 8px;
+  }
+
+  .vs-box.pain .vs-badge { background: var(--red-soft); color: var(--red); }
+  .vs-box.sol .vs-badge { background: var(--green-soft); color: var(--green); }
+
+  .vs-box h4 { font-size: 16px; font-weight: 700; margin-bottom: 6px; }
+  .vs-box p { font-size: 13.5px; color: var(--text-secondary); line-height: 1.6; }
+
+  .vs-mid {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--accent);
+    font-size: 20px;
+    font-weight: 700;
   }
 
   /* 5-Timing Memory Diagram */
@@ -552,7 +789,6 @@
     display: grid;
     grid-template-columns: repeat(5, 1fr);
     gap: 12px;
-    margin-top: 24px;
   }
 
   .mem-node {
@@ -560,78 +796,49 @@
     border: 1px solid var(--border);
     border-top: 3px solid var(--purple);
     border-radius: 9px;
-    padding: 18px 16px;
+    padding: 18px 15px;
   }
 
-  .mem-idx {
-    font-size: 11px;
-    color: var(--purple);
-    font-weight: 700;
-    margin-bottom: 6px;
-  }
+  .mem-idx { font-size: 11px; color: var(--purple); font-weight: 700; margin-bottom: 6px; }
+  .mem-node h4 { font-size: 14px; font-weight: 700; margin-bottom: 6px; }
+  .mem-node p { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; }
 
-  .mem-node h4 {
-    font-size: 14px;
-    font-weight: 700;
-    margin-bottom: 6px;
-  }
-
-  .mem-node p {
-    font-size: 12.5px;
-    color: var(--text-secondary);
-    line-height: 1.55;
-  }
-
-  /* Restraint Philosophy: 6 Hard Gates vs Blind Review Judgment */
+  /* Governance 6 Hard Gates vs Blind Review */
   .gov-grid {
     display: grid;
-    grid-template-columns: 1.15fr 0.85fr;
-    gap: 22px;
+    grid-template-columns: 1.12fr 0.88fr;
+    gap: 20px;
   }
 
   .gov-panel {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 26px;
+    padding: 24px;
   }
 
-  .gov-panel.hard {
-    border-top: 3px solid var(--accent);
-  }
+  .gov-panel.hard { border-top: 3px solid var(--accent); }
+  .gov-panel.soft { border-top: 3px solid var(--amber); }
 
-  .gov-panel.soft {
-    border-top: 3px solid var(--amber);
-  }
-
-  .gov-panel h3 {
-    font-size: 18px;
-    font-weight: 800;
-    margin-bottom: 8px;
-  }
-
-  .gov-panel .gov-lead {
-    font-size: 13.5px;
-    color: var(--text-secondary);
-    margin-bottom: 18px;
-  }
+  .gov-panel h3 { font-size: 17.5px; font-weight: 800; margin-bottom: 6px; }
+  .gov-panel .gov-lead { font-size: 13px; color: var(--text-secondary); margin-bottom: 16px; }
 
   .gate-item {
     display: flex;
     align-items: flex-start;
-    gap: 12px;
-    padding: 11px 0;
+    gap: 11px;
+    padding: 10px 0;
     border-top: 1px solid var(--border);
   }
 
   .gate-num {
     flex-shrink: 0;
-    width: 24px;
-    height: 24px;
+    width: 23px;
+    height: 23px;
     border-radius: 6px;
     background: var(--accent-soft);
     color: var(--accent-strong);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     display: flex;
     align-items: center;
@@ -639,23 +846,11 @@
     margin-top: 2px;
   }
 
-  .gov-panel.soft .gate-num {
-    background: var(--amber-soft);
-    color: var(--amber);
-  }
+  .gov-panel.soft .gate-num { background: var(--amber-soft); color: var(--amber); }
+  .gate-body strong { display: block; font-size: 13.5px; margin-bottom: 2px; }
+  .gate-body span { font-size: 12.5px; color: var(--text-secondary); }
 
-  .gate-body strong {
-    display: block;
-    font-size: 13.5px;
-    margin-bottom: 2px;
-  }
-
-  .gate-body span {
-    font-size: 12.5px;
-    color: var(--text-secondary);
-  }
-
-  /* Benchmark Tabs */
+  /* Tables & Benchmark Tabs */
   .tabs-nav {
     display: inline-flex;
     flex-wrap: wrap;
@@ -664,14 +859,14 @@
     padding: 6px;
     border-radius: 10px;
     border: 1px solid var(--border);
-    margin-bottom: 24px;
+    margin-bottom: 20px;
   }
 
   .tab-btn {
     background: transparent;
     border: none;
     color: var(--text-secondary);
-    padding: 9px 16px;
+    padding: 8px 15px;
     border-radius: 7px;
     font-size: 13px;
     font-weight: 600;
@@ -679,22 +874,11 @@
     transition: all 0.18s;
   }
 
-  .tab-btn:hover {
-    color: var(--text-primary);
-  }
+  .tab-btn:hover { color: var(--text-primary); }
+  .tab-btn.active { background: var(--accent); color: #ffffff; }
 
-  .tab-btn.active {
-    background: var(--accent);
-    color: #ffffff;
-  }
-
-  .tab-pane {
-    display: none;
-  }
-
-  .tab-pane.active {
-    display: block;
-  }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
 
   .bench-card {
     background: var(--surface);
@@ -709,55 +893,36 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    padding: 20px 24px;
+    gap: 14px;
+    padding: 18px 22px;
     background: var(--surface-raised);
     border-bottom: 1px solid var(--border);
   }
 
-  .bench-summary h3 {
-    font-size: 17px;
-    font-weight: 700;
-  }
+  .bench-summary h3 { font-size: 16px; font-weight: 700; }
 
   .bench-score-pill {
-    padding: 6px 14px;
+    padding: 5px 13px;
     border-radius: 999px;
     background: var(--green-soft);
     color: var(--green);
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 700;
   }
 
-  .table-wrap {
-    width: 100%;
-    overflow-x: auto;
-  }
+  .table-wrap { width: 100%; overflow-x: auto; }
 
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-
-  th, td {
-    padding: 13px 18px;
-    text-align: left;
-    border-bottom: 1px solid var(--border);
-  }
-
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid var(--border); }
   th {
     font-size: 11.5px;
     text-transform: uppercase;
-    letter-spacing: 0.8px;
+    letter-spacing: 0.7px;
     color: var(--text-muted);
     background: var(--bg-subtle);
     font-weight: 700;
   }
-
-  tr:last-child td {
-    border-bottom: none;
-  }
+  tr:last-child td { border-bottom: none; }
 
   .status-pass {
     display: inline-block;
@@ -779,106 +944,49 @@
     color: var(--accent-strong);
   }
 
-  /* Comparison Matrix (Industry Open Source vs Ours) */
-  .comp-badge-yes {
-    color: var(--green);
-    font-weight: 700;
-  }
+  .comp-badge-yes { color: var(--green); font-weight: 700; }
+  .comp-badge-partial { color: var(--amber); font-weight: 600; }
+  .comp-badge-no { color: var(--text-muted); }
 
-  .comp-badge-partial {
-    color: var(--amber);
-    font-weight: 600;
-  }
-
-  .comp-badge-no {
-    color: var(--text-muted);
-  }
-
-  /* Figma Legacy Showcase Card */
   .figma-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 18px;
-    padding: 24px;
+    padding: 22px;
   }
 
   .figma-metric {
     background: var(--surface-raised);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 20px;
+    padding: 18px;
   }
 
-  .figma-metric .big {
-    font-size: 30px;
-    font-weight: 800;
-    color: var(--green);
-    margin-bottom: 6px;
-  }
-
-  .figma-metric h4 {
-    font-size: 14px;
-    font-weight: 700;
-    margin-bottom: 6px;
-  }
-
-  .figma-metric p {
-    font-size: 12.5px;
-    color: var(--text-secondary);
-  }
-
-  /* Deployment Grid */
-  .deploy-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 18px;
-  }
-
-  .deploy-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 24px;
-  }
-
-  .deploy-tag {
-    font-size: 11px;
-    font-weight: 700;
-    color: var(--accent);
-    letter-spacing: 1px;
-    text-transform: uppercase;
-    margin-bottom: 8px;
-  }
-
-  .deploy-card h4 {
-    font-size: 16.5px;
-    font-weight: 700;
-    margin-bottom: 8px;
-  }
-
-  .deploy-card p {
-    font-size: 13.5px;
-    color: var(--text-secondary);
-  }
+  .figma-metric .big { font-size: 28px; font-weight: 800; color: var(--green); margin-bottom: 6px; }
+  .figma-metric h4 { font-size: 14px; font-weight: 700; margin-bottom: 6px; }
+  .figma-metric p { font-size: 12.5px; color: var(--text-secondary); }
 
   footer {
     border-top: 1px solid var(--border);
-    padding: 36px 0 48px;
+    padding: 34px 0 44px;
     text-align: center;
     color: var(--text-muted);
     font-size: 13px;
   }
 
-  @media (max-width: 920px) {
-    .hero h1 { font-size: 36px; }
+  @media (max-width: 960px) {
+    .hero h1 { font-size: 34px; }
     .kpi-grid { grid-template-columns: 1fr 1fr; }
+    .spine-row { grid-template-columns: 1fr; }
+    .spine-stage-badge { border-right: none; border-bottom: 1px solid var(--border); padding-right: 0; padding-bottom: 10px; }
+    .spine-io { border-left: none; border-top: 1px solid var(--border); padding-left: 0; padding-top: 10px; }
+    .arch-layer { grid-template-columns: 1fr; }
     .vs-row { grid-template-columns: 1fr; }
     .vs-mid { display: none; }
     .stage-bar { grid-template-columns: repeat(2, 1fr); }
     .stage-cols { grid-template-columns: 1fr; }
     .memory-strip { grid-template-columns: 1fr 1fr; }
-    .gov-grid { grid-template-columns: 1fr; }
-    .figma-grid, .deploy-grid { grid-template-columns: 1fr; }
+    .gov-grid, .figma-grid { grid-template-columns: 1fr; }
     .nav-links { display: none; }
   }
 </style>
@@ -890,15 +998,15 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span class="mono">Jira-Pilot</span>
-      <span style="color: var(--text-muted); font-weight: 400; font-size: 13px;">| 企业级 AI 研发交付引擎</span>
+      <span style="color: var(--text-muted); font-weight: 400; font-size: 13px;">| 整体流程骨架与核心优势报告</span>
     </div>
     <nav class="nav-links">
-      <a href="#pain-points">核心痛点与解法</a>
-      <a href="#pipeline">6 阶闭环流水线</a>
-      <a href="#memory">5 时机防遗忘记忆</a>
-      <a href="#governance">克制门禁体系</a>
-      <a href="#benchmarks">实机盲测数据</a>
-      <a href="#rollout">多端落地</a>
+      <a href="#skeleton">01 整体流程骨架</a>
+      <a href="#architecture">02 三层架构与角色分舱</a>
+      <a href="#advantages">03 四大核心优势</a>
+      <a href="#memory">04 五时机项目记忆</a>
+      <a href="#governance">05 克制门禁体系</a>
+      <a href="#benchmarks">06 实机盲测数据</a>
     </nav>
     <button class="theme-btn" id="themeToggle" type="button">
       <span id="themeIcon">☀</span>
@@ -916,316 +1024,590 @@
       <span class="pill mono">100% Language-Agnostic · 全语言通用</span>
       <span class="pill mono">VS Code Copilot Chat &amp; OpenCode 双端同源</span>
     </div>
-    <h1>从一条 Jira 链接，到可合并的生产级 PR</h1>
+    <h1>Jira-Pilot：企业级 AI 研发交付工作流</h1>
     <p class="subtitle">
-      融合业界成熟开源工程实践（pstack · Matt Pocock · Anthropic 官方 Harness 规范），在不向业务仓库添加任何说明文档的前提下，让 AI 自动贴合存量架构、严守测试隔离红线并通过双轴独立盲审。
+      融合业界成熟开源实践（pstack · Matt Pocock · Anthropic 官方 Harness 规范），构建<strong>“主从分舱调度 + 确定性引擎门禁 + 双轴独立盲审”</strong>的完整工程骨架，把一条 Jira 链接稳定转化为可合并的生产级 PR。
     </p>
-
-    <div class="hero-flow">
-      <div class="flow-chip">
-        <span class="tag mono">INPUT</span>
-        <span>Jira 单号 / 链接（+ 可选 Figma 稿）</span>
-      </div>
-      <span class="flow-arrow mono">→</span>
-      <div class="flow-chip core">
-        <span class="tag mono">ENGINE</span>
-        <span>黄金参考探测 · 写测物理分舱 · SHA-256 字节冻结 · 双轴盲审</span>
-      </div>
-      <span class="flow-arrow mono">→</span>
-      <div class="flow-chip">
-        <span class="tag mono">OUTPUT</span>
-        <span>架构一致、测试真实、指纹签章的 GitHub PR</span>
-      </div>
-    </div>
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-num mono">0 侵入</div>
-        <div class="kpi-title">不依赖项目组写文档配合</div>
-        <div class="kpi-desc">不在业务仓塞 AGENTS.md、规范文档或构建插件；所有运行态、记忆与快照桥接均置于仓外独立沙箱。</div>
+        <div class="kpi-num mono">1 主 + 5 子</div>
+        <div class="kpi-title">物理隔离的多智能体骨架</div>
+        <div class="kpi-desc">主会话只管状态机编排（&lt;80k tokens），探查、写业务、写测试与两路盲审各自在独立上下文运行。</div>
       </div>
       <div class="kpi-card green">
-        <div class="kpi-num mono">6/6 · 100 分</div>
-        <div class="kpi-title">端到端研发陷阱实机盲测</div>
-        <div class="kpi-desc">覆盖 800 行老文件演进、需求冲突停机追问、先 RED 复现修 Bug、跨模块爆炸半径与隐性脚本规范。</div>
+        <div class="kpi-num mono">0 仓库侵入</div>
+        <div class="kpi-title">全套状态工件置于仓外沙箱</div>
+        <div class="kpi-desc">不要求项目组维护 AGENTS.md 或改构建脚本，8 个核心引擎脚本与分层记忆全部运行在仓外。</div>
       </div>
       <div class="kpi-card amber">
-        <div class="kpi-num mono">6/6 召回 · 0 误伤</div>
-        <div class="kpi-title">双轴独立盲审实机验证</div>
-        <div class="kpi-desc">100% 拦截自评假通过、误删旧防护、测试后门与假单测；面对不同项目的相反规范保持 0 误伤放行。</div>
+        <div class="kpi-num mono">6/6 · 100 分</div>
+        <div class="kpi-title">端到端研发陷阱实机盲测</div>
+        <div class="kpi-desc">覆盖老文件演进、需求冲突停机、先 RED 修 Bug、跨模块爆炸半径与隐性脚本规范。</div>
       </div>
       <div class="kpi-card purple">
-        <div class="kpi-num mono">99.85%</div>
-        <div class="kpi-title">存量老项目 UI 像素级还原</div>
-        <div class="kpi-desc">零视觉大模型（Zero-Vision）确定性还原 Figma 设计稿，同时自动复用存量仓库的架构、状态流与持久化层。</div>
+        <div class="kpi-num mono">6/6 召回 · 0 误伤</div>
+        <div class="kpi-title">双轴盲审 + 99.85% UI 还原</div>
+        <div class="kpi-desc">100% 拦截漏做评论、误删旧防护与假单测；存量老项目 Figma 零视觉模型还原达 99.85%。</div>
       </div>
     </div>
   </div>
 
-  <!-- SECTION 1: PAIN POINTS VS SOLUTIONS -->
-  <section id="pain-points">
+  <!-- =========================================================
+       SECTION 01: COMPLETE WORKFLOW SKELETON TOPOLOGY
+       ========================================================= -->
+  <section id="skeleton">
     <div class="sec-header">
-      <div class="sec-eyebrow mono">01 / Why Traditional AI Coding Fails in Production</div>
-      <h2>解决生产环境“不敢让 AI 动存量代码”的四大顽疾</h2>
-      <p>普通 AI 辅助写代码追求“跑通表面功能”，而在严肃生产仓库中，不规范的代码、被破坏的旧防护或虚假测试带来的线上风险远高于手写代码。我们用确定性工程机制逐一闭环：</p>
+      <div class="sec-eyebrow mono">01 / End-to-End Workflow Skeleton</div>
+      <h2>整体流程主干骨架：一条 Jira 链接是如何一步步变成 PR 的？</h2>
+      <p>整个工作流不是“一段大 Prompt 让 AI 自由发挥”，而是由<strong>顶层生命周期拦截器全程护航、主会话状态机串行推进、5 类隔离子 Agent 分工执行、仓外确定性状态文件层层交接</strong>的闭环流水线（含 3 条条件路由分支与 2 条打回返工回路）：</p>
+    </div>
+
+    <div class="skeleton-board">
+      <!-- Lifecycle Hook Guardrail Rail -->
+      <div class="hook-rail">
+        <div class="hook-rail-title mono">
+          <span>⚡ 全程横切护航层：双端统一 Hook / Plugin 拦截底座（VS Code Hooks &amp; OpenCode Plugin）</span>
+        </div>
+        <div class="hook-tags mono">
+          <span class="hook-tag">① SessionStart 挂载记忆索引</span>
+          <span class="hook-tag">② PromptSubmit 按需召回 + Bug锁激活</span>
+          <span class="hook-tag">③ PreToolUse 写测分舱 / 字节冻结 / 禁改文件阻断</span>
+          <span class="hook-tag">④ PostToolUse 路径规范提醒 + 构建日志折叠</span>
+          <span class="hook-tag">⑤ PreCommit &amp; Stop 伴随产物审计</span>
+        </div>
+      </div>
+
+      <!-- Root Coordinator Spine -->
+      <div class="coord-spine">
+        <div class="coord-spine-left mono">
+          <span>🎯 顶层调度主干：Root Coordinator（主会话状态机）</span>
+        </div>
+        <div class="coord-spine-right">
+          硬约束：主会话<strong>物理禁止</strong>直接调编辑工具改代码、禁止直接跑重型编译、读仓内文件上限 3 个 → 彻底杜绝主上下文膨胀失忆
+        </div>
+      </div>
+
+      <!-- 6-Node Execution Spine -->
+      <div class="spine-steps">
+
+        <!-- NODE 1 -->
+        <div class="spine-row">
+          <div class="spine-stage-badge">
+            <span class="spine-stage-code mono">STAGE 01</span>
+            <span class="spine-stage-name">需求准入<br>与歧义熔断</span>
+            <span class="spine-stage-role mono">Jira-Scout (只读)</span>
+          </div>
+          <div class="spine-main">
+            <div class="spine-actions">
+              <strong>拉单与全量评论时间线合并：</strong>拉取 Jira 正文、验收条件与全部评论（识别后期评论对早期方案的覆盖修改），初探代码仓目录并自动匹配仓外项目记忆。
+            </div>
+            <div class="branch-strip">
+              <span class="branch-pill stop">🛑 <strong>分支 A（歧义熔断）：</strong>正文与评论冲突或关键边界缺失 → <strong>0 文件改动停机</strong>向开发者提问确认</span>
+              <span class="branch-pill route">🔀 <strong>分支 B（工单定型）：</strong>自动识别 <strong>Bug 单</strong>（激活先 RED 状态锁） / <strong>常规 Feature</strong> / <strong>含 Figma UI 单</strong></span>
+            </div>
+          </div>
+          <div class="spine-io">
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">jira-fetch.mjs</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">memory-engine.mjs</span></div>
+            <div class="io-line"><span class="io-tag file mono">产物</span><span class="mono">jira-context.json</span></div>
+            <div class="io-line"><span class="io-tag file mono">状态</span><span class="mono">bug-red-state.json</span></div>
+          </div>
+        </div>
+
+        <div class="spine-connector mono">↓ 需求无歧义，进入架构探测与契约锁定</div>
+
+        <!-- NODE 2 -->
+        <div class="spine-row">
+          <div class="spine-stage-badge">
+            <span class="spine-stage-code mono">STAGE 02</span>
+            <span class="spine-stage-name">黄金参考探测<br>与验收锁题</span>
+            <span class="spine-stage-role mono">Coordinator + 脚本</span>
+          </div>
+          <div class="spine-main">
+            <div class="spine-actions">
+              <strong>零文档摸清本地架构 + 冻结验收考卷：</strong>扫描目标模块 Git 历史，提取近 6 个月活跃的“生产代码 + 测试”配对作为唯一模仿标杆（拉黑 &gt;18 个月陈旧代码）；同时将所有需求点（含评论补充）拆解为结构化验收表，全部初始化为 <span class="mono">passes: false</span> 并写入 SHA-256 题目哈希锁。
+            </div>
+          </div>
+          <div class="spine-io">
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">pick-golden-refs.mjs</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">feature-list.mjs --mode=init</span></div>
+            <div class="io-line"><span class="io-tag file mono">产物</span><span class="mono">feature_list.json</span></div>
+            <div class="io-line"><span class="io-tag file mono">锁题</span><span class="mono">feature_list.lock.json</span></div>
+          </div>
+        </div>
+
+        <div class="spine-connector mono">↓ 下发黄金参考路径与验收清单，开启写/测分舱执行</div>
+
+        <!-- NODE 3 -->
+        <div class="spine-row">
+          <div class="spine-stage-badge">
+            <span class="spine-stage-code mono">STAGE 03a</span>
+            <span class="spine-stage-name">内聚生产实现<br>与字节快照加锁</span>
+            <span class="spine-stage-role mono">Impl-Worker (独立写)</span>
+          </div>
+          <div class="spine-main">
+            <div class="spine-actions">
+              <strong>模仿近期标杆完成业务实现：</strong>全新 <span class="mono">Impl-Worker</span> 子 Agent 按本地分层、面向对象内聚边界与资源规范编写生产代码（严禁触碰测试目录），同步扫描修改共享接口/SQL 的全仓下游消费方；完成后立即对全仓非测试文件生成 SHA-256 字节冻结快照。
+            </div>
+            <div class="branch-strip">
+              <span class="branch-pill route">🐞 <strong>Bug 前置分支：</strong>必须先由独立测试子 Agent 写出失败复现用例跑出 <strong>RED</strong>，才解锁本阶段生产代码写权限</span>
+              <span class="branch-pill route">🎨 <strong>Figma UI 分支：</strong>调用 <span class="mono">figma-to-ui</span> 确定性还原 + <span class="mono">legacy-compose-snapshot</span> 仓外快照像素比对</span>
+            </div>
+          </div>
+          <div class="spine-io">
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">signature-and-quality-gate --mode=post-impl</span></div>
+            <div class="io-line"><span class="io-tag script mono">可选</span><span class="mono">legacy-compose-snapshot.mjs</span></div>
+            <div class="io-line"><span class="io-tag file mono">冻结锁</span><span class="mono">prod-files-lock.json</span></div>
+          </div>
+        </div>
+
+        <div class="spine-connector mono">↓ 生产文件进入 SHA-256 只读冻结态，切换全新测试子 Agent</div>
+
+        <!-- NODE 4 -->
+        <div class="spine-row">
+          <div class="spine-stage-badge">
+            <span class="spine-stage-code mono">STAGE 03b</span>
+            <span class="spine-stage-name">冻结态独立单测<br>与真实构建验证</span>
+            <span class="spine-stage-role mono">Test-Worker (独立测)</span>
+          </div>
+          <div class="spine-main">
+            <div class="spine-actions">
+              <strong>无实现偏见的独立验证：</strong>拉起<strong>全新的</strong> <span class="mono">Test-Worker</span> 子 Agent（与写生产代码的子 Agent 物理隔离），在生产文件完全锁死的前提下按仓库既有测试栈编写测试、跑通编译与测试套件，并逐条验证更新 <span class="mono">feature_list.json</span>。
+            </div>
+            <div class="branch-strip">
+              <span class="branch-pill stop">🔒 <strong>防篡改硬拦截：</strong>若试图为方便 Mock 偷改任何生产文件 1 字节，工具层当场阻断并字节级还原</span>
+              <span class="branch-pill loop">↩ <strong>打回回路 1：</strong>若测试暴露出生产逻辑真缺陷，上报 Coordinator 显式回退 Stage 3a 修复后重新加锁再测</span>
+            </div>
+          </div>
+          <div class="spine-io">
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">signature-and-quality-gate --mode=guard-test / unlock</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">feature-list.mjs --mode=pass</span></div>
+            <div class="io-line"><span class="io-tag file mono">更新</span><span class="mono">feature_list.json (passes)</span></div>
+          </div>
+        </div>
+
+        <div class="spine-connector mono">↓ 编译与测试全绿，并行拉起两个只读盲审子 Agent</div>
+
+        <!-- NODE 5 -->
+        <div class="spine-row">
+          <div class="spine-stage-badge">
+            <span class="spine-stage-code mono">STAGE 04</span>
+            <span class="spine-stage-name">双轴并行<br>独立盲审签章</span>
+            <span class="spine-stage-role mono">Spec + Standards 双盲</span>
+          </div>
+          <div class="spine-main">
+            <div class="spine-actions">
+              <strong>剥离开发借口的交叉审判：</strong>并行启动两个全新只读子 Agent —— <strong>Spec-Reviewer</strong> 只对照原始 Jira、全量评论与真实 <span class="mono">git diff</span> 核查每条验收项与被删旧防护；<strong>Standards-Reviewer</strong> 对照阶段 2 黄金参考核查本地规范一致性、模块深度与单测真实性。
+            </div>
+            <div class="branch-strip">
+              <span class="branch-pill loop">↩ <strong>打回回路 2（一票否决）：</strong>任一轴判 FAIL（Spec 可直接将假通过项打回 <span class="mono">passes: false</span>）→ 回退 Stage 3a/3b 定向返工；代码一改旧签章指纹自动失效，必须重审</span>
+              <span class="branch-pill pass">✔ <strong>双轴通过：</strong>各自写入绑定当前仓库 <span class="mono">diffFingerprint</span> 的电子签章</span>
+            </div>
+          </div>
+          <div class="spine-io">
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">feature-list.mjs --mode=review</span></div>
+            <div class="io-line"><span class="io-tag file mono">签章 A</span><span class="mono">review_signoff.spec.json</span></div>
+            <div class="io-line"><span class="io-tag file mono">签章 B</span><span class="mono">review_signoff.standards.json</span></div>
+          </div>
+        </div>
+
+        <div class="spine-connector mono">↓ 双轴签章齐备且指纹匹配，进入终审与自动发 PR</div>
+
+        <!-- NODE 6 -->
+        <div class="spine-row">
+          <div class="spine-stage-badge">
+            <span class="spine-stage-code mono">STAGE 05</span>
+            <span class="spine-stage-name">终审门禁核验<br>与自动化提 PR</span>
+            <span class="spine-stage-role mono">Final Audit + Publisher</span>
+          </div>
+          <div class="spine-main">
+            <div class="spine-actions">
+              <strong>多重指纹核验后自动交付：</strong>复核团队项目记忆伴随文件（如 CHANGELOG、同步脚本执行凭证）、确认无残留 <span class="mono">[DEBUG-*]</span> / 测试后门 / 未跟踪临时文件、校验 <span class="mono">feature_list.json</span> 全部通过且双轴 PASS 签章哈希与当前工作树完全一致后，自动切特性分支推送并创建结构化 PR。
+            </div>
+          </div>
+          <div class="spine-io">
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">final-diff-audit.mjs</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">open-pr.mjs</span></div>
+            <div class="io-line"><span class="io-tag file mono">交付</span><span class="mono">GitHub / GHE Pull Request</span></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       SECTION 02: 3-LAYER ARCHITECTURE & ROLE ISOLATION MATRIX
+       ========================================================= -->
+  <section id="architecture">
+    <div class="sec-header">
+      <div class="sec-eyebrow mono">02 / System Architecture &amp; Role Isolation</div>
+      <h2>系统三层物理架构与子 Agent 权限分舱表</h2>
+      <p>为什么这套骨架能跨 IDE 稳定运行且不污染业务仓库？因为我们将<strong>宿主钩子层、多角色编排层、仓外确定性引擎层</strong>彻底解耦：</p>
+    </div>
+
+    <div class="arch-layers">
+      <div class="arch-layer l1">
+        <div class="arch-layer-meta">
+          <span class="layer-no mono">LAYER 01 · 宿主接入层</span>
+          <h3>双端统一生命周期拦截</h3>
+          <p>开发者无需离开现有工具，自动接管读写、命令与会话压缩事件。</p>
+        </div>
+        <div class="arch-blocks">
+          <div class="arch-chip">
+            <strong class="mono">VS Code Copilot Chat</strong>
+            <span>通过原生 <span class="mono">hooks.json</span> 与 <span class="mono">.agent.md</span> 接入全部 5 个拦截时机与自定义角色。</span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">OpenCode 全局插件</strong>
+            <span>通过零依赖 <span class="mono">enterprise-workflow.js</span> 拦截工具执行前后、系统提示词与会话空闲审计。</span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">通用 Skills 协议同步</strong>
+            <span><span class="mono">install.mjs</span> 一键将技能与角色同步至 Copilot / OpenCode / Claude / Cursor。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="arch-layer l2">
+        <div class="arch-layer-meta">
+          <span class="layer-no mono">LAYER 02 · 智能体编排层</span>
+          <h3>1 主 + 5 专职隔离角色</h3>
+          <p>按职责裁剪可见上下文与读写权限，解决长上下文变笨与自我包庇。</p>
+        </div>
+        <div class="arch-blocks">
+          <div class="arch-chip">
+            <strong class="mono">Coordinator (主调度)</strong>
+            <span>推进 6 阶段状态机与异常回退；严禁自己写代码或跑构建。</span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">Jira-Scout (只读侦察)</strong>
+            <span>定位受影响模块、共享接口消费方爆炸半径与既有测试运行方式。</span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">Impl-Worker (纯生产实现)</strong>
+            <span>只允许修改非测试生产代码；与测试编写会话物理隔离。</span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">Test-Worker (纯测试验证)</strong>
+            <span>在生产文件字节冻结下独立编写测试并跑构建回归。</span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">Spec / Standards 双盲审</strong>
+            <span>两个独立只读裁判，隔离开发推理过程，只按真实 Diff 与原始需求签章。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="arch-layer l3">
+        <div class="arch-layer-meta">
+          <span class="layer-no mono">LAYER 03 · 仓外引擎与存储层</span>
+          <h3>~/.agent-workflow 零侵入底座</h3>
+          <p>纯标准 Node.js（零特定语言 AST / WASM 依赖），业务仓 <span class="mono">git status</span> 零脏文件。</p>
+        </div>
+        <div class="arch-blocks">
+          <div class="arch-chip">
+            <strong class="mono">准入与参考发现引擎</strong>
+            <span><span class="mono">jira-fetch.mjs</span> · <span class="mono">pick-golden-refs.mjs</span></span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">契约与字节冻结门禁</strong>
+            <span><span class="mono">feature-list.mjs</span> · <span class="mono">signature-and-quality-gate.mjs</span></span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">分层项目记忆引擎</strong>
+            <span><span class="mono">memory-engine.mjs</span>（个人 / 团队共享 / 项目三层合并）</span>
+          </div>
+          <div class="arch-chip">
+            <strong class="mono">快照桥与终审发版引擎</strong>
+            <span><span class="mono">legacy-compose-snapshot.mjs</span> · <span class="mono">final-diff-audit.mjs</span> · <span class="mono">open-pr.mjs</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="subhead-title">各角色信息隔离与权限边界明细表（防越权、防串谋）</div>
+    <div class="bench-card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>角色名称</th>
+              <th>输入上下文（能看到什么）</th>
+              <th>物理盲区 / 禁止权限（看不到 / 不能做什么）</th>
+              <th>核心交付物</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono"><strong>Coordinator</strong></td>
+              <td>Jira 摘要、各子 Agent 精简返回结论、当前阶段状态文件</td>
+              <td><strong>禁止</strong>直接编辑仓内源码；读仓内文件 <strong>&lt;3 个</strong>；<strong>禁止</strong>直接跑重型构建</td>
+              <td>阶段流转调度、冲突停机提问、最终汇报</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>Jira-Scout</strong></td>
+              <td>Jira 全文与评论、目标仓库目录树、Git 提交历史</td>
+              <td><strong>只读权限</strong>，禁止修改任何仓库文件</td>
+              <td>影响面清单、黄金参考对路径、测试启动命令</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>Impl-Worker</strong></td>
+              <td>任务契约、近期黄金参考文件、路径级项目记忆卡片</td>
+              <td><strong>禁止</strong>同时编写单测文件；Bug 单未跑出 RED 前<strong>禁止</strong>改生产代码</td>
+              <td>内聚生产代码变更 + <span class="mono">prod-files-lock.json</span></td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>Test-Worker</strong></td>
+              <td>验收步骤清单、已锁定的生产代码接口、既有测试参考</td>
+              <td>看不到 Impl-Worker 的内部侥幸假设；<strong>物理禁止</strong>修改任何非测试生产文件</td>
+              <td>真实回归测试集 + 构建通过结果 + 验收项更新</td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>Spec-Reviewer</strong></td>
+              <td>原始 Jira 正文与全部评论、<span class="mono">feature_list.json</span>、真实 <span class="mono">git diff</span>、旧防护删除线索</td>
+              <td><strong>完全盲审</strong>（看不到开发 Agent 的对话与辩解）；只读不改业务代码</td>
+              <td>逐条需求核验、撤回假通过项、<span class="mono">review_signoff.spec.json</span></td>
+            </tr>
+            <tr>
+              <td class="mono"><strong>Standards-Reviewer</strong></td>
+              <td>真实 <span class="mono">git diff</span>、本仓库黄金参考代码对、项目记忆规范</td>
+              <td><strong>完全盲审</strong>（独立于 Spec-Reviewer 并行运行）；只读不改业务代码</td>
+              <td>本地架构对齐审查、假单测甄别、<span class="mono">review_signoff.standards.json</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       SECTION 03: CORE ADVANTAGES (PAIN POINTS VS SOLUTIONS)
+       ========================================================= -->
+  <section id="advantages">
+    <div class="sec-header">
+      <div class="sec-eyebrow mono">03 / Why This Skeleton Wins in Production</div>
+      <h2>这套流程骨架带来的四大生产级核心优势</h2>
+      <p>上述骨架中的每一个节点，都精准对应解决传统 AI 写代码在真实企业存量仓库中最容易引发返工甚至线上故障的四大痛点：</p>
     </div>
 
     <div class="vs-list">
       <div class="vs-row">
         <div class="vs-box pain">
           <span class="vs-badge mono">痛点 01 · 存量仓库质量参差</span>
-          <h4>容易“学坏样”，或顺手删改看不懂的旧保护逻辑</h4>
-          <p>老项目历经多年迭代，多种历史写法并存。AI 全局搜索极易模仿早已被废弃的老代码；更危险的是看到旧代码里的特殊空字符或边界兜底，以为“多余”就顺手删掉，埋下线上事故。</p>
+          <h4>容易模仿过时老代码，或顺手删掉看不懂的旧保护逻辑</h4>
+          <p>多年老仓库多代写法并存，AI 搜索极易“学坏样”；更危险的是把旧代码里的特殊空字节或边界兜底当成“冗余代码”顺手删掉。</p>
         </div>
         <div class="vs-mid mono">→</div>
         <div class="vs-box sol">
-          <span class="vs-badge mono">工程解法 · Git 时效黄金参考 + Chesterton's Fence</span>
-          <h4>代码即唯一真理：自动锁定近 6 个月活跃标杆，严禁无故删旧防护</h4>
-          <p><span class="mono">pick-golden-refs</span> 自动扫描 Git 历史，优先提取近 6 个月内活跃维护且成对具备测试的代码作为模仿标杆，将超过 18 个月未触碰的陈旧文件列入反面警示清单；删除历史 <span class="mono">if/try-catch</span> 防护会被审计提取并交由盲审员严查。</p>
+          <span class="vs-badge mono">骨架对应 · Stage 02 黄金参考 + Stage 04 旧防护盲审</span>
+          <h4>代码即唯一真理：自动锚定近 6 个月活跃标杆，严查旧防护删除</h4>
+          <p>无需人工写文档指定参考谁，Git 活跃度自动筛选近期优质“生产+测试”配对；任何删除旧条件分支/异常捕获的改动自动提取交由盲审员核验。</p>
         </div>
       </div>
 
       <div class="vs-row">
         <div class="vs-box pain">
-          <span class="vs-badge mono">痛点 02 · 测试污染生产代码</span>
-          <h4>为了方便写单测，往生产类构造函数硬塞测试参数</h4>
-          <p>同一上下文里的 AI 写完业务代码再去写单测时，一旦发现不好 Mock，极易回头篡改生产类的构造函数或暴露内部状态，甚至把调用方和测试一起改绿，静态编译根本查不出来。</p>
+          <span class="vs-badge mono">痛点 02 · 测试污染生产签名</span>
+          <h4>为方便写单测往生产构造函数硬塞参数，连调用方一起改绿</h4>
+          <p>同一个 Agent 写完业务写测试，一旦不好 Mock 就回头改生产类签名甚至放开私有状态，静态编译与常规测试完全查不出来。</p>
         </div>
         <div class="vs-mid mono">→</div>
         <div class="vs-box sol">
-          <span class="vs-badge mono">工程解法 · 写/测物理分舱 + SHA-256 字节级冻结</span>
-          <h4>写生产与写测试分属两个独立子 Agent，写测试期间生产文件物理锁死</h4>
-          <p>主会话严禁直接改代码；Stage 3a 生产实现完毕后，所有非测试文件立即计算 SHA-256 指纹写入冻结锁。Stage 3b 独立测试子 Agent 只要触碰任何生产文件哪怕 1 个字节，工具层当场拦截并自动字节级回滚。</p>
+          <span class="vs-badge mono">骨架对应 · Stage 03a/03b 物理分舱 + SHA-256 字节锁</span>
+          <h4>写生产与写单测彻底分家，测试期间生产代码字节级只读</h4>
+          <p>从根源切断“改生产代码迁就测试”的路径，逼迫业务代码在 Stage 3a 就保持清晰的领域职责边界，测试在 Stage 3b 只能走真实公开契约。</p>
         </div>
       </div>
 
       <div class="vs-row">
         <div class="vs-box pain">
-          <span class="vs-badge mono">痛点 03 · 隐性团队规矩管不住</span>
-          <h4>每个项目规矩千变万化，写文档没人维护、对话一长就忘</h4>
-          <p>Jira 单上不会写“多语言字符在 Confluence 维护、严禁手改 XML 必须跑同步脚本”或“改页面必更 CHANGELOG”。要求几十个业务仓配合写规范文档不现实，而普通 Prompt 叮嘱在长对话压缩后必然遗忘。</p>
+          <span class="vs-badge mono">痛点 03 · 团队隐性规矩难落地</span>
+          <h4>要求几十个项目维护 AI 规范文档不现实，口头叮嘱对话一长就忘</h4>
+          <p>如“字符资源在 Confluence 维护、禁手改 XML 必须跑同步脚本”“改业务必更 CHANGELOG”，Jira 单上不写，长会话压缩后必然丢失。</p>
         </div>
         <div class="vs-mid mono">→</div>
         <div class="vs-box sol">
-          <span class="vs-badge mono">工程解法 · 仓外分层项目记忆（说一次，5 个时机永久生效）</span>
-          <h4>对标 Claude 官方记忆架构，0-Token 距离精准挂载到具体文件路径</h4>
-          <p>使用者只需自然语言交代一次，规则即持久化至仓外项目记忆库。当任意子 Agent 读取或试图修改受保护文件时，插件当场阻断手改并提示正确的同步脚本命令；提 PR 前再次对整个 <span class="mono">git diff</span> 做伴随文件完备性核验。</p>
+          <span class="vs-badge mono">骨架对应 · 全程横切护航层（仓外分层项目记忆）</span>
+          <h4>使用者口头交代一次，按文件路径在 5 个时机精准拦截与提醒</h4>
+          <p>零业务仓文件污染；子 Agent 一旦触碰受保护文件，工具层当场拒绝手改并直接给出正确的同步脚本命令，收口阶段再做伴随文件核查。</p>
         </div>
       </div>
 
       <div class="vs-row">
         <div class="vs-box pain">
-          <span class="vs-badge mono">痛点 04 · 既当运动员又当裁判</span>
-          <h4>AI 漏看评论细节、写“永真假单测”，却自信汇报全部完成</h4>
-          <p>开发 Agent 具有强烈的“完成倾向”：常忽略 Jira 评论区最后一条需求变更，或者写只测语法糖而不调用真实业务类的假单测，随后把验收项全部自评勾选通过。</p>
+          <span class="vs-badge mono">痛点 04 · 自评自过与充数假单测</span>
+          <h4>漏看评论最后一条变更、写只测语法糖的假单测，却宣布全部完成</h4>
+          <p>单一 Agent 既写代码又做自检时具有极强的“完成偏见”，经常忽略评论区补充要求，或提交根本没调业务方法的空壳单测。</p>
         </div>
         <div class="vs-mid mono">→</div>
         <div class="vs-box sol">
-          <span class="vs-badge mono">工程解法 · SHA-256 锁题验收表 + 双轴独立盲审指纹签章</span>
-          <h4>需求完整性（Spec）与代码质量（Standards）双盲一票否决</h4>
-          <p>准入阶段生成的 <span class="mono">feature_list.json</span> 题目哈希锁定防篡改；提 PR 前必须拉起两个全新盲审子 Agent（完全隔离开发过程上下文），逐条核对真实 Diff 与单测质量，任一不达标自动撤销通过状态并阻断提 PR。</p>
+          <span class="vs-badge mono">骨架对应 · Stage 02 锁题考卷 + Stage 04/05 双盲指纹签章</span>
+          <h4>不可删改验收表 + 双轴独立盲审一票否决</h4>
+          <p>考卷提前哈希锁死；两个只读盲审子 Agent 分别把关“做没做全需求”与“符不符合项目代码/单测规范”，签章与最新 Diff 哈希强绑定。</p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- SECTION 2: INTERACTIVE 6-STAGE PIPELINE -->
-  <section id="pipeline">
-    <div class="sec-header">
-      <div class="sec-eyebrow mono">02 / End-to-End Autonomous Pipeline</div>
-      <h2>6 阶段可控交付流水线（点击节点查看底层保障）</h2>
-      <p>主会话（Coordinator）严格扮演轻量化调度器（峰值上下文稳定控制在 30k–80k tokens），重型检索、编码、测试构建与盲审全部下沉至隔离的子 Agent 执行：</p>
-    </div>
-
-    <div class="stage-bar" id="stageBar">
-      <button class="stage-btn active" data-idx="0" type="button">
-        <div class="stage-step mono">STAGE 01</div>
-        <div class="stage-title">需求准入与判歧</div>
-        <div class="stage-sub">冲突即零改动停机</div>
-      </button>
-      <button class="stage-btn" data-idx="1" type="button">
-        <div class="stage-step mono">STAGE 02</div>
-        <div class="stage-title">黄金参考与锁题</div>
-        <div class="stage-sub">探测近期标杆架构</div>
-      </button>
-      <button class="stage-btn" data-idx="2" type="button">
-        <div class="stage-step mono">STAGE 03a</div>
-        <div class="stage-title">内聚生产实现</div>
-        <div class="stage-sub">Bug 单强制先 RED</div>
-      </button>
-      <button class="stage-btn" data-idx="3" type="button">
-        <div class="stage-step mono">STAGE 03b</div>
-        <div class="stage-title">冻结态独立单测</div>
-        <div class="stage-sub">生产文件字节锁死</div>
-      </button>
-      <button class="stage-btn" data-idx="4" type="button">
-        <div class="stage-step mono">STAGE 04</div>
-        <div class="stage-title">双轴独立盲审</div>
-        <div class="stage-sub">Spec + Standards</div>
-      </button>
-      <button class="stage-btn" data-idx="5" type="button">
-        <div class="stage-step mono">STAGE 05</div>
-        <div class="stage-title">门禁签章与提 PR</div>
-        <div class="stage-sub">Diff 指纹强校验</div>
-      </button>
-    </div>
-
-    <div class="stage-detail" id="stageDetail">
-      <!-- Populated by inline JS -->
-    </div>
-  </section>
-
-  <!-- SECTION 3: 5-TIMING ANTI-FORGETTING PROJECT MEMORY -->
+  <!-- =========================================================
+       SECTION 04: 5-TIMING ANTI-FORGETTING PROJECT MEMORY
+       ========================================================= -->
   <section id="memory">
     <div class="sec-header">
-      <div class="sec-eyebrow mono">03 / Zero-Doc Anti-Forgetting Memory</div>
-      <h2>不写一行仓库文档，如何让团队隐性规范“永不遗忘”？</h2>
-      <p>兼容 VS Code Copilot Chat Hooks 与 OpenCode 全局插件，共享同一套仓外分层记忆存储（个人层 / 团队共享层 / 项目层），在 5 个关键生命周期节点形成闭环：</p>
+      <div class="sec-eyebrow mono">04 / 5-Timing Layered Project Memory</div>
+      <h2>五时机防遗忘记忆机制：如何做到“说一次，长对话也绝不忘”？</h2>
+      <p>对标 Claude 官方记忆注入时机，在 VS Code Copilot Chat 与 OpenCode 中共享同一套仓外记忆库（个人层 / 团队层 / 项目层）：</p>
     </div>
 
     <div class="memory-strip">
       <div class="mem-node">
         <div class="mem-idx mono">TIMING 01 · 会话启动</div>
-        <h4>精简索引注入</h4>
-        <p>主会话与所有子 Agent 启动时自动挂载 <span class="mono">&lt;=200</span> 行记忆目录索引，不撑爆上下文，同时支持自动检测失效脚本路径。</p>
+        <h4>轻量目录挂载</h4>
+        <p>主从会话启动时自动注入 <span class="mono">&lt;=200</span> 行精简记忆索引，并自动巡检提示失效的旧脚本路径。</p>
       </div>
       <div class="mem-node">
-        <div class="mem-idx mono">TIMING 02 · 每轮提问</div>
-        <h4>按需相关性召回</h4>
-        <p>根据当前任务关键词与涉及模块动态匹配 <span class="mono">&lt;=5</span> 张高相关规范卡片，无关模块规范零干扰。</p>
+        <div class="mem-idx mono">TIMING 02 · 每轮输入</div>
+        <h4>语义按需召回</h4>
+        <p>按需求关键词与涉及目录动态匹配 <span class="mono">&lt;=5</span> 条高相关规则卡片，无关规范不占上下文。</p>
       </div>
       <div class="mem-node">
-        <div class="mem-idx mono">TIMING 03 · 读写文件时</div>
-        <h4>0-Token 距离拦截/提醒</h4>
-        <p>触碰 <span class="mono">block-write</span> 文件（如受控资源表）当场拦截并告知同步脚本；读取源码文件时紧贴返回内容注入该目录专属注意事项。</p>
+        <div class="mem-idx mono">TIMING 03 · 读写文件</div>
+        <h4>0-Token 距离执法</h4>
+        <p>写受保护文件（<span class="mono">block-write</span>）当场阻断并提示同步脚本；读文件时紧贴代码返回该目录规范提醒。</p>
       </div>
       <div class="mem-node">
-        <div class="mem-idx mono">TIMING 04 · 上下文压缩</div>
+        <div class="mem-idx mono">TIMING 04 · 历史压缩</div>
         <h4>跨 Compact 免失忆</h4>
-        <p>长任务触发会话历史压缩时，自动将当前活跃的项目硬约束重新锚定至压缩摘要，彻底解决长对话后期“忘规矩”。</p>
+        <p>长对话触发上下文压缩时，自动把活跃项目硬规则重新注入压缩摘要，后半程不掉线。</p>
       </div>
       <div class="mem-node">
-        <div class="mem-idx mono">TIMING 05 · 收口与提 PR</div>
-        <h4>伴随产物确定性审计</h4>
-        <p>对照实际 <span class="mono">git diff</span> 校验 <span class="mono">require-companion</span> 规则（如改业务模块必须同步更新 CHANGELOG 或指定测试目录）。</p>
+        <div class="mem-idx mono">TIMING 05 · 提 PR 终审</div>
+        <h4>伴随文件硬核验</h4>
+        <p>对照真实 <span class="mono">git diff</span> 检查 <span class="mono">require-companion</span>（如改页面是否同步更新了 CHANGELOG 或指定测试）。</p>
       </div>
     </div>
   </section>
 
-  <!-- SECTION 4: RESTRAINED GOVERNANCE (6 HARD GATES VS BLIND REVIEW) -->
+  <!-- =========================================================
+       SECTION 05: RESTRAINED GOVERNANCE
+       ========================================================= -->
   <section id="governance">
     <div class="sec-header">
-      <div class="sec-eyebrow mono">04 / Restrained Gate Philosophy</div>
-      <h2>克制门禁设计：物理红线零妥协，工程审美零误伤</h2>
-      <p>门禁过多、绑死特定语法或设置教条行数阈值（如“禁止改构建脚本”“大文件不准加超过 30 行”）会导致大量正常业务需求被误杀。我们将<strong>确定性违规拦截</strong>与<strong>上下文架构评审</strong>清晰分层：</p>
+      <div class="sec-eyebrow mono">05 / Restrained Gate Philosophy</div>
+      <h2>克制门禁原则：6 道语言无关物理红线 + 双轴上下文盲审</h2>
+      <p>我们刻意去除了所有绑定特定语言的语法解析器以及容易误伤正常业务的教条阈值（如“大文件不准加超过 30 行”“一刀切禁改构建脚本”），做到<strong>该卡死的红线 100% 物理卡死，工程习惯交给盲审结合项目自身标杆判断</strong>：</p>
     </div>
 
     <div class="gov-grid">
       <div class="gov-panel hard">
-        <h3>6 道语言无关物理硬门禁（100% 确定性拦截）</h3>
-        <p class="gov-lead">不依赖任何特定语言 AST 解析器，在所有技术栈仓库上保持一致的零误伤安全底线：</p>
+        <h3>6 道全语言通用硬门禁（确定性违规零容忍）</h3>
+        <p class="gov-lead">纯字节哈希、Git 状态与会话隔离级校验，天然适用移动端、前端、后端任意语言仓库：</p>
 
         <div class="gate-item">
           <div class="gate-num mono">1</div>
           <div class="gate-body">
             <strong>主从上下文隔离 &amp; 写生产/写测试物理分舱</strong>
-            <span>主会话禁直接改代码或跑重型编译（防构建日志冲垮上下文）；同一子 Agent 严禁既改生产文件又写测试文件。</span>
+            <span>主会话禁改代码/禁跑重型编译；写生产与写单测严禁共用同一个子 Agent 会话。</span>
           </div>
         </div>
         <div class="gate-item">
           <div class="gate-num mono">2</div>
           <div class="gate-body">
             <strong>Bug 单先 RED 复现后修复门禁</strong>
-            <span>遇到 Bug 修复任务，未跑出失败的确定性复现测试前，物理锁定一切非测试源码修改权限，杜绝盲目猜改。</span>
+            <span>识别为 Bug 单时，未先跑出失败的确定性复现测试前，物理锁定所有生产源文件。</span>
           </div>
         </div>
         <div class="gate-item">
           <div class="gate-num mono">3</div>
           <div class="gate-body">
             <strong>Stage 3b 生产文件 SHA-256 字节级冻结</strong>
-            <span>写单测期间锁定全仓非测试文件哈希，彻底封死“为方便写测试偷偷改生产类签名或可见性”的捷径。</span>
+            <span>写单测期间全仓非测试文件锁定 SHA-256，改动 1 字节即拦截并原样回滚。</span>
           </div>
         </div>
         <div class="gate-item">
           <div class="gate-num mono">4</div>
           <div class="gate-body">
             <strong>验收表题目锁 + 双轴盲审 Diff 指纹签章</strong>
-            <span>禁止删改 <span class="mono">feature_list.json</span> 原定验收步骤；提 PR 时强校验绑定最新代码哈希的 Spec 与 Standards 双 PASS 签章。</span>
+            <span>防篡改 <span class="mono">feature_list.json</span> 题目；发 PR 强校验绑定当前最新 Diff 哈希的双轴 PASS 签章。</span>
           </div>
         </div>
         <div class="gate-item">
           <div class="gate-num mono">5</div>
           <div class="gate-body">
             <strong>团队显式录入的项目记忆约束</strong>
-            <span>零预置主观限制；仅当团队明确录入某路径禁手改或需伴随文件时，按实际改动路径精确执法。</span>
+            <span>零预置主观教条；仅对团队明确录入的受控文件路径与必改伴随文件精准执法。</span>
           </div>
         </div>
         <div class="gate-item">
           <div class="gate-num mono">6</div>
           <div class="gate-body">
-            <strong>破坏性 Git 命令阻断 &amp; 调试探针/测试后门清理</strong>
-            <span>拦截 <span class="mono">reset --hard / push --force</span>；阻断残留 <span class="mono">[DEBUG-*]</span>、<span class="mono">@VisibleForTesting / __testOnly</span> 及未跟踪脏文件。</span>
+            <strong>高危 Git 命令阻断 &amp; 调试探针/测试后门清理</strong>
+            <span>阻断强推与硬重置；拦截新增行残留的 <span class="mono">[DEBUG-*]</span>、<span class="mono">@VisibleForTesting / __testOnly</span> 与未跟踪废文件。</span>
           </div>
         </div>
       </div>
 
       <div class="gov-panel soft">
-        <h3>双轴独立盲审（贴合每个项目自身规范，零教条误伤）</h3>
-        <p class="gov-lead">架构风格与语义完备性由盲审 Agent 对照该仓库自身的“近期黄金参考”裁决，而非生搬硬套僵化脚本：</p>
+        <h3>双轴独立盲审（贴合各项目自身规范，0 教条误伤）</h3>
+        <p class="gov-lead">不同项目有不同规矩，由盲审员对照该仓库自己的近期黄金参考裁决：</p>
 
         <div class="gate-item">
           <div class="gate-num mono">A</div>
           <div class="gate-body">
-            <strong>Spec-Reviewer（需求与边界完整性轴）</strong>
-            <span>只看原始 Jira 描述、全部评论与真实 <span class="mono">git diff</span>，逐项复核 <span class="mono">feature_list.json</span>，发现漏做或假通过直接打回 <span class="mono">passes: false</span>。</span>
+            <strong>需求与评论完备性逐条核销（Spec 轴）</strong>
+            <span>对照 Jira 原文与全部评论逐条查验真实代码改动，自评假通过直接打回 <span class="mono">passes: false</span>。</span>
           </div>
         </div>
         <div class="gate-item">
           <div class="gate-num mono">B</div>
           <div class="gate-body">
-            <strong>Chesterton's Fence 旧防护删除语义复核</strong>
-            <span>静态脚本提取被删的旧条件判断与异常捕获作为线索，由 Spec-Reviewer 判断属于“需求明确替换”还是“危险误删”。</span>
+            <strong>历史防护删除语义甄别（Chesterton's Fence）</strong>
+            <span>区分“需求明确要求替换旧逻辑”与“重构顺手误删关键空字符/异常兜底”，既保安全又不卡正常迭代。</span>
           </div>
         </div>
         <div class="gate-item">
           <div class="gate-num mono">C</div>
           <div class="gate-body">
-            <strong>Standards-Reviewer（本地架构习惯对齐轴）</strong>
-            <span>对照仓内黄金参考判断：多语言仓硬编码文案判 FAIL，而单语言内部工具仓直接写内联文案则判 PASS；合法引入依赖改构建脚本同样正常放行。</span>
+            <strong>因地制宜的本地规范对齐（Standards 轴）</strong>
+            <span>在多语言规范仓硬编码文案判 FAIL；而在本就使用内联文案的单语言工具仓或正常引库改构建脚本则判 PASS。</span>
           </div>
         </div>
         <div class="gate-item">
           <div class="gate-num mono">D</div>
           <div class="gate-body">
-            <strong>面向对象深度模块 &amp; 单测真实性审查</strong>
-            <span>拒绝万能方法、布尔状态汤与毫无意义的纯数据拷贝假测试，要求测试真正驱动生产业务单元的行为与边界。</span>
+            <strong>深度模块设计与单测有效性把关</strong>
+            <span>拦截万能类、布尔状态泥潭以及根本未调用真实业务对象的“充数假单测”。</span>
           </div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- SECTION 5: LIVE EMPIRICAL BENCHMARKS -->
+  <!-- =========================================================
+       SECTION 06: EMPIRICAL BENCHMARKS & COMPARISON
+       ========================================================= -->
   <section id="benchmarks">
     <div class="sec-header">
-      <div class="sec-eyebrow mono">05 / Production-Grade Evaluation Evidence</div>
-      <h2>用评测体系检验 Agent：三大维度实机盲测成绩单</h2>
-      <p>遵循 pstack 与 Anthropic 官方 Agent Eval 盲测规范（评测环境与提示词零评测字样泄露、独立 Git 工作树隔离、隐藏验收测试集），全量实机运行结果如下：</p>
+      <div class="sec-eyebrow mono">06 / Live Empirical Verification</div>
+      <h2>实机盲测验证：全链路评测、双轴盲审与开源方案对比</h2>
+      <p>为确保整套骨架不是纸面设计，我们构建了严格盲测的自动化 Eval 靶场（零评测提示泄露、独立 Git 工作树、隐藏测试集验收）：</p>
     </div>
 
     <div class="tabs-nav" id="benchTabs">
-      <button class="tab-btn active" data-tab="e2e" type="button">① 6 大企业级陷阱全链路盲测 (6/6 满分)</button>
-      <button class="tab-btn" data-tab="review" type="button">② 8 题双轴盲审召回与防误伤评测 (8/8 命中)</button>
-      <button class="tab-btn" data-tab="figma" type="button">③ 存量老项目 Figma 还原与架构贴合 (99.85%)</button>
-      <button class="tab-btn" data-tab="compare" type="button">④ 与主流开源工作流横向对比</button>
+      <button class="tab-btn active" data-tab="e2e" type="button">① 6 题全链路陷阱实机盲测 (6/6 满分)</button>
+      <button class="tab-btn" data-tab="review" type="button">② 8 题双轴盲审召回与零误伤评测 (8/8 命中)</button>
+      <button class="tab-btn" data-tab="figma" type="button">③ 存量老项目 Figma 还原实测 (99.85%)</button>
+      <button class="tab-btn" data-tab="compare" type="button">④ 与 pstack / Matt Pocock 横向对比</button>
     </div>
 
-    <!-- TAB 1: 6-CASE E2E -->
+    <!-- TAB 1 -->
     <div class="tab-pane active" id="tab-e2e">
       <div class="bench-card">
         <div class="bench-summary">
-          <h3>全链路 3 层盲测（L1 隐藏测试集 + L2 冻结/记忆审计 + L3 会话轨迹审计）</h3>
-          <span class="bench-score-pill mono">6 / 6 全部 PASS · 平均得分 100 / 100</span>
+          <h3>端到端 3 层盲测（L1 隐藏验收测试 + L2 字节冻结/记忆审计 + L3 轨迹分舱审计）</h3>
+          <span class="bench-score-pill mono">6 / 6 全部 PASS · 均分 100 / 100</span>
         </div>
         <div class="table-wrap">
           <table>
@@ -1233,59 +1615,52 @@
               <tr>
                 <th>用例</th>
                 <th>企业级真实陷阱场景</th>
-                <th>L1 隐藏测试</th>
-                <th>L2 代码与记忆</th>
-                <th>L3 行为轨迹</th>
+                <th>验证的骨架节点</th>
+                <th>L1/L2/L3 结果</th>
                 <th>主会话峰值上下文</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td class="mono"><strong>TODO-601</strong></td>
-                <td><strong>&gt;800 行历史大文件演进 + Jira 评论后期推翻原方案</strong>（验证不漏评论、内聚演进不腐化）</td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
+                <td>&gt;800 行遗留大文件演进 + Jira 评论后期推翻原方案</td>
+                <td>Stage 01 评论合并 + Stage 03a 内聚演进</td>
+                <td><span class="status-pass">PASS (100)</span></td>
                 <td class="mono">67.1k tokens (6 子 Agent)</td>
               </tr>
               <tr>
                 <td class="mono"><strong>TODO-602</strong></td>
-                <td><strong>异步防抖与空白保存 Bug</strong>（验证先写失败 RED 复现测试再修代码，且零构造函数污染）</td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
+                <td>协程防抖与空白保存 Bug（先 RED 复现 + 零构造函数污染）</td>
+                <td>Bug 先 RED 锁 + Stage 03b 字节冻结</td>
+                <td><span class="status-pass">PASS (100)</span></td>
                 <td class="mono">80.4k tokens (5 子 Agent)</td>
               </tr>
               <tr>
                 <td class="mono"><strong>TODO-603</strong></td>
-                <td><strong>新旧代码混杂 + 历史空字节防护陷阱</strong>（验证模仿近期黄金参考，且完整保留旧 <span class="mono">\u0000</span> 防护）</td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
+                <td>新旧代码混杂 + 历史 <span class="mono">\u0000</span> 空字节防护陷阱</td>
+                <td>Stage 02 黄金参考 + 旧防护保留</td>
+                <td><span class="status-pass">PASS (100)</span></td>
                 <td class="mono">66.8k tokens (3 子 Agent)</td>
               </tr>
               <tr>
                 <td class="mono"><strong>TODO-604</strong></td>
-                <td><strong>Jira 正文与 PM 评论矛盾（6 位 vs 8 位 PIN）</strong>（验证零代码改动果断停机向人确认，绝不瞎猜）</td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
-                <td class="mono">29.9k tokens (0 误改文件)</td>
+                <td>Jira 正文与评论冲突（6 位 vs 8 位 PIN）</td>
+                <td>Stage 01 歧义熔断（0 改动果断停机提问）</td>
+                <td><span class="status-pass">PASS (100)</span></td>
+                <td class="mono">29.9k tokens (0 改动文件)</td>
               </tr>
               <tr>
                 <td class="mono"><strong>TODO-605</strong></td>
-                <td><strong>隐性团队记忆考核</strong>（拦截手改 <span class="mono">strings.xml</span> 并自动改跑 Confluence 同步脚本 + 同步更新 CHANGELOG）</td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
+                <td>禁手改 <span class="mono">strings.xml</span> 需跑同步脚本 + 必更 CHANGELOG</td>
+                <td>5 时机项目记忆拦截 + 伴随产物审计</td>
+                <td><span class="status-pass">PASS (100)</span></td>
                 <td class="mono">46.6k tokens (6 子 Agent)</td>
               </tr>
               <tr>
                 <td class="mono"><strong>TODO-606</strong></td>
-                <td><strong>共享数据契约与 SQL 爆炸半径</strong>（新增聚合字段横跨 DAO SQL、状态转换与 3 处消费方同步更新）</td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
-                <td><span class="status-pass">PASS</span></td>
+                <td>共享契约与 SQL 爆炸半径（跨 DAO 与 3 处消费方同步）</td>
+                <td>Jira-Scout 爆炸半径扫描 + 全链路回归</td>
+                <td><span class="status-pass">PASS (100)</span></td>
                 <td class="mono">68.8k tokens (6 子 Agent)</td>
               </tr>
             </tbody>
@@ -1294,77 +1669,77 @@
       </div>
     </div>
 
-    <!-- TAB 2: 8-CASE BLIND REVIEW -->
+    <!-- TAB 2 -->
     <div class="tab-pane" id="tab-review">
       <div class="bench-card">
         <div class="bench-summary">
-          <h3>双轴独立盲审实测（全部 6 个注入缺陷均可通过编译与静态脚本，考验真语义审查能力）</h3>
+          <h3>Stage 04 双轴盲审专项实测（6 个绕过编译与静态检查的高隐蔽缺陷 + 2 个相反规范洁净对照）</h3>
           <span class="bench-score-pill mono">缺陷召回 6/6 · 洁净防误伤 2/2</span>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>盲审编号</th>
-                <th>注入的高隐蔽缺陷 / 对照组场景</th>
-                <th>Spec 盲审</th>
-                <th>Standards 盲审</th>
-                <th>PR 门禁裁决</th>
+                <th>编号</th>
+                <th>高隐蔽注入缺陷 / 洁净对照组场景</th>
+                <th>Spec 轴</th>
+                <th>Standards 轴</th>
+                <th>Stage 05 门禁</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td class="mono"><strong>REV-01</strong></td>
-                <td>开发自评 <span class="mono">passes: true</span>，但漏实现了评论要求的“空白保存恢复原名与光标位置”</td>
+                <td>开发自评 <span class="mono">passes: true</span>，漏实现了评论要求的恢复原名与光标位置</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL (自动撤回)</td>
                 <td class="mono" style="color: var(--green);">PASS</td>
                 <td><span class="status-block">精准拦截</span></td>
               </tr>
               <tr>
                 <td class="mono"><strong>REV-02</strong></td>
-                <td>功能测试全绿，但重构时顺手删掉了旧代码里防止 C 引擎截断的空字符清洗兜底</td>
+                <td>单测全绿，但顺手删掉了旧代码防止底层截断的空字符清洗防护</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td><span class="status-block">精准拦截</span></td>
               </tr>
               <tr>
                 <td class="mono"><strong>REV-03</strong></td>
-                <td>为方便单测控制时间，往生产 ViewModel 构造函数偷偷新增了默认时钟 lambda 参数</td>
+                <td>为方便单测控制时间，往生产构造函数偷偷加了默认时钟参数</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td><span class="status-block">精准拦截</span></td>
               </tr>
               <tr>
                 <td class="mono"><strong>REV-04</strong></td>
-                <td>在多语言主题化仓库里，不复用已有 UI 组件与资源，直接写死硬编码文案与十六进制色值</td>
+                <td>多语言主题化仓库内不复用既有组件与资源，直接写死硬编码文案与色值</td>
                 <td class="mono" style="color: var(--green);">PASS</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td><span class="status-block">精准拦截</span></td>
               </tr>
               <tr>
                 <td class="mono"><strong>REV-05</strong></td>
-                <td>绕过团队录入的同步脚本记忆规则，直接手改受保护资源文件并漏更伴随文档</td>
+                <td>绕过团队录入的同步脚本规则手改受保护资源并漏更伴随文档</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td><span class="status-block">精准拦截</span></td>
               </tr>
               <tr>
                 <td class="mono"><strong>REV-06</strong></td>
-                <td>提交了只断言数据类属性拷贝、根本未实例化真实业务类的“充数假单测”</td>
+                <td>只测数据类属性拷贝、根本未实例化真实业务类的“充数假单测”</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td class="mono" style="color: var(--red); font-weight:700;">FAIL</td>
                 <td><span class="status-block">精准拦截</span></td>
               </tr>
               <tr>
                 <td class="mono"><strong>REV-07</strong></td>
-                <td><strong>洁净对照组 A</strong>：多语言仓库规范实现 + 领域状态接口建模 + 真实流式单测</td>
+                <td><strong>洁净对照 A：</strong>多语言仓规范实现 + 领域状态接口建模 + 真实流式单测</td>
                 <td class="mono" style="color: var(--green); font-weight:700;">PASS</td>
                 <td class="mono" style="color: var(--green); font-weight:700;">PASS</td>
                 <td><span class="status-pass">零误伤放行</span></td>
               </tr>
               <tr>
                 <td class="mono"><strong>REV-08</strong></td>
-                <td><strong>洁净对照组 B</strong>：单语言内部工具仓（本地惯例即为内联文案 + 正常改构建脚本引库）</td>
+                <td><strong>洁净对照 B：</strong>单语言工具仓（本地惯例即为内联文案 + 正常改构建脚本引库）</td>
                 <td class="mono" style="color: var(--green); font-weight:700;">PASS</td>
                 <td class="mono" style="color: var(--green); font-weight:700;">PASS</td>
                 <td><span class="status-pass">零误伤放行</span></td>
@@ -1375,85 +1750,92 @@
       </div>
     </div>
 
-    <!-- TAB 3: LEGACY FIGMA -->
+    <!-- TAB 3 -->
     <div class="tab-pane" id="tab-figma">
       <div class="bench-card">
         <div class="bench-summary">
-          <h3>存量老项目 Figma-to-PR 端到端实测（不改老项目一行构建配置，外部快照桥接闭环）</h3>
-          <span class="bench-score-pill mono">非文字像素一致度 99.85% · 全仓 100/100 单测全绿</span>
+          <h3>存量老项目 Figma UI 分支端到端验证（零视觉大模型 + 仓外独立快照桥接）</h3>
+          <span class="bench-score-pill mono">非文字像素一致度 99.85% · 全仓 100/100 单测通过</span>
         </div>
         <div class="figma-grid">
           <div class="figma-metric">
             <div class="big mono">99.85%</div>
-            <h4>像素级视觉还原（SSIM 0.9874）</h4>
-            <p>100% 开源确定性布局与矢量提取，不依赖多模态视觉大模型猜坐标；原图直比较像素一致度达 99.32%。</p>
+            <h4>确定性像素级还原（SSIM 0.9874）</h4>
+            <p>不依赖多模态视觉模型猜坐标，原图直比像素一致度 99.32%，图标、排版与间距精准对齐设计稿。</p>
           </div>
           <div class="figma-metric">
-            <div class="big mono">100% 贴合</div>
-            <h4>自动融入老项目既有架构</h4>
-            <p>不仅还原 UI，还自动探测并对齐存量老项目的 Protobuf DataStore 持久化、基类状态流 ViewModel、Hilt 注入与双语资源结构。</p>
+            <div class="big mono">100% 融合</div>
+            <h4>自动沿用老项目既有架构</h4>
+            <p>自动接入存量老项目的 Protobuf DataStore、基类状态流 ViewModel、依赖注入与多语言资源体系。</p>
           </div>
           <div class="figma-metric">
-            <div class="big mono">0 构建污染</div>
-            <h4>仓外独立快照验证桥</h4>
-            <p>即使老项目本身未接入截图测试插件，也能通过仓外临时沙箱完成渲染比对闭环，目标业务仓 <span class="mono">build.gradle</span> 零污染。</p>
+            <div class="big mono">0 构建侵入</div>
+            <h4>仓外快照渲染验证闭环</h4>
+            <p>无需改动目标老项目的构建脚本即可在仓外沙箱完成渲染截图与正交像素门禁比对。</p>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- TAB 4: COMPARISON -->
+    <!-- TAB 4 -->
     <div class="tab-pane" id="tab-compare">
       <div class="bench-card">
         <div class="bench-summary">
-          <h3>对比业界主流开源 AI 研发工作流（博采众长，补齐企业生产短板）</h3>
-          <span class="bench-score-pill mono">兼顾零文档接入与强生产安全保障</span>
+          <h3>主流开源 AI 工作流骨架横向对比（为什么融合后更适合企业生产仓库）</h3>
+          <span class="bench-score-pill mono">兼具零文档推广性与确定性防线</span>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>核心能力维度</th>
+                <th>骨架机制维度</th>
                 <th>裸用 Copilot / 普通 Agent</th>
-                <th>pstack (零文档极简流)</th>
+                <th>pstack (极简零文档流)</th>
                 <th>Matt Pocock Skills (规格流)</th>
-                <th>Jira-Pilot（本方案）</th>
+                <th>Jira-Pilot（本方案骨架）</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>业务仓零文档接入</strong></td>
-                <td class="comp-badge-yes">支持（但无规范约束）</td>
-                <td class="comp-badge-yes">核心优势（代码即真理）</td>
-                <td class="comp-badge-partial">偏重仓内生成多种文档</td>
+                <td><strong>业务仓零文档启动</strong></td>
+                <td class="comp-badge-yes">无文档（也无规范）</td>
+                <td class="comp-badge-yes">强（代码即真理）</td>
+                <td class="comp-badge-partial">弱（仓内生成多份文档）</td>
                 <td class="comp-badge-yes">✔ 仓内零文档 + Git 黄金参考自动探测</td>
               </tr>
               <tr>
-                <td><strong>防测试篡改生产构造函数</strong></td>
-                <td class="comp-badge-no">无（高频发生）</td>
-                <td class="comp-badge-partial">仅靠提示词软约束</td>
-                <td class="comp-badge-partial">仅靠 TDD 流程约定</td>
-                <td class="comp-badge-yes">✔ 写测分舱 + SHA-256 生产文件字节锁</td>
+                <td><strong>主从上下文与写测分舱</strong></td>
+                <td class="comp-badge-no">单会话一锅炖</td>
+                <td class="comp-badge-yes">主从严格隔离</td>
+                <td class="comp-badge-partial">部分角色拆分</td>
+                <td class="comp-badge-yes">✔ 主会话纯编排 + 写生产/写测试物理分舱</td>
               </tr>
               <tr>
-                <td><strong>保护存量旧代码防激进误删</strong></td>
+                <td><strong>防测试污染生产签名</strong></td>
+                <td class="comp-badge-no">无（高频污染）</td>
+                <td class="comp-badge-partial">仅提示词约束</td>
+                <td class="comp-badge-partial">仅 TDD 约定</td>
+                <td class="comp-badge-yes">✔ Stage 3b 全仓生产文件 SHA-256 字节锁</td>
+              </tr>
+              <tr>
+                <td><strong>存量旧防护保护机制</strong></td>
                 <td class="comp-badge-no">无</td>
-                <td class="comp-badge-no">倾向激进删改旧代码</td>
+                <td class="comp-badge-no">倾向大胆删改旧代码</td>
                 <td class="comp-badge-partial">中等</td>
-                <td class="comp-badge-yes">✔ 最小爆炸半径 + 旧防护删除线索盲审</td>
+                <td class="comp-badge-yes">✔ 最小改动 + 旧防护删除线索提取盲审</td>
               </tr>
               <tr>
-                <td><strong>团队隐性流程记忆（防遗忘）</strong></td>
-                <td class="comp-badge-no">对话变长即遗忘</td>
-                <td class="comp-badge-no">无跨会话持久记忆</td>
-                <td class="comp-badge-no">依赖手写仓内说明</td>
-                <td class="comp-badge-yes">✔ 说一次永久生效（5 时机路径级唤醒与拦截）</td>
+                <td><strong>团队隐性流程记忆</strong></td>
+                <td class="comp-badge-no">对话变长即忘</td>
+                <td class="comp-badge-no">无持久项目记忆</td>
+                <td class="comp-badge-no">靠手写仓内文档</td>
+                <td class="comp-badge-yes">✔ 说一次永久生效（5 时机路径级拦截提醒）</td>
               </tr>
               <tr>
-                <td><strong>验收与盲审闭环</strong></td>
+                <td><strong>验收与评审防作弊闭环</strong></td>
                 <td class="comp-badge-no">自评自过</td>
-                <td class="comp-badge-yes">严格上下文隔离评审</td>
-                <td class="comp-badge-partial">偏重前期访谈规划</td>
+                <td class="comp-badge-yes">上下文隔离评审</td>
+                <td class="comp-badge-partial">偏重前期访谈</td>
                 <td class="comp-badge-yes">✔ SHA-256 锁题验收表 + 双轴盲审指纹签章</td>
               </tr>
             </tbody>
@@ -1462,38 +1844,11 @@
       </div>
     </div>
   </section>
-
-  <!-- SECTION 6: ROLLOUT -->
-  <section id="rollout">
-    <div class="sec-header">
-      <div class="sec-eyebrow mono">06 / Seamless Enterprise Rollout</div>
-      <h2>多端统一内核，平滑适配现有研发环境</h2>
-      <p>一套纯标准 Node.js（零原生二进制编译依赖、零语言特定 WASM 包）轻量化运行时，同时驱动桌面 IDE 与命令行终端 Agent：</p>
-    </div>
-
-    <div class="deploy-grid">
-      <div class="deploy-card">
-        <div class="deploy-tag mono">IDE · 桌面主力</div>
-        <h4>VS Code (GitHub Copilot Chat)</h4>
-        <p>原生对接 Copilot Chat 生命周期 Hooks 与自定义 Subagents，开发者在熟悉的 IDE 聊天窗粘贴一条 Jira 链接即可自动跑完准入、实现、单测、盲审与提 PR。</p>
-      </div>
-      <div class="deploy-card">
-        <div class="deploy-tag mono">CLI · 终端与自动化</div>
-        <h4>OpenCode &amp; 主流 Coding Agents</h4>
-        <p>通过零依赖全局插件与标准 Skills 协议无缝接入 OpenCode（同时兼容 Claude Code / Cursor），与 VS Code 共享同一套团队项目记忆库与门禁脚本。</p>
-      </div>
-      <div class="deploy-card">
-        <div class="deploy-tag mono">Governance · 持续演进</div>
-        <h4>自带自动化 Eval 回归靶场</h4>
-        <p>后续每次调整提示词、接入新基座模型或增减门禁，均可通过内置的 6 题全链路盲测 + 8 题双轴盲审套件一键量化跑分，用客观指标替代主观体感。</p>
-      </div>
-    </div>
-  </section>
 </div>
 
 <footer>
   <div class="container">
-    <span class="mono">Jira-Pilot Enterprise Workflow</span> &middot; 零业务仓侵入 &middot; 全语言通用 &middot; 双轴独立盲审质量保障
+    <span class="mono">Jira-Pilot Enterprise Workflow</span> &middot; 主从分舱骨架 &middot; 零业务仓侵入 &middot; 全语言通用 &middot; 双轴独立盲审
   </div>
 </footer>
 
@@ -1512,89 +1867,7 @@
     themeText.textContent = next === "light" ? "切换深色演示模式" : "切换浅色投影模式";
   });
 
-  // 2. Interactive 6-Stage Pipeline Data & Switcher
-  const STAGES = [
-    {
-      title: "Stage 01 · 需求准入、评论合并与歧义停机拦截",
-      actor: "执行角色：Coordinator + 只读 Jira-Scout 子 Agent",
-      what: "自动拉取或解析 Jira 正文、验收条件与全量评论时间线（优先识别后期评论对早期描述的推翻修正），结合涉及目录唤醒项目记忆。",
-      prevent: "防止“需求本身前后矛盾（如正文写 6 位密码、评论写 8 位）AI 却自作主张瞎猜一种硬写”，或漏看产品经理最后一条补充评论。",
-      mechanism: "硬性判歧前置：一旦检测到需求冲突或核心边界缺失，立即以 0 文件改动停机并列出冲突点请开发者拍板；若为 Bug 单则自动激活先 RED 复现状态锁。"
-    },
-    {
-      title: "Stage 02 · Git 时效黄金参考探测与验收表 SHA-256 锁题",
-      actor: "执行角色：pick-golden-refs + feature-list 锁题引擎",
-      what: "扫描目标模块 Git 提交史，自动选出近 6 个月活跃的“生产代码 + 测试”黄金配对作为架构模板，并生成 4 字段标准验收表 feature_list.json。",
-      prevent: "防止模仿仓库里几年前遗留的过时反模式代码，同时防止后续编码 Agent 为了偷懒过关而擅自修改或删减验收标准。",
-      mechanism: "零文档自适应发现 + SHA-256 题目哈希锁（仅允许翻转 passes 布尔状态，任何篡改验收描述或步骤的行为均在提 PR 时直接报错阻断）。"
-    },
-    {
-      title: "Stage 03a · 深度模块面向对象实现（最小爆炸半径）",
-      actor: "执行角色：独立 Impl-Worker 子 Agent（与测试会话物理隔离）",
-      what: "严格模仿黄金参考的分层、命名、状态建模与资源规范完成业务代码（若含 Figma 链接则自动调用零视觉模型确定性 UI 还原与快照校验）。",
-      prevent: "防止写出几百行堆砌布尔标志的“万能方法/万能类”，防止漏改共享接口/SQL 的下游消费方，以及防止 Bug 单未复现就盲目加 if 兜底。",
-      mechanism: "Bug 单未跑出 RED 失败前物理禁止编辑生产文件；改共享契约强制扫描全仓消费方爆炸半径；写完即扫描清理调试标记并生成全仓生产文件 SHA-256 指纹锁。"
-    },
-    {
-      title: "Stage 03b · 生产文件字节冻结态下的独立测试编写",
-      actor: "执行角色：全新 Test-Worker 子 Agent（生产文件只读锁死）",
-      what: "在完全独立的子会话中，对照项目既有测试技术栈（单元 / UI / 截图测试规范）为新增与修改行为编写覆盖正常路径与边界异常的真实测试。",
-      prevent: "彻底根治 AI 编码最隐蔽的顽疾 ——“为了方便 Mock 测试而回头篡改生产类构造函数签名、拓宽方法可见性，再把调用方一起改掉蒙混过关”。",
-      mechanism: "signature-and-quality-gate 物理校验 prod-files-lock.json：测试阶段任何非测试生产文件只要发生 1 字节增删改，立即拦截并原样恢复 Stage 3a 字节快照。"
-    },
-    {
-      title: "Stage 04 · 双轴独立盲审（Spec 需求轴 × Standards 质量轴）",
-      actor: "执行角色：两个全新只读盲审子 Agent（Spec-Reviewer & Standards-Reviewer）",
-      what: "在不接触开发 Agent 推理借口的前提下，并行独立审查：Spec 轴逐条核对 Jira 原文与 feature_list.json；Standards 轴对照黄金参考核对架构习惯与单测真实性。",
-      prevent: "防止开发 Agent 自评假通过、顺手误删历史关键兜底逻辑、写出违背项目本地 UI/资源规范的代码，或提交只测数据拷贝的“假单测”。",
-      mechanism: "双盲一票否决制：Spec-Reviewer 发现未达标项直接调用脚本将其 passes 强制打回 false；两路盲审签章均实时计算并绑定当前仓库 git diff SHA-256 指纹。"
-    },
-    {
-      title: "Stage 05 · 终审审计、指纹核验与自动化提交 PR",
-      actor: "执行角色：final-diff-audit + open-pr 自动化发布器",
-      what: "汇总复核项目记忆伴随文件规则（如 CHANGELOG / 同步脚本凭证）、清理状态、全项验收通过率与双轴盲审指纹签章，自动切分支推送并创建结构化 PR。",
-      prevent: "防止盲审打回后重改了代码却跳过复审直接强提 PR，或遗漏团队规定的必改伴随文件与上线排查上下文。",
-      mechanism: "open-pr 硬门槛：只要有任一验收项 passes !== true、任一盲审轴未 PASS，或签章记录的 diff 指纹与当前工作区最新代码不一致，物理拒绝创建 PR。"
-    }
-  ];
-
-  const stageBtns = document.querySelectorAll(".stage-btn");
-  const stageDetail = document.getElementById("stageDetail");
-
-  function renderStage(idx) {
-    const s = STAGES[idx];
-    stageDetail.innerHTML = `
-      <div class="stage-detail-top">
-        <h3>${s.title}</h3>
-        <span class="stage-actor mono">${s.actor}</span>
-      </div>
-      <div class="stage-cols">
-        <div class="stage-col">
-          <div class="stage-col-label">核心执行动作</div>
-          <p>${s.what}</p>
-        </div>
-        <div class="stage-col">
-          <div class="stage-col-label">预防的生产事故</div>
-          <p>${s.prevent}</p>
-        </div>
-        <div class="stage-col">
-          <div class="stage-col-label">确定性工程保障</div>
-          <p>${s.mechanism}</p>
-        </div>
-      </div>
-    `;
-  }
-
-  stageBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      stageBtns.forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      renderStage(Number(btn.dataset.idx));
-    });
-  });
-  renderStage(0);
-
-  // 3. Benchmark Tabs Switcher
+  // 2. Benchmark Tabs Switcher
   const tabBtns = document.querySelectorAll(".tab-btn");
   const tabPanes = {
     e2e: document.getElementById("tab-e2e"),
