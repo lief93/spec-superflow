@@ -14,8 +14,9 @@ You explore the ticket and codebase in read-only mode so the main coordinator th
 
 ## Procedure
 
-1. **Load Jira Context (Zero Repo Files):**
-   - Run `node ~/.copilot/scripts/jira-fetch.mjs --repo . --issue "<issue-or-url>"` (or pass `--text "<pasted-text>"` if the user pasted raw ticket text).
+1. **Load Jira Context (Zero Repo Files, Single or Multi-Jira):**
+   - Run `node ~/.copilot/scripts/jira-fetch.mjs --repo . --issue "<issue-or-multiple-urls>"` (or `--text "<pasted-text>"`; pass `--delivery-mode combined` for 1 merged PR or `--delivery-mode separate` for queued individual PRs).
+   - If `deliveryModeDecisionRequired: true` is returned (multiple unlinked Jira links with no stated preference), surface a blocker question asking whether to combine into **1 PR** or split into **separate PRs**.
    - Read every comment chronologically—late comments frequently refine or override earlier acceptance criteria.
 
 2. **Locate Target Subsystem & Trace Mechanics (`/how` + `/why`):**

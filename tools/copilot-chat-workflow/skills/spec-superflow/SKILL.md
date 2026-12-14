@@ -28,11 +28,11 @@ Track these 5 stages in your todo/steps tool and execute in strict sequence.
 
 ### Stage 1: Read-Only Scouting & Git-Recency Reference Discovery
 Spawn a **read-only subagent** instructed to follow [`roles/scout.md`](roles/scout.md):
-1. Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo <repoRoot> --issue "<ticket>"` (or `--text "<pasted-ticket>"`) and `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>` to load any recorded project norms.
+1. Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo <repoRoot> --issue "<ticket-or-multiple-urls>"` (supports **multiple Jira links/keys**; pass `--delivery-mode combined` to merge all tickets into **1 unified PR**, `--delivery-mode separate` to queue **N independent branches & PRs**, or default `auto` which auto-merges linked parent/subtasks and flags `deliveryModeDecisionRequired: true` when multiple unlinked tickets need developer choice) and `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>` to load any recorded project norms.
 2. Run `node ~/.agent-workflow/scripts/pick-golden-refs.mjs --repo <repoRoot> --target "<target-module>"` to identify `<6m` **`[Golden Reference Pairs]`** (`productionFile` + `companionTestFile`) and `>18m` **`[Legacy Denylist]`** files.
 3. Initialize the external Anthropic requirement checklist (`~/.agent-workflow/runs/<workspace>/<issue-key>/feature_list.json`, `category`/`description`/`steps`/`"passes": false`) via `node ~/.agent-workflow/scripts/feature-list.mjs --mode=init --repo <repoRoot> --items-json '<json>'`.
 4. Return the `<45`-line subsystem mental model, golden reference conventions, legacy file line counts, and any requirement blind spots.
-- **Gate 1:** Pause to ask the user if blind spots exist. For multi-PR cross-system tasks, show a `<15`-line Unit dependency checklist and wait for `go`.
+- **Gate 1:** Pause to ask the user if blind spots exist (including confirming `combined` 1-PR vs `separate` multi-PR delivery if `jira-fetch` returned `deliveryModeDecisionRequired: true`). For multi-PR cross-system tasks, show a `<15`-line Unit dependency checklist and wait for `go`.
 
 ### Stage 2: Scientific Red-Loop (for Bugs) & OOP Architecture Card
 1. **If Bug Fix:** Spawn a verifier subagent with `bug-scientific-loop` to construct and run **one fast, deterministic command/test that fails in RED** on the exact symptom. Paste the failing output. No RED command = no code edits.
@@ -78,4 +78,4 @@ Spawn a verification subagent following [`roles/live-verifier.md`](roles/live-ve
      ```bash
      node ~/.agent-workflow/scripts/open-pr.mjs --repo <repoRoot> --title "<PR Title>" --body-file "<externalPrBodyFile>"
      ```
-   - Report the created/updated GitHub PR URL and verification summary.
+   - Report the created/updated GitHub PR URL and verification summary. If running a `separate` multi-Jira queue (`remainingQueuedIssues.length > 0`), advance to the next ticket off clean trunk via `node ~/.agent-workflow/scripts/jira-fetch.mjs --advance-queue --repo <repoRoot>` (or pass `--advance-queue` to `open-pr.mjs`) and repeat Stages 1–5 for the next ticket.

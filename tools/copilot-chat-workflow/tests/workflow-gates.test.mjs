@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { pickGoldenReferences } from "../scripts/pick-golden-refs.mjs";
 import { runPostImplGate, runTestSignatureGuard } from "../scripts/signature-and-quality-gate.mjs";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
-import { computeWorkspaceRunRoot } from "../scripts/jira-fetch.mjs";
+import http from "node:http";
+import { computeWorkspaceRunRoot, advanceBatchQueue } from "../scripts/jira-fetch.mjs";
 import {
   parseGitHubRemote,
   resolveGitHubApiBase,
@@ -1149,6 +1150,195 @@ test("11. Official Anthropic Harness Additions: feature_list.json immutability, 
     assert.match(lintAdvice, /\[PostToolUse Single-File Lint Notice for 'src\/web\.js'\]/);
     assert.match(lintAdvice, /no-unused-vars/);
   } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
+  }
+});
+
+test("12. Multi-Jira URLs support BOTH combined 1-PR mode (via live HTTP REST API) and separate multi-PR queue mode", async () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-multijira-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+
+  // Spin up local Mock Jira REST API v2 server to test real bare-URL fetching!
+  const mockTickets = {
+    "PAY-101": {
+      key: "PAY-101",
+      fields: {
+        issuetype: { name: "Story" },
+        status: { name: "In Progress" },
+        summary: "Add daily transfer limit banner",
+        description: "Render daily quota banner on TransferScreen (https://www.figma.com/design/xyz/Pay?node-id=10-1).",
+        subtasks: [{ key: "PAY-102" }],
+        comment: {
+          comments: [{ author: { displayName: "PM" }, created: "2026-11-10", body: "Show remaining quota in HKD." }],
+        },
+      },
+    },
+    "PAY-102": {
+      key: "PAY-102",
+      fields: {
+        issuetype: { name: "Sub-task" },
+        status: { name: "Open" },
+        parent: { key: "PAY-101" },
+        summary: "Handle zero-quota warning state",
+        description: "Highlight banner in warning state when remaining quota == 0.",
+        comment: {
+          comments: [{ author: { displayName: "QA" }, created: "2026-11-11", body: "Disable Continue button at 0." }],
+        },
+      },
+    },
+    "OPS-301": {
+      key: "OPS-301",
+      fields: {
+        issuetype: { name: "Story" },
+        status: { name: "Open" },
+        summary: "Export audit CSV header",
+        description: "Add timestamp column to CSV export.",
+        comment: { comments: [] },
+      },
+    },
+    "OPS-302": {
+      key: "OPS-302",
+      fields: {
+        issuetype: { name: "Bug" },
+        status: { name: "Open" },
+        summary: "Crash on empty filter query",
+        description: "Fix IndexOutOfBounds when query is blank.",
+        comment: { comments: [] },
+      },
+    },
+  };
+
+  const server = http.createServer((req, res) => {
+    const m = req.url.match(/\/rest\/api\/2\/issue\/([A-Z0-9_-]+)/i);
+    if (!m || !mockTickets[m[1].toUpperCase()]) {
+      res.writeHead(404);
+      res.end(JSON.stringify({ errorMessages: ["Not Found"] }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(mockTickets[m[1].toUpperCase()]));
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const jiraScript = path.resolve(__dirname, "../scripts/jira-fetch.mjs");
+  const { spawn } = await import("node:child_process");
+  const runJiraAsync = (cliArgs, extraEnv = {}) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [jiraScript, ...cliArgs], {
+        env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome, JIRA_TOKEN: "mock-pat", ...extraEnv },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const out = [];
+      const err = [];
+      child.stdout.on("data", (d) => out.push(d));
+      child.stderr.on("data", (d) => err.push(d));
+      child.on("close", (status) =>
+        resolve({
+          status,
+          stdout: Buffer.concat(out).toString("utf8"),
+          stderr: Buffer.concat(err).toString("utf8"),
+        })
+      );
+    });
+
+  try {
+    process.env.AGENT_WORKFLOW_HOME = wfHome;
+    execSync("git remote add origin https://ghe.corp.internal/payments/mobile-app.git", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/Transfer.kt"), "class Transfer\n");
+    commitWithDate(repo, "init main", "2026-11-01T10:00:00Z");
+
+    // MODE A: Pass 2 bare Jira URLs (`PAY-101` Story + `PAY-102` Sub-task) -> auto-combines into 1 unified PR!
+    const combinedFetch = await runJiraAsync([
+      "--repo",
+      repo,
+      "--issue",
+      `${baseUrl}/browse/PAY-101 ${baseUrl}/browse/PAY-102`,
+    ]);
+    assert.equal(combinedFetch.status, 0);
+    const combinedJson = JSON.parse(combinedFetch.stdout.trim());
+    assert.equal(combinedJson.deliveryMode, "combined");
+    assert.equal(combinedJson.deliveryModeDecisionRequired, false);
+    assert.deepEqual(combinedJson.issueKeys, ["PAY-101", "PAY-102"]);
+    assert.match(combinedJson.ticket.description, /Show remaining quota in HKD|Highlight banner in warning state/);
+    assert.equal(combinedJson.ticket.comments.length, 2);
+
+    fs.writeFileSync(path.join(repo, "src/Transfer.kt"), "class Transfer { fun banner() = \"HKD\" }\n");
+    commitWithDate(repo, "Implement quota banner and zero state", "2026-11-12T10:00:00Z");
+
+    const combinedPr = await publishPullRequest({
+      repo,
+      base: "main",
+      body: "## Why\nDeliver transfer quota banner and zero-quota warning.",
+      dryRun: true,
+    });
+    assert.equal(combinedPr.ok, true);
+    assert.equal(combinedPr.headBranch, "feat/pay-101-pay-102");
+    assert.match(combinedPr.title, /^PAY-101, PAY-102:/);
+    assert.match(combinedPr.body, /\[PAY-101\]\(http:\/\/127\.0\.0\.1:\d+\/browse\/PAY-101\) \*\(Story\)\*/);
+    assert.match(combinedPr.body, /\[PAY-102\]\(http:\/\/127\.0\.0\.1:\d+\/browse\/PAY-102\) \*\(Sub-task\)\*/);
+
+    // Reset back to `main` to test MODE B (`separate` queue -> N independent branches & PRs)
+    execSync("git checkout main", { cwd: repo, stdio: "ignore" });
+
+    // First verify unlinked tickets with `auto` ask for developer confirmation (`deliveryModeDecisionRequired: true`)
+    const unlinkedAuto = await runJiraAsync([
+      "--repo",
+      repo,
+      "--issue",
+      `${baseUrl}/browse/OPS-301,${baseUrl}/browse/OPS-302`,
+    ]);
+    const unlinkedAutoJson = JSON.parse(unlinkedAuto.stdout.trim());
+    assert.equal(unlinkedAutoJson.deliveryModeDecisionRequired, true);
+
+    // Now run in `--delivery-mode separate`: queues OPS-301 (1/2) then OPS-302 (2/2)
+    const sepFetch = await runJiraAsync([
+      "--repo",
+      repo,
+      "--delivery-mode",
+      "separate",
+      "--issue",
+      `${baseUrl}/browse/OPS-301`,
+      "--issue",
+      `${baseUrl}/browse/OPS-302`,
+    ]);
+    const sepJson = JSON.parse(sepFetch.stdout.trim());
+    assert.equal(sepJson.deliveryMode, "separate");
+    assert.equal(sepJson.activeIssueKey, "OPS-301");
+    assert.equal(sepJson.batchProgress, "1/2");
+
+    // Complete Ticket #1 (`OPS-301`) on `feat/ops-301`
+    fs.writeFileSync(path.join(repo, "src/CsvExport.kt"), "class CsvExport\n");
+    commitWithDate(repo, "Add CSV timestamp column", "2026-11-13T10:00:00Z");
+    const pr1 = await publishPullRequest({ repo, base: "main", dryRun: true });
+    assert.equal(pr1.ok, true);
+    assert.equal(pr1.headBranch, "feat/ops-301");
+    assert.deepEqual(pr1.remainingQueuedIssues, ["OPS-302"]);
+
+    // Advance queue -> cuts clean `fix/ops-302` directly off original `main` SHA (not stacked on `feat/ops-301`!) and activates `OPS-302` (Bug)!
+    const adv = advanceBatchQueue({ repo, baseBranch: "main" });
+    assert.equal(adv.ok, true);
+    assert.equal(adv.hasNext, true);
+    assert.equal(adv.activeIssueKey, "OPS-302");
+    assert.equal(adv.batchProgress, "2/2");
+    assert.equal(execSync("git symbolic-ref --short HEAD", { cwd: repo, encoding: "utf8" }).trim(), "fix/ops-302");
+    assert.ok(!fs.existsSync(path.join(repo, "src/CsvExport.kt")));
+
+    fs.writeFileSync(path.join(repo, "src/Filter.kt"), "class Filter\n");
+    commitWithDate(repo, "Fix empty filter query crash", "2026-11-14T10:00:00Z");
+    const pr2 = await publishPullRequest({ repo, base: "main", dryRun: true });
+    assert.equal(pr2.ok, true);
+    assert.equal(pr2.headBranch, "fix/ops-302");
+    assert.match(pr2.body, /\[OPS-302\]\(http:\/\/127\.0\.0\.1:\d+\/browse\/OPS-302\)/);
+    assert.doesNotMatch(pr2.body, /OPS-301/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;
     fs.rmSync(repo, { recursive: true, force: true });

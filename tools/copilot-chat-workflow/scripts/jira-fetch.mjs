@@ -1,27 +1,46 @@
 #!/usr/bin/env node
 /**
  * jira-fetch.mjs
- * Zero-pollution Jira ticket loader + run-workspace initializer.
+ * Zero-pollution Single & Multi-Jira ticket loader + batch queue manager.
+ *
  * Supports:
  *   1. Intranet Jira REST API v2/v3 via JIRA_BASE_URL + JIRA_TOKEN (Bearer PAT or email:token Basic)
- *   2. Direct pasted Jira text / markdown file (--text or stdin) when running offline
- * Stores run state ONLY under ~/.copilot/runs/<repo-slug>__<key>/ (0 files in Git repo).
+ *   2. Direct pasted Jira text / markdown file (--text or --text-file) when running offline
+ *   3. Multi-Jira ticket inputs in BOTH delivery modes:
+ *      - `--delivery-mode combined` : Multi-ticket -> 1 unified PR (e.g. Story + Sub-tasks / related bug)
+ *      - `--delivery-mode separate` : Multi-ticket -> Sequential queue of N isolated branches & N separate PRs
+ *      - `--delivery-mode auto`     : Auto-combines linked parent/subtasks or explicit user intent; flags
+ *                                     `deliveryModeDecisionRequired: true` when >1 unlinked tickets lack intent
+ *      - `--advance-queue`          : Marks active queued ticket completed, resets branch to base, and activates next ticket
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execSync } from "node:child_process";
+import { getMemoryLayerDirs } from "./memory-engine.mjs";
 
 function parseArgs(argv) {
-  const args = { repo: process.cwd(), issue: "", text: "", textFile: "" };
+  const args = {
+    repo: process.cwd(),
+    issues: [],
+    text: "",
+    textFile: "",
+    deliveryMode: "auto",
+    advanceQueue: false,
+    baseBranch: "",
+  };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--repo" && argv[i + 1]) args.repo = path.resolve(argv[++i]);
-    else if (a === "--issue" && argv[i + 1]) args.issue = argv[++i].trim();
+    else if (a === "--issue" && argv[i + 1]) args.issues.push(argv[++i].trim());
     else if (a === "--text" && argv[i + 1]) args.text = argv[++i];
     else if (a === "--text-file" && argv[i + 1]) args.textFile = path.resolve(argv[++i]);
-    else if (!a.startsWith("--") && !args.issue) args.issue = a.trim();
+    else if (a.startsWith("--delivery-mode=")) args.deliveryMode = a.split("=")[1].trim().toLowerCase();
+    else if (a === "--delivery-mode" && argv[i + 1]) args.deliveryMode = argv[++i].trim().toLowerCase();
+    else if (a === "--advance-queue") args.advanceQueue = true;
+    else if (a === "--base" && argv[i + 1]) args.baseBranch = argv[++i].trim();
+    else if (!a.startsWith("--")) args.issues.push(a.trim());
   }
   return args;
 }
@@ -29,7 +48,11 @@ function parseArgs(argv) {
 export function computeWorkspaceRunRoot(repoDir) {
   let gitTop = repoDir;
   try {
-    gitTop = execSync("git rev-parse --show-toplevel", { cwd: repoDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    gitTop = execSync("git rev-parse --show-toplevel", {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
   } catch {}
   if (fs.existsSync(gitTop)) gitTop = fs.realpathSync(gitTop);
   const hash = crypto.createHash("sha1").update(gitTop).digest("hex").slice(0, 10);
@@ -42,14 +65,17 @@ export function computeWorkspaceRunRoot(repoDir) {
   return path.join(baseRuns, `${slug}-${hash}`);
 }
 
-function extractIssueKey(input) {
-  const m = String(input || "").match(/\b([A-Z][A-Z0-9_]+-\d+)\b/);
-  return m ? m[1] : "";
-}
-
 function extractJiraBrowseUrl(input, key, baseUrl = "") {
-  const m = String(input || "").match(/https?:\/\/[^\s)"'<>]+\/browse\/[A-Z][A-Z0-9_]+-\d+/i);
-  if (m) return m[0];
+  if (key) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const exactRe = new RegExp(`https?:\\/\\/[^\\s)"'<>]+\\/browse\\/${escaped}\\b`, "i");
+    const exactMatch = String(input || "").match(exactRe);
+    if (exactMatch) return exactMatch[0];
+  }
+  const anyMatch = String(input || "").match(/https?:\/\/[^\s)"'<>]+\/browse\/[A-Z][A-Z0-9_]+-\d+\b/i);
+  if (anyMatch && (!key || anyMatch[0].toUpperCase().endsWith(`/${key.toUpperCase()}`))) {
+    return anyMatch[0];
+  }
   const cleanBase = String(baseUrl || process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
   if (cleanBase && key && !/^LOCAL-\d+$/i.test(key)) {
     return `${cleanBase}/browse/${key}`;
@@ -62,6 +88,77 @@ function extractFigmaUrls(text) {
   const re = /https?:\/\/[^\s)"'<>]*figma\.com\/(?:design|file|proto)\/[^\s)"'<>]+/gi;
   for (const m of String(text || "").matchAll(re)) urls.add(m[0]);
   return [...urls];
+}
+
+/**
+ * Extracts ordered, deduplicated `{ key, url }` ticket references from `--issue` args and/or pasted text.
+ * Avoids falsely treating incidental ticket mentions inside prose comments as separate tickets when
+ * explicit `Issue Key:` headers or `--issue` arguments are provided.
+ */
+export function extractTicketReferences(issueArgs = [], rawText = "") {
+  const refs = new Map(); // key -> { key, url }
+  const addRef = (key, url = "") => {
+    const normKey = String(key || "").toUpperCase();
+    if (!normKey) return;
+    const prev = refs.get(normKey);
+    if (!prev) {
+      refs.set(normKey, { key: normKey, url: url || extractJiraBrowseUrl(rawText, normKey) });
+    } else if (!prev.url && url) {
+      prev.url = url;
+    }
+  };
+
+  // 1. Parse all explicit `--issue` tokens (supports multiple URLs/keys separated by spaces/commas/newlines)
+  const joinedIssues = issueArgs.join(" ");
+  for (const m of joinedIssues.matchAll(/https?:\/\/[^\s,)"'<>]+\/browse\/([A-Z][A-Z0-9_]+-\d+)\b/gi)) {
+    addRef(m[1], m[0]);
+  }
+  for (const m of joinedIssues.matchAll(/\b([A-Z][A-Z0-9_]+-\d+)\b/g)) {
+    addRef(m[1], extractJiraBrowseUrl(joinedIssues, m[1]));
+  }
+
+  // 2. Also scan `rawText` for explicit `/browse/KEY` URLs or `Issue Key: KEY` headers
+  if (rawText) {
+    for (const m of rawText.matchAll(/https?:\/\/[^\s,)"'<>]+\/browse\/([A-Z][A-Z0-9_]+-\d+)\b/gi)) {
+      addRef(m[1], m[0]);
+    }
+    for (const m of rawText.matchAll(/(?:^|\n)\s*(?:#+\s*)?Issue\s*Key\s*:\s*([A-Z][A-Z0-9_]+-\d+)\b/gi)) {
+      addRef(m[1], extractJiraBrowseUrl(rawText, m[1]));
+    }
+    // Fallback: if neither `--issue` nor explicit URLs/headers yielded a key, take the first KEY-123 token
+    if (refs.size === 0) {
+      const firstKey = rawText.match(/\b([A-Z][A-Z0-9_]+-\d+)\b/);
+      if (firstKey) addRef(firstKey[1], "");
+    }
+  }
+
+  return [...refs.values()];
+}
+
+function splitPastedTextByTicket(rawText, keys) {
+  if (!rawText || keys.length <= 1) return new Map();
+  const map = new Map();
+  // Locate header positions for each key (e.g. `Issue Key: PROJ-101`, `## PROJ-101`, or browse URL)
+  const positions = [];
+  for (const key of keys) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const headerRe = new RegExp(
+      `(?:^|\\n)\\s*(?:(?:#+|===+)\\s*.*\\b${escaped}\\b|Issue\\s*Key\\s*:\\s*${escaped}\\b|https?:\\/\\/[^\\s]+\\/browse\\/${escaped}\\b)`,
+      "i"
+    );
+    const m = headerRe.exec(rawText);
+    if (m) {
+      positions.push({ key, idx: m.index });
+    }
+  }
+  if (positions.length < 2) return map;
+  positions.sort((a, b) => a.idx - b.idx);
+  for (let i = 0; i < positions.length; i++) {
+    const start = positions[i].idx;
+    const end = i + 1 < positions.length ? positions[i + 1].idx : rawText.length;
+    map.set(positions[i].key, rawText.slice(start, end).trim());
+  }
+  return map;
 }
 
 function adfToPlainText(node) {
@@ -81,19 +178,20 @@ function buildAuthHeader(token) {
   return `Bearer ${token}`;
 }
 
-async function fetchFromJiraApi(issueInput) {
+async function fetchFromJiraApi(ref) {
   let baseUrl = (process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
   const token = (process.env.JIRA_TOKEN || "").trim();
-  if (!baseUrl && /^https?:\/\//i.test(issueInput)) {
-    const u = new URL(issueInput);
+  if (!baseUrl && ref.url && /^https?:\/\//i.test(ref.url)) {
+    const u = new URL(ref.url);
     baseUrl = `${u.protocol}//${u.host}`;
   }
-  const key = extractIssueKey(issueInput);
+  const key = ref.key;
   if (!baseUrl || !token || !key) return null;
 
   const url = `${baseUrl}/rest/api/2/issue/${encodeURIComponent(key)}?expand=renderedFields`;
   const res = await fetch(url, {
     headers: { Authorization: buildAuthHeader(token), Accept: "application/json" },
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
     throw new Error(`Jira API returned HTTP ${res.status} for ${key}`);
@@ -107,12 +205,22 @@ async function fetchFromJiraApi(issueInput) {
     body: adfToPlainText(c.body).trim(),
   }));
 
+  const parentKey = fields.parent?.key ? String(fields.parent.key).toUpperCase() : "";
+  const subtaskKeys = Array.isArray(fields.subtasks)
+    ? fields.subtasks.map((s) => String(s?.key || "").toUpperCase()).filter(Boolean)
+    : [];
+  const linkedIssueKeys = Array.isArray(fields.issuelinks)
+    ? fields.issuelinks
+        .map((l) => String(l?.inwardIssue?.key || l?.outwardIssue?.key || "").toUpperCase())
+        .filter(Boolean)
+    : [];
+
   const combinedText = [fields.summary || "", description, ...comments.map((c) => c.body)].join("\n\n");
-  const resolvedKey = data.key || key;
+  const resolvedKey = String(data.key || key).toUpperCase();
   return {
     source: "jira-rest-api",
     issueKey: resolvedKey,
-    issueUrl: extractJiraBrowseUrl(issueInput, resolvedKey, baseUrl),
+    issueUrl: extractJiraBrowseUrl(ref.url, resolvedKey, baseUrl),
     issueType: fields.issuetype?.name || "Unknown",
     status: fields.status?.name || "Unknown",
     summary: fields.summary || "",
@@ -120,6 +228,231 @@ async function fetchFromJiraApi(issueInput) {
     labels: fields.labels || [],
     comments,
     figmaUrls: extractFigmaUrls(combinedText),
+    parentKey,
+    subtaskKeys,
+    linkedIssueKeys,
+  };
+}
+
+function buildOfflineTicketPayload(ref, segmentText) {
+  const bodyText = String(segmentText || ref.url || ref.key).trim();
+  const lines = bodyText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const summaryLine =
+    lines.find((l) => /^Summary\s*:/i.test(l))?.replace(/^Summary\s*:\s*/i, "") ||
+    lines.find((l) => !/^(Issue\s*Key|Type)\s*:/i.test(l) && !/^https?:\/\//i.test(l)) ||
+    lines[0] ||
+    ref.key;
+  const explicitType = lines.find((l) => /^Type\s*:/i.test(l))?.replace(/^Type\s*:\s*/i, "");
+  const issueType = explicitType
+    ? explicitType.trim()
+    : /bug|crash|defect|error|regression|异常|报错|崩溃/i.test(bodyText)
+      ? "Bug"
+      : "Story";
+  const parentMatch = bodyText.match(/(?:Parent|Sub-?task\s+of)\s*:\s*([A-Z][A-Z0-9_]+-\d+)/i);
+
+  return {
+    source: "pasted-input",
+    issueKey: ref.key,
+    issueUrl: ref.url || extractJiraBrowseUrl(bodyText, ref.key),
+    issueType,
+    status: "Open",
+    summary: summaryLine.slice(0, 160),
+    description: bodyText,
+    labels: [],
+    comments: [],
+    figmaUrls: extractFigmaUrls(bodyText),
+    parentKey: parentMatch ? parentMatch[1].toUpperCase() : "",
+    subtaskKeys: [],
+    linkedIssueKeys: [],
+  };
+}
+
+function areTicketsExplicitlyRelated(tickets) {
+  const keySet = new Set(tickets.map((t) => t.issueKey));
+  for (const t of tickets) {
+    if (t.parentKey && keySet.has(t.parentKey)) return true;
+    if ((t.subtaskKeys || []).some((k) => keySet.has(k))) return true;
+    if ((t.linkedIssueKeys || []).some((k) => keySet.has(k))) return true;
+  }
+  // If multiple tickets share the same parentKey
+  const parents = tickets.map((t) => t.parentKey).filter(Boolean);
+  if (parents.length >= 2 && new Set(parents).size === 1) return true;
+  return false;
+}
+
+function inferDeliveryMode(requestedMode, tickets, fullText = "") {
+  if (tickets.length <= 1) return { mode: "single", decisionRequired: false, reason: "single-ticket" };
+  if (requestedMode === "combined" || requestedMode === "merge" || requestedMode === "single-pr") {
+    return { mode: "combined", decisionRequired: false, reason: "explicit-flag-combined" };
+  }
+  if (requestedMode === "separate" || requestedMode === "queue" || requestedMode === "multi-pr") {
+    return { mode: "separate", decisionRequired: false, reason: "explicit-flag-separate" };
+  }
+
+  // Auto-detect from user prompt intent or Jira parent/subtask/link relationship
+  if (/(合在一个|合并提|一起提|同一个\s*PR|合提|combined\s+PR|single\s+PR|one\s+PR|together\s+in\s+one)/i.test(fullText)) {
+    return { mode: "combined", decisionRequired: false, reason: "prompt-requested-combined-pr" };
+  }
+  if (/(分开提|分别提|各自提|拆开提|多个\s*PR|逐单|separate\s+PRs?|individual\s+PRs?|one\s+PR\s+per)/i.test(fullText)) {
+    return { mode: "separate", decisionRequired: false, reason: "prompt-requested-separate-prs" };
+  }
+  if (areTicketsExplicitlyRelated(tickets)) {
+    return { mode: "combined", decisionRequired: false, reason: "jira-parent-subtask-or-linked-issues" };
+  }
+
+  // Unlinked multiple tickets with no explicit delivery mode preference -> default to staging combined preview
+  // while flagging `decisionRequired: true` so Stage 1 Scout asks the developer before coding!
+  return {
+    mode: "combined",
+    decisionRequired: true,
+    reason: "multiple-unlinked-tickets-confirm-combined-vs-separate",
+  };
+}
+
+function buildCombinedTicketPayload(tickets) {
+  const primary = tickets[0];
+  const issueKeys = tickets.map((t) => t.issueKey);
+  const allFigma = [...new Set(tickets.flatMap((t) => t.figmaUrls || []))];
+  const hasBug = tickets.some((t) => /bug/i.test(t.issueType || ""));
+  const mergedComments = tickets.flatMap((t) =>
+    (t.comments || []).map((c) => ({
+      ...c,
+      issueKey: t.issueKey,
+      body: `[${t.issueKey}] ${c.body}`,
+    }))
+  );
+  const mergedDescription = tickets
+    .map((t) => {
+      const header = `=== [${t.issueKey}] (${t.issueType}) ${t.summary} ===`;
+      const urlLine = t.issueUrl ? `URL: ${t.issueUrl}` : "";
+      return [header, urlLine, t.description].filter(Boolean).join("\n");
+    })
+    .join("\n\n");
+
+  return {
+    source: primary.source,
+    deliveryMode: "combined",
+    issueKey: primary.issueKey,
+    issueKeys,
+    issueUrl: primary.issueUrl,
+    issues: tickets.map((t) => ({
+      issueKey: t.issueKey,
+      issueUrl: t.issueUrl,
+      issueType: t.issueType,
+      status: t.status,
+      summary: t.summary,
+      description: t.description,
+      comments: t.comments || [],
+      figmaUrls: t.figmaUrls || [],
+    })),
+    issueType: hasBug && tickets.length === 1 ? "Bug" : primary.issueType,
+    containsBugTicket: hasBug,
+    status: primary.status,
+    summary: tickets.map((t) => `${t.issueKey}: ${t.summary}`).join(" | ").slice(0, 240),
+    description: mergedDescription,
+    labels: [...new Set(tickets.flatMap((t) => t.labels || []))],
+    comments: mergedComments,
+    figmaUrls: allFigma,
+  };
+}
+
+function syncBugRedStateForTicket(repoDir, isBug) {
+  try {
+    const dirs = getMemoryLayerDirs(repoDir);
+    fs.mkdirSync(dirs.stateDir, { recursive: true });
+    const redFile = path.join(dirs.stateDir, "bug-red-state.json");
+    if (isBug) {
+      fs.writeFileSync(
+        redFile,
+        JSON.stringify({ required: true, proved: false, createdAt: new Date().toISOString() }, null, 2),
+        "utf8"
+      );
+    } else if (fs.existsSync(redFile)) {
+      fs.unlinkSync(redFile);
+    }
+  } catch {}
+}
+
+/**
+ * Advances a `separate` multi-Jira batch queue to the next pending ticket:
+ *   1. Marks current active ticket completed in `batch-queue.json`
+ *   2. Checks out `baseBranch` (`main`/`master`/`develop`) if working tree has no dirty tracked edits
+ *   3. Switches `state.json` `activeIssueKey` & `issueDir` to the next queued ticket
+ *   4. Resets `bug-red-state.json` according to the next ticket's type
+ */
+export function advanceBatchQueue({ repo = process.cwd(), baseBranch = "" } = {}) {
+  const runRoot = computeWorkspaceRunRoot(repo);
+  const queueFile = path.join(runRoot, "batch-queue.json");
+  const stateFile = path.join(runRoot, "state.json");
+  if (!fs.existsSync(queueFile)) {
+    return { ok: false, hasNext: false, error: "No multi-ticket batch-queue.json exists for this repository." };
+  }
+
+  const queueObj = JSON.parse(fs.readFileSync(queueFile, "utf8"));
+  const currentKey = queueObj.queue[queueObj.currentIndex];
+  if (currentKey && !queueObj.completed.includes(currentKey)) {
+    queueObj.completed.push(currentKey);
+  }
+  const nextIndex = queueObj.currentIndex + 1;
+  if (nextIndex >= queueObj.queue.length) {
+    queueObj.currentIndex = queueObj.queue.length;
+    queueObj.finishedAt = new Date().toISOString();
+    fs.writeFileSync(queueFile, JSON.stringify(queueObj, null, 2), "utf8");
+    return {
+      ok: true,
+      hasNext: false,
+      completed: queueObj.completed,
+      total: queueObj.queue.length,
+    };
+  }
+
+  const nextKey = queueObj.queue[nextIndex];
+  queueObj.currentIndex = nextIndex;
+  queueObj.updatedAt = new Date().toISOString();
+  fs.writeFileSync(queueFile, JSON.stringify(queueObj, null, 2), "utf8");
+
+  // Reset git branch back to clean trunk/baseCommitSha and pre-cut the next ticket's isolated branch
+  // so PR #2 is NEVER stacked on PR #1's commits even if Ticket #1 committed before branching!
+  let checkedOutBranch = "";
+  const nextIssueDir = path.join(runRoot, nextKey);
+  const nextCtxFile = path.join(nextIssueDir, "jira-context.json");
+  const nextTicket = fs.existsSync(nextCtxFile) ? JSON.parse(fs.readFileSync(nextCtxFile, "utf8")) : null;
+  try {
+    const dirty = execSync("git status --porcelain --untracked-files=no", { cwd: repo, encoding: "utf8" }).trim();
+    if (!dirty) {
+      const startPoint = queueObj.baseCommitSha || baseBranch || queueObj.baseBranch || "main";
+      const prefix = /bug/i.test(nextTicket?.issueType || "") ? "fix" : "feat";
+      const nextBranchName = `${prefix}/${nextKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}`;
+      execSync(`git checkout -B "${nextBranchName}" "${startPoint}"`, { cwd: repo, stdio: "ignore" });
+      checkedOutBranch = nextBranchName;
+    }
+  } catch {}
+
+  syncBugRedStateForTicket(repo, /bug/i.test(nextTicket?.issueType || ""));
+
+  const nextState = {
+    activeIssueKey: nextKey,
+    activePhase: "SCOUTING",
+    deliveryMode: "separate",
+    batchProgress: `${nextIndex + 1}/${queueObj.queue.length}`,
+    issueDir: nextIssueDir,
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(stateFile, JSON.stringify(nextState, null, 2), "utf8");
+
+  return {
+    ok: true,
+    hasNext: true,
+    previousIssueKey: currentKey,
+    activeIssueKey: nextKey,
+    batchProgress: nextState.batchProgress,
+    remainingIssues: queueObj.queue.slice(nextIndex),
+    checkedOutBranch: checkedOutBranch || null,
+    issueDir: nextIssueDir,
+    ticket: nextTicket,
   };
 }
 
@@ -128,66 +461,211 @@ async function main() {
   const runRoot = computeWorkspaceRunRoot(args.repo);
   fs.mkdirSync(runRoot, { recursive: true });
 
+  if (args.advanceQueue) {
+    const adv = advanceBatchQueue({ repo: args.repo, baseBranch: args.baseBranch });
+    process.stdout.write(`${JSON.stringify(adv, null, 2)}\n`);
+    process.exitCode = adv.ok ? 0 : 1;
+    return;
+  }
+
   let rawText = args.text;
   if (!rawText && args.textFile && fs.existsSync(args.textFile)) {
     rawText = fs.readFileSync(args.textFile, "utf8");
   }
 
-  let payload = null;
-  if (args.issue && (process.env.JIRA_TOKEN || /^https?:\/\//i.test(args.issue))) {
-    try {
-      payload = await fetchFromJiraApi(args.issue);
-    } catch (err) {
-      if (!rawText) {
-        process.stderr.write(
-          `${JSON.stringify({ ok: false, error: err.message, hint: "Set JIRA_BASE_URL & JIRA_TOKEN or pass pasted ticket text via --text / --text-file." }, null, 2)}\n`
-        );
-        process.exitCode = 1;
-        return;
+  const refs = extractTicketReferences(args.issues, rawText);
+  const combinedInputText = [...args.issues, rawText].filter(Boolean).join("\n").trim();
+
+  if (refs.length === 0 && !combinedInputText) {
+    process.stderr.write(
+      `${JSON.stringify({ ok: false, error: "No Jira issue URL/key or pasted ticket content provided." }, null, 2)}\n`
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const effectiveRefs =
+    refs.length > 0 ? refs : [{ key: `LOCAL-${Date.now()}`, url: "" }];
+  const perTicketTextMap = splitPastedTextByTicket(rawText, effectiveRefs.map((r) => r.key));
+
+  const tickets = [];
+  for (const ref of effectiveRefs) {
+    let fetched = null;
+    if (process.env.JIRA_TOKEN || (ref.url && /^https?:\/\//i.test(ref.url) && !rawText)) {
+      try {
+        fetched = await fetchFromJiraApi(ref);
+      } catch (err) {
+        if (!rawText) {
+          process.stderr.write(
+            `${JSON.stringify(
+              {
+                ok: false,
+                failedIssue: ref.key,
+                error: err.message,
+                hint: "Set JIRA_BASE_URL & JIRA_TOKEN or pass pasted ticket text via --text / --text-file.",
+              },
+              null,
+              2
+            )}\n`
+          );
+          process.exitCode = 1;
+          return;
+        }
       }
     }
-  }
-
-  if (!payload) {
-    const key = extractIssueKey(args.issue || rawText) || `LOCAL-${Date.now()}`;
-    const combined = [args.issue, rawText].filter(Boolean).join("\n").trim();
-    if (!combined) {
-      process.stderr.write(
-        `${JSON.stringify({ ok: false, error: "No Jira issue URL/key or pasted ticket content provided." }, null, 2)}\n`
-      );
-      process.exitCode = 1;
-      return;
+    if (!fetched) {
+      const seg = perTicketTextMap.get(ref.key) || rawText || ref.url || ref.key;
+      fetched = buildOfflineTicketPayload(ref, seg);
     }
-    payload = {
-      source: "pasted-input",
-      issueKey: key,
-      issueUrl: extractJiraBrowseUrl(combined, key),
-      issueType: /bug|crash|defect|error|regression|异常|报错|崩溃/i.test(combined) ? "Bug" : "Story",
-      status: "Open",
-      summary: combined.split(/\r?\n/)[0].slice(0, 160),
-      description: combined,
-      labels: [],
-      comments: [],
-      figmaUrls: extractFigmaUrls(combined),
-    };
+    tickets.push(fetched);
   }
 
-  const issueDir = path.join(runRoot, payload.issueKey);
-  fs.mkdirSync(issueDir, { recursive: true });
-
-  const ticketFile = path.join(issueDir, "jira-context.json");
-  fs.writeFileSync(ticketFile, JSON.stringify(payload, null, 2), "utf8");
-
+  const modeInfo = inferDeliveryMode(args.deliveryMode, tickets, combinedInputText);
   const stateFile = path.join(runRoot, "state.json");
+  const queueFile = path.join(runRoot, "batch-queue.json");
+
+  // Always write each individual ticket's context folder so switching between combined & separate is instant
+  for (const t of tickets) {
+    const singleDir = path.join(runRoot, t.issueKey);
+    fs.mkdirSync(singleDir, { recursive: true });
+    const singlePayload = {
+      ...t,
+      deliveryMode: modeInfo.mode === "separate" ? "separate" : "single",
+      issueKeys: [t.issueKey],
+      issues: [
+        {
+          issueKey: t.issueKey,
+          issueUrl: t.issueUrl,
+          issueType: t.issueType,
+          status: t.status,
+          summary: t.summary,
+          description: t.description,
+          comments: t.comments || [],
+          figmaUrls: t.figmaUrls || [],
+        },
+      ],
+    };
+    fs.writeFileSync(path.join(singleDir, "jira-context.json"), JSON.stringify(singlePayload, null, 2), "utf8");
+  }
+
+  if (modeInfo.mode === "separate" && tickets.length > 1) {
+    let baseCommitSha = "";
+    let detectedBaseBranch = args.baseBranch || "";
+    try {
+      baseCommitSha = execSync("git rev-parse HEAD", {
+        cwd: args.repo,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (!detectedBaseBranch) {
+        detectedBaseBranch = execSync("git symbolic-ref --short HEAD", {
+          cwd: args.repo,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+      }
+    } catch {}
+
+    const first = tickets[0];
+    // Pre-cut isolated branch for Ticket #1 off clean trunk so `main` never moves!
+    try {
+      const dirty = execSync("git status --porcelain --untracked-files=no", { cwd: args.repo, encoding: "utf8" }).trim();
+      if (!dirty && baseCommitSha) {
+        const prefix = /bug/i.test(first.issueType || "") ? "fix" : "feat";
+        const firstBranch = `${prefix}/${first.issueKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}`;
+        execSync(`git checkout -B "${firstBranch}" "${baseCommitSha}"`, { cwd: args.repo, stdio: "ignore" });
+      }
+    } catch {}
+
+    const queueObj = {
+      deliveryMode: "separate",
+      baseBranch: detectedBaseBranch || "main",
+      baseCommitSha,
+      queue: tickets.map((t) => t.issueKey),
+      completed: [],
+      currentIndex: 0,
+      createdAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(queueFile, JSON.stringify(queueObj, null, 2), "utf8");
+
+    const firstDir = path.join(runRoot, first.issueKey);
+    syncBugRedStateForTicket(args.repo, /bug/i.test(first.issueType || ""));
+
+    const state = {
+      activeIssueKey: first.issueKey,
+      activePhase: "SCOUTING",
+      deliveryMode: "separate",
+      batchProgress: `1/${tickets.length}`,
+      issueDir: firstDir,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), "utf8");
+
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          ok: true,
+          deliveryMode: "separate",
+          deliveryModeReason: modeInfo.reason,
+          deliveryModeDecisionRequired: false,
+          totalTickets: tickets.length,
+          batchQueue: queueObj.queue,
+          activeIssueKey: first.issueKey,
+          batchProgress: state.batchProgress,
+          runRoot,
+          issueDir: firstDir,
+          stateFile,
+          ticket: first,
+        },
+        null,
+        2
+      )}\n`
+    );
+    return;
+  }
+
+  // Remove any stale `batch-queue.json` when running in `single` or `combined` mode
+  if (fs.existsSync(queueFile)) {
+    fs.unlinkSync(queueFile);
+  }
+
+  const activePayload =
+    tickets.length > 1 ? buildCombinedTicketPayload(tickets) : JSON.parse(
+      fs.readFileSync(path.join(runRoot, tickets[0].issueKey, "jira-context.json"), "utf8")
+    );
+
+  const primaryDir = path.join(runRoot, activePayload.issueKey);
+  fs.mkdirSync(primaryDir, { recursive: true });
+  fs.writeFileSync(path.join(primaryDir, "jira-context.json"), JSON.stringify(activePayload, null, 2), "utf8");
+
   const state = {
-    activeIssueKey: payload.issueKey,
+    activeIssueKey: activePayload.issueKey,
+    issueKeys: activePayload.issueKeys,
     activePhase: "SCOUTING",
-    issueDir,
+    deliveryMode: modeInfo.mode,
+    issueDir: primaryDir,
     updatedAt: new Date().toISOString(),
   };
   fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), "utf8");
 
-  console.log(JSON.stringify({ ok: true, runRoot, issueDir, stateFile, ticket: payload }, null, 2));
+  process.stdout.write(
+    `${JSON.stringify(
+      {
+        ok: true,
+        deliveryMode: modeInfo.mode,
+        deliveryModeReason: modeInfo.reason,
+        deliveryModeDecisionRequired: modeInfo.decisionRequired,
+        totalTickets: tickets.length,
+        issueKeys: activePayload.issueKeys,
+        runRoot,
+        issueDir: primaryDir,
+        stateFile,
+        ticket: activePayload,
+      },
+      null,
+      2
+    )}\n`
+  );
 }
 
 function isDirectCliRun(metaUrl) {

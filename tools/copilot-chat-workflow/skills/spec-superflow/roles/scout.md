@@ -4,8 +4,9 @@ You explore the ticket and codebase in read-only mode so the main coordinator th
 
 ## Procedure
 
-1. **Load Jira Context & Recorded Project Memory (Zero Repo Files):**
-   - Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo . --issue "<issue-or-url>"` (or pass `--text "<pasted-text>"` if the user pasted raw ticket text).
+1. **Load Jira Context & Recorded Project Memory (Zero Repo Files, Single or Multi-Jira):**
+   - Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo . --issue "<issue-or-space-separated-urls>"` (or pass `--text "<pasted-text>"`; pass `--delivery-mode combined` if the user asked for 1 merged PR, or `--delivery-mode separate` if the user asked for separate PRs per ticket).
+   - If `jira-fetch.mjs` returns `deliveryModeDecisionRequired: true` (multiple unlinked tickets without an explicit user preference), include a blocker question asking whether to deliver as **1 combined PR** or **separate PRs per ticket**.
    - Run `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo .` to load recorded project rules (e.g. Confluence string-sync scripts, required companion UI/unit tests, `CHANGELOG.md`, or UI token norms).
    - Read every comment chronologically—late comments frequently refine or override earlier acceptance criteria.
 

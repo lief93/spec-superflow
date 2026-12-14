@@ -29,7 +29,7 @@ Copy the 5 stages below into your todo tracker at task start and advance strictl
 
 ### Stage 1: Read-Only Scouting, Golden Reference Discovery & Contract Lock
 - Delegate to **`scout`** with the user's Jira link/key/text.
-- `scout` runs `node ~/.copilot/scripts/jira-fetch.mjs` and `node ~/.copilot/scripts/pick-golden-refs.mjs` on the target module, returning:
+- `scout` runs `node ~/.copilot/scripts/jira-fetch.mjs` (supporting **single or multiple Jira links** in both `--delivery-mode combined` 1-PR mode and `--delivery-mode separate` multi-PR queue mode) and `node ~/.copilot/scripts/pick-golden-refs.mjs` on the target module, returning:
   - Ticket summary, category (`Feature` | `Bug` | `UI`), explicit & comment-derived acceptance predicates, and any Figma URLs;
   - **`[Golden Reference Pairs]`** (most recently merged production + companion test files from the last 6 months in the same module) and **`[Legacy Denylist]`** (`>18` months untouched files whose outdated patterns must NOT be copied);
   - Open requirement blind spots.
@@ -67,4 +67,4 @@ Copy the 5 stages below into your todo tracker at task start and advance strictl
     ```bash
     node ~/.copilot/scripts/open-pr.mjs --repo <repoRoot> --title "<PR Title>" --body-file "<externalPrBodyFile>"
     ```
-  - Return the live PR URL and concise verification summary to the developer.
+  - Return the live PR URL and concise verification summary to the developer (if running a `separate` multi-Jira queue with `remainingQueuedIssues`, run `node ~/.copilot/scripts/jira-fetch.mjs --advance-queue --repo <repoRoot>` to reset to clean base branch and execute Stages 1–5 for the next ticket).

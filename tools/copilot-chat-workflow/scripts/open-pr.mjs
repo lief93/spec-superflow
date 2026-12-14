@@ -21,7 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
-import { computeWorkspaceRunRoot } from "./jira-fetch.mjs";
+import { computeWorkspaceRunRoot, advanceBatchQueue } from "./jira-fetch.mjs";
 import { runFinalDiffAudit } from "./final-diff-audit.mjs";
 import { verifyFeatureList } from "./feature-list.mjs";
 
@@ -59,6 +59,7 @@ function parseArgs(argv) {
     bodyFile: "",
     jiraUrl: "",
     screenshots: [],
+    advanceQueue: false,
     draft: process.env.GITHUB_PR_DRAFT === "true",
     remote: "origin",
     dryRun: false,
@@ -73,6 +74,7 @@ function parseArgs(argv) {
     else if (a === "--body-file" && argv[i + 1]) args.bodyFile = path.resolve(argv[++i]);
     else if (a === "--jira-url" && argv[i + 1]) args.jiraUrl = argv[++i].trim();
     else if (a === "--screenshot" && argv[i + 1]) args.screenshots.push(argv[++i].trim());
+    else if (a === "--advance-queue") args.advanceQueue = true;
     else if (a === "--remote" && argv[i + 1]) args.remote = argv[++i].trim();
     else if (a === "--draft") args.draft = true;
     else if (a === "--ready") args.draft = false;
@@ -121,7 +123,9 @@ function loadActiveTicketContext(gitTop) {
     const ticket = fs.existsSync(ctxFile) ? JSON.parse(fs.readFileSync(ctxFile, "utf8")) : null;
     const listFile = path.join(issueDir, "feature_list.json");
     const featureList = fs.existsSync(listFile) ? JSON.parse(fs.readFileSync(listFile, "utf8")) : null;
-    return { runRoot, issueDir, state, ticket, featureList };
+    const queueFile = path.join(runRoot, "batch-queue.json");
+    const batchQueue = fs.existsSync(queueFile) ? JSON.parse(fs.readFileSync(queueFile, "utf8")) : null;
+    return { runRoot, issueDir, state, ticket, featureList, batchQueue };
   } catch {
     return null;
   }
@@ -289,18 +293,36 @@ export function buildStructuredPrBody({
   issueKey = "",
   issueUrl = "",
   summary = "",
+  issues = [],
   figmaUrls = [],
   featureList = null,
   screenshots = [],
 }) {
   const sections = [];
   const trimmedRaw = String(rawBody || "").trim();
+  const cleanBase = String(process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
 
-  // 1. Jira & Design Links Block (prepend unless already present in rawBody)
+  // 1. Jira & Design Links Block (supports both single ticket and multi-Jira combined PRs!)
   const hasJiraSection = /^##\s+Jira\b/im.test(trimmedRaw) || (issueUrl && trimmedRaw.includes(issueUrl));
-  if (!hasJiraSection && (issueKey || issueUrl || figmaUrls.length > 0)) {
+  const multiIssues = Array.isArray(issues) && issues.length > 1 ? issues : [];
+
+  if (!hasJiraSection && (multiIssues.length > 0 || issueKey || issueUrl || figmaUrls.length > 0)) {
     const jiraLines = ["## Jira"];
-    if (issueUrl) {
+    if (multiIssues.length > 0) {
+      for (const item of multiIssues) {
+        const k = item.issueKey || "";
+        const u =
+          item.issueUrl ||
+          (cleanBase && k && !/^LOCAL-\d+$/i.test(k) ? `${cleanBase}/browse/${k}` : "");
+        const typeTag = item.issueType ? ` *(${item.issueType})*` : "";
+        const sumText = item.summary ? ` — ${item.summary}` : "";
+        if (u) {
+          jiraLines.push(`- **Ticket:** [${k || "Jira"}](${u})${typeTag}${sumText}`);
+        } else if (k) {
+          jiraLines.push(`- **Ticket:** \`${k}\`${typeTag}${sumText}`);
+        }
+      }
+    } else if (issueUrl) {
       const label = issueKey || issueUrl.split("/").pop() || "Jira Ticket";
       jiraLines.push(`- **Ticket:** [${label}](${issueUrl})${summary ? ` — ${summary}` : ""}`);
     } else if (issueKey && !/^LOCAL-\d+$/i.test(issueKey)) {
@@ -367,9 +389,10 @@ export function ensureFeatureBranch(gitTop, baseBranch, preferredBranch, ticketC
 
   let nextBranch = preferredBranch;
   if (!nextBranch) {
-    const key = (ticketCtx?.ticket?.issueKey || ticketCtx?.state?.activeIssueKey || `task-${Date.now()}`)
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, "-");
+    const allKeys = Array.isArray(ticketCtx?.ticket?.issueKeys) && ticketCtx.ticket.issueKeys.length > 1
+      ? ticketCtx.ticket.issueKeys.slice(0, 3).join("-")
+      : ticketCtx?.ticket?.issueKey || ticketCtx?.state?.activeIssueKey || `task-${Date.now()}`;
+    const key = allKeys.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
     const prefix = /bug/i.test(ticketCtx?.ticket?.issueType || "") ? "fix" : "feat";
     nextBranch = `${prefix}/${key}`;
   }
@@ -564,6 +587,13 @@ export async function publishPullRequest(opts) {
   }
   const lastCommitSubject = execSync("git log -1 --pretty=%s", { cwd: gitTop, encoding: "utf8" }).trim();
   const issueKey = ticketCtx?.ticket?.issueKey || ticketCtx?.state?.activeIssueKey || "";
+  const allIssueKeys =
+    Array.isArray(ticketCtx?.ticket?.issueKeys) && ticketCtx.ticket.issueKeys.length > 1
+      ? ticketCtx.ticket.issueKeys
+      : issueKey
+        ? [issueKey]
+        : [];
+  const keyPrefix = allIssueKeys.join(", ");
   const cleanBase = String(process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
   const issueUrl =
     opts.jiraUrl ||
@@ -571,7 +601,9 @@ export async function publishPullRequest(opts) {
     (cleanBase && issueKey && !/^LOCAL-\d+$/i.test(issueKey) ? `${cleanBase}/browse/${issueKey}` : "");
   const title =
     opts.title ||
-    (issueKey && !lastCommitSubject.includes(issueKey) ? `${issueKey}: ${lastCommitSubject}` : lastCommitSubject);
+    (keyPrefix && !allIssueKeys.every((k) => lastCommitSubject.includes(k))
+      ? `${keyPrefix}: ${lastCommitSubject}`
+      : lastCommitSubject);
 
   if (!rawBody.trim()) {
     let commitsList = "";
@@ -596,11 +628,17 @@ export async function publishPullRequest(opts) {
     issueKey,
     issueUrl,
     summary: ticketCtx?.ticket?.summary || "",
+    issues: ticketCtx?.ticket?.issues || [],
     figmaUrls: ticketCtx?.ticket?.figmaUrls || [],
     featureList: ticketCtx?.featureList || null,
     screenshots: embeddableScreenshots,
   });
   const repoTemplate = detectRepoPrTemplate(gitTop);
+  const bq = ticketCtx?.batchQueue;
+  const remainingInQueue =
+    bq && Array.isArray(bq.queue) && bq.currentIndex + 1 < bq.queue.length
+      ? bq.queue.slice(bq.currentIndex + 1)
+      : [];
 
   if (opts.dryRun) {
     return {
@@ -613,9 +651,11 @@ export async function publishPullRequest(opts) {
       headBranch,
       title,
       body,
+      issueKeys: allIssueKeys,
       screenshots: embeddableScreenshots,
       assetBranch: assetRes.assetBranch,
       repoPrTemplate: repoTemplate?.relPath || null,
+      remainingQueuedIssues: remainingInQueue,
       draft: Boolean(opts.draft),
     };
   }
@@ -653,15 +693,23 @@ export async function publishPullRequest(opts) {
     }
   }
 
+  const queueAdvance =
+    opts.advanceQueue && remainingInQueue.length > 0
+      ? advanceBatchQueue({ repo: gitTop, baseBranch })
+      : null;
+
   return {
     ok: true,
     ...ghRemote,
     baseBranch,
     headBranch,
     title,
+    issueKeys: allIssueKeys,
     draft: Boolean(opts.draft),
     screenshots: embeddableScreenshots,
     assetBranch: assetRes.pushed ? assetRes.assetBranch : null,
+    remainingQueuedIssues: queueAdvance ? queueAdvance.remainingIssues || [] : remainingInQueue,
+    queueAdvance,
     ...prResult,
   };
 }
