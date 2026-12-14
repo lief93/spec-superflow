@@ -294,21 +294,36 @@ test("4. final-diff-audit is 100% language-agnostic: never false-blocks TypeScri
   }
 });
 
-test("5. install.mjs installs all agents, skills, and language-agnostic scripts (zero WASM binaries) and supports --uninstall", () => {
+test("5. install.mjs installs single master Spec Superflow agent, all 12 composable sf-* atomic skills (zero rigid role files or WASM binaries), and supports --uninstall", () => {
   const tempHomeCopilot = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-install-test-"));
   try {
     const out = execSync(`node "${INSTALL_SCRIPT}" --target "${tempHomeCopilot}"`, { encoding: "utf8" });
     const parsed = JSON.parse(out);
     assert.equal(parsed.ok, true);
-    assert.ok(parsed.agents.length >= 9);
-    assert.ok(parsed.agents.includes("spec-superflow.agent.md"));
-    assert.ok(parsed.skills.includes("spec-superflow"));
-    assert.ok(parsed.skills.includes("legacy-oop-discipline"));
-    assert.ok(parsed.skills.includes("bug-scientific-loop"));
-    assert.ok(parsed.skills.includes("figma-to-ui"));
+    assert.deepEqual(parsed.agents, ["spec-superflow.agent.md"]);
+    const expectedSkills = [
+      "spec-superflow",
+      "sf-how",
+      "sf-why",
+      "sf-clarify",
+      "sf-design",
+      "sf-debug",
+      "sf-figma",
+      "sf-test",
+      "sf-blast-radius",
+      "sf-review",
+      "sf-unslop",
+      "sf-interrogate",
+      "sf-memory",
+    ];
+    for (const sk of expectedSkills) {
+      assert.ok(parsed.skills.includes(sk), `Expected installed skill '${sk}'`);
+    }
+    assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/roles")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "hooks/workflow-guards.json")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/grammars")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/ast-engine.mjs")));
+    assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/pick-golden-refs.mjs")));
 
     execSync(`node "${INSTALL_SCRIPT}" --target "${tempHomeCopilot}" --uninstall`, { encoding: "utf8" });
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "agents/spec-superflow.agent.md")));

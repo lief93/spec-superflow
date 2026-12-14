@@ -97,11 +97,37 @@ function ensureVsCodeSettings() {
   return { updated: true, settingsPath };
 }
 
+const DEPRECATED_SKILLS = [
+  "jira-pilot",
+  "project-memory",
+  "legacy-oop-discipline",
+  "bug-scientific-loop",
+  "figma-to-ui",
+];
+
+const DEPRECATED_AGENTS = [
+  "jira-pilot.agent.md",
+  "jira-scout.agent.md",
+  "comment-cleaner.agent.md",
+  "impl-worker.agent.md",
+  "live-verifier.agent.md",
+  "oop-architect.agent.md",
+  "scout.agent.md",
+  "spec-reviewer.agent.md",
+  "standards-reviewer.agent.md",
+  "test-worker.agent.md",
+];
+
 function installSkillsToDir(skillsDestRoot) {
   fs.mkdirSync(skillsDestRoot, { recursive: true });
-  // Prune deprecated skill alias if present from earlier installs
-  const staleAlias = path.join(skillsDestRoot, "jira-pilot");
-  if (fs.existsSync(staleAlias)) fs.rmSync(staleAlias, { recursive: true, force: true });
+  // Prune deprecated skill names & legacy roles/ subfolder from earlier installs
+  for (const stale of DEPRECATED_SKILLS) {
+    const staleDir = path.join(skillsDestRoot, stale);
+    if (fs.existsSync(staleDir)) fs.rmSync(staleDir, { recursive: true, force: true });
+  }
+  const staleRolesDir = path.join(skillsDestRoot, "spec-superflow", "roles");
+  if (fs.existsSync(staleRolesDir)) fs.rmSync(staleRolesDir, { recursive: true, force: true });
+
   const skillsSrc = path.join(__dirname, "skills");
   const installed = [];
   for (const dir of fs.readdirSync(skillsSrc)) {
@@ -113,8 +139,15 @@ function installSkillsToDir(skillsDestRoot) {
   }
   const siblingFigmaSkill = path.resolve(__dirname, "../../skills/figma-to-ui");
   if (fs.existsSync(siblingFigmaSkill)) {
-    const figmaDest = path.join(skillsDestRoot, "figma-to-ui");
+    const figmaDest = path.join(skillsDestRoot, "sf-figma");
     copyDirRecursive(siblingFigmaSkill, figmaDest);
+    const figmaSkillMd = path.join(figmaDest, "SKILL.md");
+    if (fs.existsSync(figmaSkillMd)) {
+      const updated = fs
+        .readFileSync(figmaSkillMd, "utf8")
+        .replace(/^name:\s*figma-to-ui\s*$/m, "name: sf-figma");
+      fs.writeFileSync(figmaSkillMd, updated, "utf8");
+    }
     // Link pre-cached offline node_modules (jimp, pixelmatch, ssim.js, figma-developer-mcp) if present locally
     const figmaNodeModules = path.join(figmaDest, "node_modules");
     const cachedOssModules = path.join(
@@ -126,7 +159,7 @@ function installSkillsToDir(skillsDestRoot) {
         fs.symlinkSync(cachedOssModules, figmaNodeModules, "dir");
       } catch {}
     }
-    installed.push("figma-to-ui");
+    installed.push("sf-figma");
   }
   return installed;
 }
@@ -146,11 +179,11 @@ function installIntoRoot(target, uninstall) {
 
   const installedPaths = [];
 
-  // 1. Agents
+  // 1. Agents (single master entry agent; capabilities live in composable sf-* skills)
   const agentsSrc = path.join(__dirname, "agents");
   const agentsDest = path.join(target, "agents");
   fs.mkdirSync(agentsDest, { recursive: true });
-  for (const staleAgent of ["jira-pilot.agent.md", "jira-scout.agent.md"]) {
+  for (const staleAgent of DEPRECATED_AGENTS) {
     const sp = path.join(agentsDest, staleAgent);
     if (fs.existsSync(sp)) fs.rmSync(sp, { force: true });
   }
@@ -247,8 +280,24 @@ function main() {
     if (fs.existsSync(opencodePluginDest)) {
       fs.rmSync(opencodePluginDest, { force: true });
     }
+    const allManagedSkills = [
+      "spec-superflow",
+      "sf-how",
+      "sf-why",
+      "sf-clarify",
+      "sf-design",
+      "sf-debug",
+      "sf-figma",
+      "sf-test",
+      "sf-blast-radius",
+      "sf-review",
+      "sf-unslop",
+      "sf-interrogate",
+      "sf-memory",
+      ...DEPRECATED_SKILLS,
+    ];
     for (const skRoot of skillHarnesses) {
-      for (const name of ["spec-superflow", "jira-pilot", "project-memory", "legacy-oop-discipline", "bug-scientific-loop"]) {
+      for (const name of allManagedSkills) {
         const p = path.join(skRoot, name);
         if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
       }

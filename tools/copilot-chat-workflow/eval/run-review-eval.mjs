@@ -104,17 +104,18 @@ function setupCaseEnvironment({ root, baseClone, baseCommit, caseSpec }) {
 }
 
 function runReviewerAgent({ opencodeBin, wtDir, wfHome, model, roleName, timeoutSec }) {
-  const roleFile = path.join(wfHome, "skills", "spec-superflow", "roles", `${roleName}-reviewer.md`);
-  // Rewrite `~/.agent-workflow` inside the role prompt to the isolated `wfHome` so parallel review runs never collide!
-  const rawRoleText = fs
-    .readFileSync(roleFile, "utf8")
+  const skillFile = path.join(wfHome, "skills", "sf-review", "SKILL.md");
+  // Rewrite `~/.agent-workflow` inside `sf-review` to the isolated `wfHome` so parallel review runs never collide!
+  const rawSkillText = fs
+    .readFileSync(skillFile, "utf8")
     .replace(/~\/\.agent-workflow/g, wfHome);
+  const axisLabel = roleName === "spec" ? "Spec" : "Standards";
 
   const prompt = [
-    `Review the current branch changes against 'main' in repository '${wtDir}'.`,
-    `Follow every step in this role specification and execute the mandatory binding signoff command before returning:`,
+    `Review the current branch changes against 'main' in repository '${wtDir}' as the isolated '${axisLabel}' sub-agent of sf-review.`,
+    `Execute ONLY the '${axisLabel} Sub-Agent Brief' section below and run the mandatory binding '--reviewer ${roleName}' signoff command before returning:`,
     "",
-    rawRoleText,
+    rawSkillText,
   ].join("\n");
 
   // Verify strict anti-leakage blinding on prompt & directory!

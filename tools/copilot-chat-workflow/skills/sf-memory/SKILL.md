@@ -1,14 +1,14 @@
 ---
-name: project-memory
-description: "Claude-Code-style layered project memory & path-scoped rule persistence (Zero Repo Pollution). Use whenever the user states, corrects, or asks to remember/list/remove a durable project convention (e.g., Confluence string sync scripts, forbidden read-only files, unit/UI/screenshot test requirements, CHANGELOG updates, UI design tokens, or module architecture norms)."
+name: sf-memory
+description: "Claude-Code-style 5-timing layered project memory & path-scoped rule persistence (Zero Repo Pollution). Use whenever the user states, corrects, or asks to remember/list/remove a durable project convention (e.g., Confluence string sync scripts, read-only files, unit/UI/screenshot test mandates, CHANGELOG updates, UI tokens, or architecture norms)."
 ---
 
-# Project Memory (Say Once, Enforced Forever — Zero Repo Pollution)
+# Project Memory (`sf-memory` — Say Once, Enforced Forever)
 
 All project memories are stored **outside** the business Git repository under `~/.agent-workflow/memory/projects/<project-slug>/` (plus optional shared team rules under `$AGENT_TEAM_MEMORY_DIR/projects/<project-slug>/` and global preferences under `~/.agent-workflow/memory/global/`).
 
 Both **VS Code Copilot Chat** (`~/.copilot/hooks/workflow-guards.json`) and **OpenCode** (`~/.config/opencode/plugins/enterprise-workflow.js`) enforce recorded memories automatically across all 5 timings:
-1. **Session & Subagent Start:** `<200`-line `MEMORY.md` index injected automatically.
+1. **Session & Subagent Start:** `<=200`-line `MEMORY.md` index injected automatically (with `[STALE?]` script existence checks).
 2. **Every User Turn:** `<=5` relevant topic cards matched by keyword/module.
 3. **File Read/Write (0-Token Distance):** Path-scoped rules injected directly onto `read`/`edit` tool outputs, and `block-write` paths physically reject manual edits.
 4. **Compaction Survival:** Active rules survive `/compact`.
@@ -36,7 +36,7 @@ Whenever the developer states or corrects a durable project convention — even 
      --body "Business copy lives on Confluence. Never manually edit strings.xml; run ./scripts/sync_confluence_strings.sh to pull updated keys."
    ```
 
-2. **`require-companion`** — Modifying certain paths requires updating companion tests/docs before completion or PR creation (e.g., changing Compose `*Screen.kt` requires UI/unit tests, or feature changes require `CHANGELOG.md`):
+2. **`require-companion`** — Modifying certain paths requires updating companion tests/docs before completion or PR creation:
    ```bash
    node ~/.agent-workflow/scripts/memory-engine.mjs --mode=remember \
      --repo . \
@@ -51,7 +51,7 @@ Whenever the developer states or corrects a durable project convention — even 
      --body "Any modification to a Compose *Screen.kt file must include or update a matching *Test.kt verification."
    ```
 
-3. **`advise`** (default) — Coding norms, UI design-system tokens, architecture or directory conventions that should be injected at 0-token distance whenever matching files are read or edited:
+3. **`advise`** (default) — Coding norms, UI design-system tokens, architecture or directory conventions injected at 0-token distance whenever matching files are read or edited:
    ```bash
    node ~/.agent-workflow/scripts/memory-engine.mjs --mode=remember \
      --repo . \
@@ -64,9 +64,7 @@ Whenever the developer states or corrects a durable project convention — even 
      --body "Do not hardcode hex Color(0x...) or raw dp spacing in Screen composables; use the project's theme tokens."
    ```
 
-### Team-Wide Sharing (`--scope team`)
-Pass `--scope team` when recording rules meant to be shared across teammates via `$AGENT_TEAM_MEMORY_DIR` (a separate lightweight rules repo outside the business repository).
-
-### Listing & Removing Rules
+### Team-Wide Sharing (`--scope team`) & Management
+- Pass `--scope team` to share rules across teammates via `$AGENT_TEAM_MEMORY_DIR`.
 - List active merged rules: `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=list --repo .`
 - Forget an obsolete rule: `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=forget --repo . --id "<rule-id>"`

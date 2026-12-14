@@ -923,9 +923,9 @@
 
           <!-- Scout Node -->
           <rect x="284" y="198" width="406" height="62" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.4" />
-          <text x="487" y="220" text-anchor="middle" fill="var(--cyan)" font-size="12.5" font-weight="800" class="mono-svg">只读探路子代理 Scout + jira-fetch.mjs</text>
-          <text x="487" y="239" text-anchor="middle" fill="var(--text-primary)" font-size="12">拉取正文与评论时间线 · 全仓追踪受影响子系统（UI / Mock环境 / 测试目录）</text>
-          <text x="487" y="254" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">原生 HEAD 相对 git log --stat 采样最新纵向切片 · 整仓 Figma 自动寻址判停</text>
+          <text x="487" y="220" text-anchor="middle" fill="var(--cyan)" font-size="12.5" font-weight="800" class="mono-svg">只读子会话 · sf-how + sf-why + jira-fetch.mjs</text>
+          <text x="487" y="239" text-anchor="middle" fill="var(--text-primary)" font-size="12">拉取正文与评论时间线 · 建立受影响全子系统心智模型</text>
+          <text x="487" y="254" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">追溯 Git 历史动机与近期提交规范 · 整仓 Figma 自动寻址判停</text>
 
           <path d="M 487 260 L 487 282" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
 
@@ -1086,7 +1086,7 @@
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 01</span>
             <span class="spine-stage-name">探路与判歧</span>
-            <span class="spine-stage-role mono">Scout 子代理</span>
+            <span class="spine-stage-role mono">sf-how / sf-why / sf-clarify</span>
           </div>
           <div class="spine-main">
             <strong>全子系统纵向追踪 + 整仓 Figma 节点门禁：</strong>自动合并后期评论修正；沿着 UI→状态→数据/Mock环境→测试目录做全链路追踪并基于当前 HEAD 的 <span class="mono">git log --stat</span> 取最新实现切片；遇到歧义或整仓级 Figma 链接未锁定具体单页节点立即 0 改动停机确认。
@@ -1101,7 +1101,7 @@
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 02</span>
             <span class="spine-stage-name">立约与分流</span>
-            <span class="spine-stage-role mono">Spec Superflow</span>
+            <span class="spine-stage-role mono">sf-debug / sf-design</span>
           </div>
           <div class="spine-main">
             <strong>锁定不可篡改考卷 + 专线路由：</strong>初始化结构化验收表并写入 SHA-256 题目哈希锁；按工单性质分流至 Bug 先复现专线、常规深模块线或 Figma 零视觉还原线。
@@ -1116,7 +1116,7 @@
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 03a/b</span>
             <span class="spine-stage-name">实现与冻结验证</span>
-            <span class="spine-stage-role mono">Impl / Test 分舱</span>
+            <span class="spine-stage-role mono">sf-figma / sf-test 分舱</span>
           </div>
           <div class="spine-main">
             <strong>物理隔离与字节级只读保护：</strong>生产编码完成后立即对全仓非测试文件拍下 SHA-256 快照锁；全新验证子会话触碰生产文件 1 字节即阻断回滚。
@@ -1131,7 +1131,7 @@
           <div class="spine-stage-badge">
             <span class="spine-stage-code mono">STAGE 04/05</span>
             <span class="spine-stage-name">双盲审与发 PR</span>
-            <span class="spine-stage-role mono">Spec Superflow Reviewer</span>
+            <span class="spine-stage-role mono">sf-blast-radius / sf-review</span>
           </div>
           <div class="spine-main">
             <strong>指纹绑定双签章交付：</strong>两路只读盲审分别把关需求完整性与本地架构质量，任一不通过自动撤回并打回返工；双轴签章哈希匹配当前最新 Diff 方可创建 PR。
@@ -1180,30 +1180,30 @@
 
       <div class="arch-layer l2">
         <div class="arch-layer-meta">
-          <span class="layer-no mono">LAYER 02 · 智能体编排层</span>
-          <h3>1 主 + 5 专职隔离角色</h3>
-          <p>按职责裁剪可见上下文与读写权限，解决长上下文降智与自我包庇。</p>
+          <span class="layer-no mono">LAYER 02 · 原子技能与分舱编排层</span>
+          <h3>1 薄编排器 + 12 原子 Skill</h3>
+          <p>能力全部沉淀为独立可复用的 <span class="mono">sf-*</span> 原子技能，按只读 / 读写通用子会话物理分舱调度。</p>
         </div>
         <div class="arch-blocks">
           <div class="arch-chip">
-            <strong class="mono">Spec Superflow (主控入口)</strong>
-            <span>对外唯一可见主 Agent，推进 6 阶段状态机与回退；严禁自己写代码或跑构建。</span>
+            <strong class="mono">Spec Superflow (薄编排总控)</strong>
+            <span>对外唯一主入口，串联原子技能与仓外物理门禁；主会话严禁直接改代码或跑构建。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">Scout (只读侦察子代理)</strong>
-            <span>定位受影响模块、共享接口消费方爆炸半径与既有构建命令。</span>
+            <strong class="mono">探测与澄清技能组</strong>
+            <span><span class="mono">sf-how</span>（运行时心智模型）· <span class="mono">sf-why</span>（Git 历史溯源）· <span class="mono">sf-clarify</span>（事实自查与推荐决策提问）。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">Impl-Worker (生产实现子代理)</strong>
-            <span>只允许修改非测试生产代码；与验证编写会话物理隔离。</span>
+            <strong class="mono">架构、排障与 UI 技能组</strong>
+            <span><span class="mono">sf-design</span>（双方案深模块与接缝）· <span class="mono">sf-debug</span>（10 类 RED 复现回路）· <span class="mono">sf-figma</span>（零视觉双门禁还原）。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">Test-Worker (独立验证子代理)</strong>
-            <span>在生产文件字节冻结下独立编写验证用例并跑通构建。</span>
+            <strong class="mono">冻结测试与爆炸半径技能组</strong>
+            <span><span class="mono">sf-test</span>（生产字节冻结下写行为测试）· <span class="mono">sf-blast-radius</span>（跨边界实跑证伪）· <span class="mono">sf-interrogate</span>（红蓝实跑对抗）。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">Spec Superflow Reviewer (双盲审)</strong>
-            <span>并行启动 Spec 轴与 Standards 轴两个隐藏只读裁判，隔离开发推理，按真实 Diff 签章。</span>
+            <strong class="mono">双盲审、记忆与文风技能组</strong>
+            <span><span class="mono">sf-review</span>（Spec + 12 坏味道并行盲审）· <span class="mono">sf-memory</span>（5 时机项目记忆）· <span class="mono">sf-unslop</span>（去 AI 套话）。</span>
           </div>
         </div>
       </div>
