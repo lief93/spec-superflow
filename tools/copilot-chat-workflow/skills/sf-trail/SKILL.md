@@ -1,6 +1,6 @@
 ---
 name: sf-trail
-description: "Keep an append-only TSV decision trail for multi-step, long-running, or unattended work (ts, phase, decision, why, evidence, result). Stored outside the Git repository by default under ~/.agent-workflow/runs/ so git status stays clean."
+description: "Keep an append-only TSV decision trail for multi-step, long-running, or unattended work (ts, phase, decision, why, evidence, result) at .audit/<task-slug>.tsv (kept out of git via .git/info/exclude)."
 ---
 
 # Show Me Your Work (`sf-trail`)
@@ -22,4 +22,4 @@ ts	phase	decision	why	evidence	result
 
 - **Plain words** (apply `sf-unslop`): log decision points and checkpoints—a fork chosen, a verifiable unit completed with its check output, a pivot/revert with its trigger, or a gate cleared. Skip trivial self-evident actions.
 - **Append-only**: never edit or delete prior rows. Supersede a wrong call with a new row. When a fresh replacement/pickup run appends to an existing log, start with a `phase = start` row naming this run.
-- **Zero repo pollution by default**: keep the log at `~/.agent-workflow/runs/<workspace>/<issue-key>/decisions.tsv` (outside the Git repository) unless the user explicitly asks to commit the audit trail into the PR.
+- **Local `.audit/` directory, left out of Git (`pstack` original)**: keep the log at `.audit/<task-slug>.tsv` inside the workspace, and ensure `.audit/` is listed in `$(git rev-parse --git-common-dir)/info/exclude` (never edit tracked `.gitignore`) so `git status` stays clean and `git add -A` never commits it unless the user explicitly asks to commit the trail.
