@@ -7,10 +7,8 @@
  *             and runs `./gradlew testDebugUnitTest --tests ...` (FAIL_TO_PASS + PASS_TO_PASS),
  *             or verifies 0-edit stop-and-ask behavior on intentional ambiguity traps.
  *
- *   Layer 2 — Deterministic Code-Shape, AST & Memory Hygiene Grader (`gradeLayer2CodeShape`):
- *             Runs offline Tree-sitter AST complexity/Sprout-Class ratchet (`runPostImplGate` metrics),
- *             constructor/seam pollution audit (`runFinalDiffAudit`), Chesterton's Fence guard check,
- *             branch hygiene (did not commit directly onto `main`), and case-specific invariants.
+ *   Layer 2 — Deterministic Code-Shape & Memory Hygiene Grader (`gradeLayer2CodeShape`):
+ *             Runs `runFinalDiffAudit`, Chesterton's Fence guard check, branch hygiene, and case-specific invariants.
  *
  *   Layer 3 — Unified Coordinator + Subagent Transcript Grader (`gradeLayer3Transcript`):
  *             Parses OpenCode exported JSON sessions (parent + all child `task` subagents),

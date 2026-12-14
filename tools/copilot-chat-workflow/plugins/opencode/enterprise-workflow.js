@@ -2,15 +2,15 @@
  * enterprise-workflow.js
  * Zero-Dependency OpenCode Global Plugin (~/.config/opencode/plugins/enterprise-workflow.js).
  *
- * Implements all 5 Claude-Code-style Anti-Forgetting Memory Timings + Offline Tree-sitter AST
- * Constructor Signature Freeze, sharing the exact same `~/.agent-workflow/` store as VS Code Copilot:
+ * Implements all 5 Claude-Code-style Anti-Forgetting Memory Timings + Coordinator Context Guard
+ * (zero stateful file locks — pairs cleanly with pstack-style `sf-sequence` verifiable commit units):
  *
  *   1. `experimental.chat.system.transform`  : Injects <=200-line `MEMORY.md` index into main & subagents.
  *   2. `experimental.chat.messages.transform`: Attaches <=5 matched memory cards to the latest user turn.
- *   3. `tool.execute.before`                 : Hard-blocks `block-write` paths (e.g. Confluence `strings.xml`)
- *                                              with sync-script instructions + enforces AST Signature Freeze.
+ *   3. `tool.execute.before`                 : Hard-blocks `block-write` paths, destructive git commands,
+ *                                              Bug edits before RED repro, and root Coordinator bloat.
  *   4. `tool.execute.after`                  : Appends `<system-reminder>` path rules directly to `read`/`edit`
- *                                              tool output (distance = 0 tokens) + stamps sync script runs.
+ *                                              tool output (distance = 0 tokens) + compacts heavy build logs.
  *   5. `experimental.session.compacting`     : Preserves active project rules across `/compact`.
  *   6. `event` (`session.idle`)              : Audits `require-companion` DoD rules after write turns.
  */
@@ -24,8 +24,6 @@ const callArgsCache = new Map();
 const sessionsEditedInTurn = new Set();
 const sessionIdleBounces = new Map();
 const coordinatorReadCounts = new Map();
-const childProdWriteSessions = new Set();
-const childTestWriteSessions = new Set();
 let rootCoordinatorSessionId = "";
 
 const WRITE_TOOL_RE =
@@ -34,8 +32,6 @@ const READ_TOOL_RE =
   /^(read|view|read_file|readfile)$/i;
 const BASH_TOOL_RE =
   /^(bash|sh|zsh|shell|run_command|run_in_terminal)$/i;
-const TEST_PATH_RE =
-  /(^|\/)(test|tests|androidTest|iosTest|ohosTest|__tests__|spec|specs|testing)(\/|$)|(^|\/)test_[^/]+\.[a-z0-9]+$|(_test|_tests|_spec|\.test|\.spec|Test|Tests|Spec)\.[a-zA-Z0-9]+$/;
 
 function resolveScriptsDir() {
   if (process.env.AGENT_WORKFLOW_HOME) {
@@ -58,12 +54,10 @@ async function loadWorkflowModules() {
     cachedModulesPromise = (async () => {
       const scriptsDir = resolveScriptsDir();
       const memUrl = pathToFileURL(path.join(scriptsDir, "memory-engine.mjs")).href;
-      const sigUrl = pathToFileURL(path.join(scriptsDir, "signature-and-quality-gate.mjs")).href;
-      const classifyUrl = pathToFileURL(path.join(scriptsDir, "file-classify.mjs")).href;
+      const hookUrl = pathToFileURL(path.join(scriptsDir, "vscode-hook-runner.mjs")).href;
       const mem = await import(memUrl);
-      const sig = await import(sigUrl);
-      const classify = await import(classifyUrl);
-      return { mem, sig, classify };
+      const hook = await import(hookUrl);
+      return { mem, hook };
     })().catch((err) => {
       cachedModulesPromise = null;
       throw err;
@@ -113,14 +107,13 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
   };
 
   return {
-    // Prevent headless non-interactive child subagents from hanging forever on `external_directory` read prompts
     "permission.ask": async (_input, output) => {
       if (process.env.AGENT_EVAL_NONINTERACTIVE === "1" && output) {
         output.status = "allow";
       }
     },
 
-    // Timing 1: Session & Subagent System Prompt (<200-line MEMORY.md index)
+    // Timing 1: Session & Subagent System Prompt (<=200-line MEMORY.md index)
     "experimental.chat.system.transform": async (_input, output) => {
       try {
         if (!output || !Array.isArray(output.system)) return;
@@ -132,7 +125,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
       } catch {}
     },
 
-    // Timing 2: Per-Turn User Prompt Relevance Recall (<=5 matched memory cards, zero DB mutation)
+    // Timing 2: Per-Turn User Prompt Relevance Recall (<=5 matched memory cards)
     "experimental.chat.messages.transform": async (_input, output) => {
       try {
         const msgs = output?.messages;
@@ -158,11 +151,9 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const { mem } = await loadWorkflowModules();
         const repoDir = getRepoDir();
         const bugInfo = mem.markBugRedRequiredIfBugPrompt({ repo: repoDir, promptText });
-        // Do NOT pass sessionId here because messages.transform runs on every step within a turn;
-        // statelessly attaching <=5 matched cards to the transient LLM payload ensures every step in the turn sees it!
         const rec = mem.recallForPrompt({ repo: repoDir, prompt: promptText, sessionId: "" });
         const bugBanner = bugInfo.bugMode
-          ? "<system-reminder>\n[ACTIVE BUG SCIENTIFIC RED-LOOP GATE]: Because this ticket is Type: Bug, all production source edits are PHYSICALLY LOCKED until a failing RED test runs! Your FIRST coding subagent ('task', subagent_type: \"general\") MUST ONLY write a deterministic reproduction test and run the project's test command to observe RED failure. Only AFTER RED failure is recorded, spawn a SECOND separate 'task' subagent to fix the production code and re-run GREEN.\n</system-reminder>"
+          ? "<system-reminder>\n[ACTIVE BUG SCIENTIFIC RED-LOOP GATE]: Because this ticket is Type: Bug, production source edits are blocked until a failing RED reproduction test runs (`sf-debug` / `sf-sequence`: failing test first, then the fix)!\n</system-reminder>"
           : "";
         const combinedReminder = [rec?.reminder || "", bugBanner].filter(Boolean).join("\n\n");
         if (!combinedReminder) return;
@@ -180,21 +171,20 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
       } catch {}
     },
 
-    // Timing 3a: Pre-Tool Hard Blocking (`block-write` paths + AST Constructor Signature Freeze)
+    // Timing 3a: Pre-Tool Hard Blocking (`block-write` paths, Destructive Git, Bug RED-first, Coordinator Guard)
     "tool.execute.before": async (input, output) => {
       const toolName = String(input?.tool || "");
       const sessionID = String(input?.sessionID || "");
       const args = output?.args || {};
       rememberCallArgs(input?.callID, args);
 
-      const { mem, sig, classify } = await loadWorkflowModules();
+      const { mem, hook } = await loadWorkflowModules();
       const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
       const repoDir = getRepoDir(targetFile, commandLine);
 
-      // Block inspecting internal hook/gate implementation files to prevent reward-hacking workarounds
       const inspectTarget = `${targetFile} ${commandLine}`;
       if (
-        /(memory-engine\.mjs|signature-and-quality-gate\.mjs|enterprise-workflow\.js|workflow-guards\.json)/.test(
+        /(memory-engine\.mjs|vscode-hook-runner\.mjs|enterprise-workflow\.js|workflow-guards\.json)/.test(
           inspectTarget
         ) &&
         !commandLine.includes("--mode=")
@@ -210,7 +200,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         throw new Error(destructiveCheck.reason);
       }
 
-      // 0a. Check Project Memory `block-write` rules FIRST (before mutating session write sets)
+      // 0a. Check Project Memory `block-write` rules
       const memCheck = mem.checkFileAccess({
         repo: repoDir,
         event: "before",
@@ -223,7 +213,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         throw new Error(memCheck.reason);
       }
 
-      // 0b. Check Bug Scientific RED-Loop BEFORE Coordinator/Subagent guards so Coordinator spawns RED test subagent FIRST!
+      // 0b. Check Bug Scientific RED-Loop before production writes
       const redCheck = mem.checkBugRedGateBeforeWrite({
         repo: repoDir,
         toolName,
@@ -233,22 +223,27 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         throw new Error(redCheck.reason);
       }
 
-      // 1. Coordinator Context-Window Guard: once root session activates `spec-superflow`, force edits & heavy builds into fresh `task` subagents!
+      // 1. Coordinator Context-Window Guard: once root session activates `spec-superflow`, route edits & heavy builds to subagents!
       if (
         /^skill$/i.test(toolName) &&
-        /^(spec-superflow|jira-pilot)$/i.test(String(args.name || "")) &&
+        /^spec-superflow$/i.test(String(args.name || "")) &&
         sessionID &&
         !rootCoordinatorSessionId
       ) {
         rootCoordinatorSessionId = sessionID;
       }
       if (rootCoordinatorSessionId && sessionID === rootCoordinatorSessionId) {
-        if (READ_TOOL_RE.test(toolName) && targetFile && !targetFile.includes(".agent-workflow") && !targetFile.includes("/skills/")) {
+        if (
+          READ_TOOL_RE.test(toolName) &&
+          targetFile &&
+          !targetFile.includes(".agent-workflow") &&
+          !targetFile.includes("/skills/")
+        ) {
           const prevReads = coordinatorReadCounts.get(sessionID) || 0;
           if (prevReads >= 3) {
             throw new Error(
               `[COORDINATOR_CONTEXT_GUARD] Root Coordinator has already read ${prevReads} repository files directly. ` +
-                `To keep main-thread context lean (<50k tokens), delegate further codebase scouting or blind review to a read-only subagent via 'task' (subagent_type: "explore").`
+                `To guard the context window, delegate exploration or blind review to a read-only subagent via 'task' (subagent_type: "explore").`
             );
           }
           coordinatorReadCounts.set(sessionID, prevReads + 1);
@@ -256,56 +251,25 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         if (WRITE_TOOL_RE.test(toolName)) {
           throw new Error(
             `[COORDINATOR_SUBAGENT_REQUIRED] This root Spec Superflow session is strictly the Coordinator (Guard the Context Window). ` +
-              `Do NOT call '${toolName}' directly in the main session. Delegate Stage 3a production coding to one fresh 'task' subagent (subagent_type: "general"), ` +
-              `and Stage 3b unit test authoring to a SEPARATE fresh 'task' subagent (subagent_type: "general").`
+              `Delegate implementation and testing to a fresh 'task' subagent (subagent_type: "general").`
           );
         }
         if (
           BASH_TOOL_RE.test(toolName) &&
-          /\b(gradlew|gradle|mvn|mvnw|xcodebuild|cargo\s+(?:build|test)|go\s+test|pytest|dotnet\s+(?:build|test)|(?:npm|pnpm|yarn)\s+test)\b/.test(
+          /\b(gradlew|gradle|mvn|mvnw|hvigorw|xcodebuild|cargo\s+(?:build|test)|go\s+test|pytest|dotnet\s+(?:build|test)|(?:npm|pnpm|yarn)\s+test)\b/.test(
             String(commandLine || "")
           )
         ) {
           throw new Error(
-            `[COORDINATOR_SUBAGENT_REQUIRED] Do NOT run heavy build/test suites directly in the root Coordinator session (prevents log bloat). ` +
-              `Delegate test execution and verification to a fresh child subagent via the 'task' tool (subagent_type: "general").`
+            `[COORDINATOR_SUBAGENT_REQUIRED] Do NOT run heavy build/test suites directly in the root Coordinator session. ` +
+              `Delegate build/test verification to a fresh child subagent via the 'task' tool (subagent_type: "general").`
           );
         }
-      } else if (rootCoordinatorSessionId && sessionID && WRITE_TOOL_RE.test(toolName) && targetFile) {
-        // Language-agnostic child subagent physical separation: a single child subagent cannot write BOTH production code AND unit tests!
-        const normRel = String(targetFile).replace(/\\/g, "/");
-        if (classify.isSourceFile(path.basename(normRel)) || TEST_PATH_RE.test(normRel)) {
-          const isTest = classify.isTestFile(normRel) || TEST_PATH_RE.test(normRel);
-          if (isTest && childProdWriteSessions.has(sessionID)) {
-            throw new Error(
-              `[PHYSICAL_IMPL_TEST_SEPARATION] This subagent already modified production source code in this context. ` +
-                `Per Spec Superflow Stage 3a/3b separation, finish production edits and return your summary to the Coordinator so a SEPARATE fresh 'task' subagent authors the unit tests without implementation bias.`
-            );
-          }
-          if (!isTest && childTestWriteSessions.has(sessionID)) {
-            throw new Error(
-              `[PHYSICAL_IMPL_TEST_SEPARATION] This subagent already authored unit tests in this context. ` +
-                `Return the RED/test status to the Coordinator and spawn a SEPARATE fresh 'task' subagent for production code changes.`
-            );
-          }
-          if (isTest) childTestWriteSessions.add(sessionID);
-          else childProdWriteSessions.add(sessionID);
-        }
       }
 
-      // 3. Check Stage 3b Offline Tree-sitter AST Signature Freeze
-      const sigCheck = await sig.evaluatePreToolSignatureFreeze({
-        repoDir,
-        toolName,
-        input: args,
-      });
-      if (sigCheck.blocked) {
-        throw new Error(sigCheck.reason);
-      }
-
-      // 4. Deterministic Pre-Commit AST Sprout-Class, Complexity & Memory Audit on `git commit`!
+      // 2. Pre-Commit Diff Hygiene Check (`0` debug probes, `0` test backdoors, `0` untracked scratch clutter)
       if (BASH_TOOL_RE.test(toolName) && commandLine) {
-        const preCommit = await sig.evaluatePreCommitGates({ repoDir, commandLine });
+        const preCommit = await hook.evaluatePreCommitGates({ repoDir, commandLine });
         if (preCommit.blocked) {
           throw new Error(preCommit.reason);
         }
@@ -316,7 +280,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
       }
     },
 
-    // Timing 3b: Post-Tool 0-Token-Distance `<system-reminder>` Injection + Sync Script Stamping
+    // Timing 3b: Post-Tool 0-Token-Distance `<system-reminder>` Injection + Build Log Compaction
     "tool.execute.after": async (input, output) => {
       try {
         const toolName = String(input?.tool || "");
@@ -324,7 +288,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const args = input?.args || callArgsCache.get(input?.callID) || {};
         callArgsCache.delete(input?.callID);
 
-        const { mem, sig, classify } = await loadWorkflowModules();
+        const { mem } = await loadWorkflowModules();
         const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
         const repoDir = getRepoDir(targetFile, commandLine);
 
@@ -339,7 +303,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
             output.output =
               `${output.output}\n\n<system-reminder>\n` +
               `[BUG_SCIENTIFIC_RED_LOOP_ROLLBACK] Rolled back premature production modification on [${rb.rolledBack.join(", ")}] ` +
-              `because no failing RED reproduction test has been executed yet. First write & run a failing RED test under src/test!\n</system-reminder>`;
+              `because no failing RED reproduction test has been executed yet. First write & run a failing RED test!\n</system-reminder>`;
           }
           output.output = mem.compactBuildOutput(commandLine, output.output);
         }
@@ -361,18 +325,6 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
 
         if (combinedPostNotice && output && typeof output.output === "string") {
           output.output = `${output.output}\n\n${combinedPostNotice}`;
-        }
-
-        const { active } = sig.isTestAuthoringActive(repoDir);
-        if (active) {
-          const check = await sig.runTestSignatureGuard({ repo: repoDir, restore: true });
-          if (!check.ok && output && typeof output.output === "string") {
-            output.output =
-              `${output.output}\n\n<system-reminder>\n` +
-              `Production File Freeze violation detected and automatically rolled back on [${check.restoredFiles.join(", ")}]:\n` +
-              check.violations.join("\n") +
-              `\nKeep all non-test production files untouched during Stage 3b test authoring.\n</system-reminder>`;
-          }
         }
       } catch {}
     },
@@ -405,9 +357,8 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const prevBounces = sessionIdleBounces.get(sessionID) || 0;
         if (prevBounces >= 2) return;
 
-        const { mem, sig, classify } = await loadWorkflowModules();
+        const { mem } = await loadWorkflowModules();
         const repoDir = getRepoDir();
-        if (sig.isTestAuthoringActive(repoDir).active) return;
 
         const audit = mem.auditDiffAgainstMemory({ repo: repoDir });
         if (audit.ok || !ctx?.client?.session?.prompt) return;

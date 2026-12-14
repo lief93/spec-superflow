@@ -210,8 +210,10 @@ function installIntoRoot(target, uninstall) {
 
   // 4. Scripts
   const scriptsDest = path.join(target, "scripts");
-  const stalePickScript = path.join(scriptsDest, "pick-golden-refs.mjs");
-  if (fs.existsSync(stalePickScript)) fs.rmSync(stalePickScript, { force: true });
+  for (const staleScript of ["pick-golden-refs.mjs", "signature-and-quality-gate.mjs"]) {
+    const sp = path.join(scriptsDest, staleScript);
+    if (fs.existsSync(sp)) fs.rmSync(sp, { force: true });
+  }
   copyDirRecursive(path.join(__dirname, "scripts"), scriptsDest);
   for (const f of fs.readdirSync(scriptsDest)) {
     if (f.endsWith(".mjs")) fs.chmodSync(path.join(scriptsDest, f), 0o755);
@@ -287,6 +289,8 @@ function main() {
       "sf-clarify",
       "sf-design",
       "sf-debug",
+      "sf-sequence",
+      "sf-trail",
       "sf-figma",
       "sf-test",
       "sf-blast-radius",

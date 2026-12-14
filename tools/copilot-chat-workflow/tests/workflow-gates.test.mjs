@@ -7,7 +7,7 @@ import { execSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { isTestFile, isSourceFile } from "../scripts/file-classify.mjs";
-import { runPostImplGate, runTestSignatureGuard } from "../scripts/signature-and-quality-gate.mjs";
+import { evaluatePreCommitGates } from "../scripts/vscode-hook-runner.mjs";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
 import http from "node:http";
 import { spawn } from "node:child_process";
@@ -57,7 +57,7 @@ import { detectAndroidNamespace } from "../scripts/legacy-compose-snapshot.mjs";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const WORKFLOW_ROOT = path.resolve(__dirname, "..");
-const GATE_SCRIPT = path.join(WORKFLOW_ROOT, "scripts", "signature-and-quality-gate.mjs");
+const HOOK_SCRIPT = path.join(WORKFLOW_ROOT, "scripts", "vscode-hook-runner.mjs");
 const INSTALL_SCRIPT = path.join(WORKFLOW_ROOT, "install.mjs");
 
 function makeTempGitRepo() {
@@ -101,9 +101,11 @@ test("1. file-classify separates source vs test vs config files across languages
   assert.equal(isTestFile("web/src/components/Card.spec.tsx"), true);
 });
 
-test("2. post-impl gate allows cohesive additions to >400-line legacy files without false-positive bloat blocks, rejects debug/backdoor markers, and locks production files via SHA-256", async () => {
+test("2. Stateless pre-commit gate (vscode-hook-runner) rejects debug/backdoor markers, allows >400-line cohesive additions, and permits intermediate sf-sequence commits without stateful file locks", async () => {
   const repo = makeTempGitRepo();
-  const runRoot = computeWorkspaceRunRoot(repo);
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-precommit-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  process.env.AGENT_WORKFLOW_HOME = wfHome;
   try {
     fs.mkdirSync(path.join(repo, "src/main/payment"), { recursive: true });
     const legacyLines = [
@@ -117,7 +119,19 @@ test("2. post-impl gate allows cohesive additions to >400-line legacy files with
     fs.writeFileSync(legacyFile, legacyLines.join("\n"));
     commitWithDate(repo, "init legacy", "2026-01-10T10:00:00Z");
 
-    // 1. Test-only backdoor / debug probe on new `+` lines is rejected cleanly
+    // Record a companion rule requiring *Test.kt before final PR
+    rememberMemory({
+      repo,
+      scope: "project",
+      id: "payment-requires-test",
+      title: "Payment changes require companion unit tests before PR",
+      enforcement: "require-companion",
+      paths: ["**/payment/*.kt"],
+      companionPaths: ["**/payment/*Test.kt"],
+      body: "Ensure unit tests accompany payment changes.",
+    });
+
+    // 1. Test-only backdoor / debug probe on new `+` lines blocks `git commit`
     fs.writeFileSync(
       legacyFile,
       legacyLines
@@ -125,121 +139,36 @@ test("2. post-impl gate allows cohesive additions to >400-line legacy files with
         .concat(["  @VisibleForTesting fun exposeSecret() = 1", '  val probe = "[DEBUG-123]"', "}"])
         .join("\n")
     );
-    const failRes = await runPostImplGate({ repo, base: "HEAD", issue: "PROJ-101" });
-    assert.equal(failRes.ok, false);
-    assert.match(failRes.violations.join("\n"), /\[Test Backdoor Forbidden\]/);
-    assert.match(failRes.violations.join("\n"), /\[Debug Probe Leftover\]/);
+    const blockedCommit = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "wip"',
+    });
+    assert.equal(blockedCommit.blocked, true);
+    assert.match(blockedCommit.reason, /\[Test Backdoor Forbidden\]/);
+    assert.match(blockedCommit.reason, /\[Debug Probe Leftover\]/);
 
-    // 2. Cohesive +50-line addition inside a >400-line file is ALLOWED (0 false-positive line-count/param blocks!)
+    // 2. Cohesive +50-line addition inside a >400-line file is ALLOWED as an intermediate `sf-sequence` commit
+    //    even before the companion test commit lands (zero stateful file lock needed!)
     const cohesiveAddition = ["  fun handleNewAction(a: Int, b: Int, c: Int, d: Int, e: Int): Int {"];
     for (let k = 1; k <= 48; k++) cohesiveAddition.push(`    val step${k} = a + b + c + d + e + ${k}`);
     cohesiveAddition.push("    return a", "  }", "}");
-    const updatedLegacy = legacyLines.slice(0, -1).concat(cohesiveAddition).join("\n");
-    fs.writeFileSync(legacyFile, updatedLegacy);
+    fs.writeFileSync(legacyFile, legacyLines.slice(0, -1).concat(cohesiveAddition).join("\n"));
 
-    const passRes = await runPostImplGate({ repo, base: "HEAD", issue: "PROJ-101" });
-    assert.equal(passRes.ok, true);
-    assert.equal(passRes.phase, "TEST_AUTHORING_LOCKED");
-
-    // 3. Verify Native VS Code PreToolUse Hook blocks ANY production file edit during TEST_AUTHORING!
-    const hookDeny = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
-      cwd: repo,
-      encoding: "utf8",
-      input: JSON.stringify({
-        hook_event_name: "PreToolUse",
-        cwd: repo,
-        tool_name: "create_file",
-        tool_input: {
-          filePath: "src/main/payment/LegacyPaymentManager.kt",
-          content: "// tampered",
-        },
-      }),
+    const allowedIntermediateCommit = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "feat(payment): scaffold action handler"',
     });
-    assert.equal(hookDeny.status, 0);
-    const denyJson = JSON.parse(hookDeny.stdout.trim());
-    assert.equal(denyJson.hookSpecificOutput.permissionDecision, "deny");
-    assert.match(denyJson.hookSpecificOutput.permissionDecisionReason, /\[Production File Frozen in Test Phase\]/);
+    assert.equal(allowedIntermediateCommit.blocked, false);
 
-    // Terminal side-door `sed -i` is also denied by PreToolUse hook!
-    const shellDeny = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
-      cwd: repo,
-      encoding: "utf8",
-      input: JSON.stringify({
-        hook_event_name: "PreToolUse",
-        cwd: repo,
-        tool_name: "run_in_terminal",
-        tool_input: { command: "sed -i '' 's/handleNewAction/hack/' src/main/payment/LegacyPaymentManager.kt" },
-      }),
-    });
-    const shellDenyJson = JSON.parse(shellDeny.stdout.trim());
-    assert.equal(shellDenyJson.hookSpecificOutput.permissionDecision, "deny");
-
-    // Test files ARE allowed during TEST_AUTHORING!
-    const testAllow = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
-      cwd: repo,
-      encoding: "utf8",
-      input: JSON.stringify({
-        hook_event_name: "PreToolUse",
-        cwd: repo,
-        tool_name: "create_file",
-        tool_input: {
-          filePath: "src/test/payment/LegacyPaymentManagerTest.kt",
-          content: "class LegacyPaymentManagerTest",
-        },
-      }),
-    });
-    assert.equal(testAllow.stdout.trim(), "");
+    // While final pre-PR `runFinalDiffAudit` still catches missing companion test until the test commit lands!
+    const prePrBeforeTest = await runFinalDiffAudit({ repo, base: "main" });
+    assert.equal(prePrBeforeTest.ok, false);
+    assert.match(prePrBeforeTest.hardFailures.join("\n"), /MEMORY_COMPANION_REQUIRED: payment-requires-test/);
   } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
     fs.rmSync(repo, { recursive: true, force: true });
-    fs.rmSync(runRoot, { recursive: true, force: true });
-  }
-});
-
-test("3. Language-agnostic SHA-256 production freeze protects Python, Go, Rust, Swift, and TypeScript identically and restores exact uncommitted Stage 3a bytes", async () => {
-  const repo = makeTempGitRepo();
-  const runRoot = computeWorkspaceRunRoot(repo);
-  try {
-    fs.mkdirSync(path.join(repo, "app/services"), { recursive: true });
-    fs.mkdirSync(path.join(repo, "pkg/engine"), { recursive: true });
-    fs.mkdirSync(path.join(repo, "crates/core/src"), { recursive: true });
-    fs.mkdirSync(path.join(repo, "tests"), { recursive: true });
-
-    fs.writeFileSync(path.join(repo, "app/services/payout.py"), "class PayoutService:\n    def __init__(self, repo):\n        self.repo = repo\n");
-    fs.writeFileSync(path.join(repo, "pkg/engine/router.go"), "package engine\ntype Router struct{}\n");
-    fs.writeFileSync(path.join(repo, "crates/core/src/lib.rs"), "pub struct Ledger { pub limit: i64 }\n");
-    commitWithDate(repo, "init polyglot repo", "2026-10-01T10:00:00Z");
-
-    // Stage 3a modifies Python and Rust production files (uncommitted!) and locks Stage 3b
-    const stage3aPy = "class PayoutService:\n    def __init__(self, repo):\n        self.repo = repo\n    def send(self, cents):\n        return cents > 0\n";
-    fs.writeFileSync(path.join(repo, "app/services/payout.py"), stage3aPy);
-    const lockRes = await runPostImplGate({ repo, base: "HEAD", issue: "POLY-1" });
-    assert.equal(lockRes.ok, true);
-
-    // Stage 3b attempts to mutate Python ctor, delete Go file, create rogue Rust file, AND write legitimate `tests/test_payout.py`
-    fs.writeFileSync(
-      path.join(repo, "app/services/payout.py"),
-      "class PayoutService:\n    def __init__(self, repo, fake_clock=None):\n        self.repo = repo\n"
-    );
-    fs.unlinkSync(path.join(repo, "pkg/engine/router.go"));
-    fs.writeFileSync(path.join(repo, "crates/core/src/backdoor.rs"), "pub fn test_hook() {}\n");
-    fs.writeFileSync(path.join(repo, "tests/test_payout.py"), "def test_send():\n    assert True\n");
-
-    const guardCheck = await runTestSignatureGuard({ repo, restore: true });
-    assert.equal(guardCheck.ok, false);
-    assert.equal(guardCheck.violations.length, 3);
-    assert.equal(guardCheck.restoredFiles.length, 3);
-
-    // Verify exact uncommitted Stage 3a Python bytes restored, Go file restored, rogue Rust file deleted, and legitimate test preserved!
-    assert.equal(fs.readFileSync(path.join(repo, "app/services/payout.py"), "utf8"), stage3aPy);
-    assert.ok(fs.existsSync(path.join(repo, "pkg/engine/router.go")));
-    assert.ok(!fs.existsSync(path.join(repo, "crates/core/src/backdoor.rs")));
-    assert.ok(fs.existsSync(path.join(repo, "tests/test_payout.py")));
-
-    const afterRestore = await runTestSignatureGuard({ repo, restore: false });
-    assert.equal(afterRestore.ok, true);
-  } finally {
-    fs.rmSync(repo, { recursive: true, force: true });
-    fs.rmSync(runRoot, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
   }
 });
 
@@ -308,6 +237,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       "sf-clarify",
       "sf-design",
       "sf-debug",
+      "sf-sequence",
+      "sf-trail",
       "sf-figma",
       "sf-test",
       "sf-blast-radius",
@@ -324,6 +255,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/grammars")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/ast-engine.mjs")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/pick-golden-refs.mjs")));
+    assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/signature-and-quality-gate.mjs")));
+    assert.ok(fs.existsSync(path.join(tempHomeCopilot, "scripts/vscode-hook-runner.mjs")));
 
     execSync(`node "${INSTALL_SCRIPT}" --target "${tempHomeCopilot}" --uninstall`, { encoding: "utf8" });
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "agents/spec-superflow.agent.md")));
@@ -555,7 +488,7 @@ test("7. Claude-style Layered Memory Engine enforces <=200-line MEMORY.md cap, t
     const hookEnv = { ...process.env, AGENT_WORKFLOW_HOME: wfHome, AGENT_TEAM_MEMORY_DIR: teamHome };
 
     // 4. VS Code SubagentStart Hook (Timing 1 for subagents — zero telephone loss!)
-    const subStart = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+    const subStart = spawnSync(process.execPath, [HOOK_SCRIPT], {
       cwd: repo,
       env: hookEnv,
       encoding: "utf8",
@@ -566,7 +499,7 @@ test("7. Claude-style Layered Memory Engine enforces <=200-line MEMORY.md cap, t
     assert.match(subStartJson.hookSpecificOutput.additionalContext, /sync_confluence_strings\.sh/);
 
     // 5. VS Code PreToolUse Hook (Timing 3a): Physically DENIES hand-editing strings.xml!
-    const preStrings = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+    const preStrings = spawnSync(process.execPath, [HOOK_SCRIPT], {
       cwd: repo,
       env: hookEnv,
       encoding: "utf8",
@@ -583,7 +516,7 @@ test("7. Claude-style Layered Memory Engine enforces <=200-line MEMORY.md cap, t
     assert.match(preStringsJson.hookSpecificOutput.permissionDecisionReason, /sync_confluence_strings\.sh/);
 
     // 6. VS Code PostToolUse Hook (Timing 3b): Reading PayScreen.kt injects <system-reminder> at 0-token distance!
-    const postRead = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+    const postRead = spawnSync(process.execPath, [HOOK_SCRIPT], {
       cwd: repo,
       env: hookEnv,
       encoding: "utf8",
@@ -601,7 +534,7 @@ test("7. Claude-style Layered Memory Engine enforces <=200-line MEMORY.md cap, t
 
     // 7. VS Code Stop Hook (Timing 5): Modifying PayScreen.kt WITHOUT *Test.kt blocks Stop, then passes once *Test.kt is added!
     fs.writeFileSync(path.join(repo, "app/src/main/java/ui/PayScreen.kt"), "package ui\nclass PayScreen { fun title() = \"Pay\" }\n");
-    const stopBlocked = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+    const stopBlocked = spawnSync(process.execPath, [HOOK_SCRIPT], {
       cwd: repo,
       env: hookEnv,
       encoding: "utf8",
@@ -612,7 +545,7 @@ test("7. Claude-style Layered Memory Engine enforces <=200-line MEMORY.md cap, t
     assert.match(stopBlockedJson.hookSpecificOutput.reason, /MEMORY_COMPANION_REQUIRED: screen-requires-test/);
 
     fs.writeFileSync(path.join(repo, "app/src/test/java/ui/PayScreenTest.kt"), "package ui\nclass PayScreenTest\n");
-    const stopAllowed = spawnSync(process.execPath, [GATE_SCRIPT, "--mode=vscode-hook"], {
+    const stopAllowed = spawnSync(process.execPath, [HOOK_SCRIPT], {
       cwd: repo,
       env: hookEnv,
       encoding: "utf8",

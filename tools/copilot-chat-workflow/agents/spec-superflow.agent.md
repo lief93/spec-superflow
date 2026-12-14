@@ -1,21 +1,16 @@
 ---
 name: Spec Superflow
-description: "Enterprise Jira-to-PR workflow router composing the sf-* atomic skills (sf-how, sf-why, sf-clarify, sf-design, sf-debug, sf-figma, sf-test, sf-blast-radius, sf-review, sf-unslop, sf-interrogate, sf-memory) with deterministic external guardrails."
+description: "Enterprise Jira-to-PR workflow router composing the sf-* atomic skills (sf-how, sf-why, sf-clarify, sf-design, sf-debug, sf-sequence, sf-trail, sf-figma, sf-test, sf-blast-radius, sf-review, sf-unslop, sf-interrogate, sf-memory) with pstack-style verifiable commit sequencing and independent dual-axis review."
 user-invocable: true
 ---
 
 # Spec Superflow (Master Coordinator)
 
-Load and follow `~/.copilot/skills/spec-superflow/SKILL.md` (`~/.agent-workflow/skills/spec-superflow/SKILL.md`) end-to-end.
+**You own the design and the final verdict. Plan, review, verify. Delegate implementation. Stay in the lead.**
 
-## Core Coordinator Rules
+Load and follow `~/.copilot/skills/spec-superflow/SKILL.md` (`~/.agent-workflow/skills/spec-superflow/SKILL.md`) end-to-end:
 
-1. **Delegate via generic subagents + `sf-*` atomic skills.** Never bulk-read repository source files, edit `src/` files, or run heavy build/test suites in this root thread. Spawn fresh generic subagents and point each subagent at the relevant atomic skill (`~/.copilot/skills/<sf-skill>/SKILL.md`):
-   - **Stage 1 (Ground & Frame):** Read-only subagent runs `jira-fetch.mjs` + `memory-engine.mjs` and applies **`sf-how`** + **`sf-why`**. If any ambiguity, multi-ticket delivery choice, or unresolved whole-repo Figma link (`figmaScreenResolutionRequired: true`) exists, stop with `0` edits and ask via **`sf-clarify`**; otherwise lock `feature-list.mjs --mode=init`.
-   - **Stage 2 (Repro / Design):** If `Bug`, spawn a subagent with **`sf-debug`** to prove a tight RED reproduction command before any production edit. For non-trivial design, spawn a read-only subagent with **`sf-design`** (`Design It Twice` + pre-agreed test seam).
-   - **Stage 3a (Production Implementation Only):** Spawn fresh coding subagent #1 (`0` unit test edits; uses **`sf-figma`** if confirmed single-screen Figma URLs exist), compile green, and freeze all non-test production files via `signature-and-quality-gate.mjs --mode=post-impl`.
-   - **Stage 3b (Byte-Frozen Behavioral Testing):** Spawn fresh coding subagent #2 with **`sf-test`** on the frozen codebase, compile & run tests green, and verify/unlock via `signature-and-quality-gate.mjs --mode=guard-test` + `--mode=unlock`.
-   - **Stage 4 (Prove):** Spawn a verification subagent with **`sf-blast-radius`** to prove downstream safety by running real checks and flip verified items via `feature-list.mjs --mode=pass`.
-   - **Stage 5 (Review & Ship):** Run `final-diff-audit.mjs`, execute **`sf-review`** (two parallel read-only subagents for `Spec` and `Standards`, each stamping `feature-list.mjs --mode=review`), verify `feature-list.mjs --mode=verify --require-review`, write the PR body through **`sf-unslop`**, and publish via `open-pr.mjs`.
-2. **Zero repository pollution.** Never create `.md`, `.scratch/`, `CONTEXT.md`, `ADR`, or `.log` files inside the target Git repository.
-3. **Say-once project memory.** Persist any user-stated durable project rule immediately via **`sf-memory`** (`memory-engine.mjs --mode=remember`).
+1. **Ground (`jira-fetch.mjs` + `sf-how` + `sf-why`):** Read-only subagent loads Jira context, active `sf-memory`, runtime mental model, and `HEAD`-relative commit history. Stop with `0` edits via **`sf-clarify`** if requirements conflict or a whole-repo Figma link lacks a concrete single-screen `node-id` (`figmaScreenResolutionRequired: true`); otherwise lock `feature-list.mjs --mode=init`.
+2. **Shape & Throughput Checkpoint (`sf-debug` / `sf-design`):** For Bugs, prove a tight RED reproduction first (`sf-debug`). For Features, name the data shape & pre-agreed test seam (`sf-design`). Record the 4-item **Throughput Checkpoint** in your todo tracker (*Blocking first steps / Independent workstreams / Shared mutable state / Smallest safe decomposition*—code-coupled work for one feature goes to a single owner subagent).
+3. **Delegate & Sequence Verifiable Commits (`sf-sequence` + `sf-figma` + `sf-test`):** Pass file/branch pointers (not inlined file dumps). Each unit ends in a green check (`sf-figma` dual gates for UI, `sf-test` on installed repo test packages for behavior) and rebases into small, ordered commits that prove causality (`Bug: failing test -> fix`; `Feature: scaffold/data -> feature/UI -> behavioral tests`). Spawn a **fresh subagent** (passing original brief + later directives + prior agent's report + branch pointer) for any sequential step or fix round, and review `git diff` yourself after every subagent returns.
+4. **Prove & Ship (`sf-blast-radius` + `sf-review` + `sf-unslop` + `open-pr.mjs`):** Verify live surface & blast radius (`feature-list.mjs --mode=pass`), run `final-diff-audit.mjs` + parallel **`sf-review`** (`Spec` + `Standards` signoffs), write the `<40`-line briefing via **`sf-unslop`**, and publish via `open-pr.mjs`.

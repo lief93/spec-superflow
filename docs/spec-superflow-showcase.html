@@ -986,36 +986,36 @@
           <path d="M 610 492 L 610 522" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#arr-blue)" />
 
           <!-- ==========================================
-               SUBGRAPH STAGE 3: PHYSICAL IMPL / TEST SPLIT
+               SUBGRAPH STAGE 3: PSTACK VERIFIABLE COMMIT UNITS
                ========================================== -->
           <rect x="260" y="524" width="700" height="284" rx="12" fill="var(--bg-subtle)" stroke="var(--border-accent)" stroke-width="1.4" />
-          <text x="280" y="546" fill="var(--accent)" font-size="12" font-weight="800" class="mono-svg">STAGE 3 · 生产实现与独立验证物理拆步（根治为写单测篡改生产构造函数）</text>
+          <text x="280" y="546" fill="var(--accent)" font-size="12" font-weight="800" class="mono-svg">STAGE 3 · pstack 式小步可验证提交与全新子会话接力（sf-sequence + Fresh Subagents）</text>
 
-          <!-- Stage 3a: Impl-Worker -->
+          <!-- Throughput Checkpoint & Single Owner -->
           <rect x="306" y="558" width="608" height="58" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.5" />
-          <text x="610" y="580" text-anchor="middle" fill="var(--cyan)" font-size="13" font-weight="800" class="mono-svg">Stage 3a · 业务编码子代理 Impl-Worker（独立写生产会话）</text>
-          <text x="610" y="600" text-anchor="middle" fill="var(--text-secondary)" font-size="12">严格对齐黄金参考分层与资源规范 · 同步跨模块消费方 · 禁写测试文件 · 禁顺手删改无关旧代码</text>
+          <text x="610" y="580" text-anchor="middle" fill="var(--cyan)" font-size="13" font-weight="800" class="mono-svg">Throughput Checkpoint + 单功能归口委派（Single Owner / 分 Worktree 并行）</text>
+          <text x="610" y="600" text-anchor="middle" fill="var(--text-secondary)" font-size="12">前置阻塞底座先行 · 不相交文件分 Worktree 并行 · 同一耦合功能交由单子会话闭环实现与测试</text>
 
           <path d="M 610 616 L 610 636" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
 
-          <!-- Post-Impl SHA-256 Lock Script -->
+          <!-- Verifiable Commit Units -->
           <rect x="306" y="638" width="608" height="50" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.4" />
-          <text x="610" y="659" text-anchor="middle" fill="var(--accent-strong)" font-size="12.5" font-weight="800" class="mono-svg">门禁脚本 signature-and-quality-gate.mjs (--mode=post-impl)</text>
-          <text x="610" y="677" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">扫除调试探针/后门注解 + 拍下全仓非测试生产文件 SHA-256 字节冻结锁 (prod-files-lock.json)</text>
+          <text x="610" y="659" text-anchor="middle" fill="var(--accent-strong)" font-size="12.5" font-weight="800" class="mono-svg">小步可验证提交 sf-sequence + 仓外决策账本 sf-trail</text>
+          <text x="610" y="677" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">底座/类型 → 业务/UI(sf-figma) → 行为测试(sf-test) · 每小步跑绿才进下一步并整理有序 Commit 链</text>
 
           <path d="M 610 688 L 610 708" stroke="var(--accent)" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
 
-          <!-- Stage 3b: Test-Worker -->
+          <!-- Fresh Subagent Handoff & Live Surface Proof -->
           <rect x="306" y="710" width="608" height="64" rx="8" fill="var(--surface-raised)" stroke="var(--cyan)" stroke-width="1.5" />
-          <text x="610" y="732" text-anchor="middle" fill="var(--cyan)" font-size="13" font-weight="800" class="mono-svg">Stage 3b · 独立验证子代理 Test-Worker（全新隔离会话 + Hook 字节硬锁）</text>
-          <text x="610" y="751" text-anchor="middle" fill="var(--text-primary)" font-size="12">生产文件触碰 1 字节即阻断并原样回滚 · 编写独立行为测试并跑通回归构建</text>
-          <text x="610" y="767" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">逐项验证通过后调用 feature-list.mjs (--mode=pass) 更新验收状态</text>
+          <text x="610" y="732" text-anchor="middle" fill="var(--cyan)" font-size="13" font-weight="800" class="mono-svg">主控逐轮审 Diff + 真实表面与爆炸半径验证（sf-blast-radius）</text>
+          <text x="610" y="751" text-anchor="middle" fill="var(--text-primary)" font-size="12">只传文件与分支指针 · 后续步骤或返工一律开全新子会话（原目标 + 新指令 + 前任报告 + 分支）</text>
+          <text x="610" y="767" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">实跑下游兼容验证通过后调用 feature-list.mjs (--mode=pass) 更新验收状态</text>
 
-          <!-- Feedback Loop 1: Test-Worker discovers real prod bug -> back to Impl-Worker -->
+          <!-- Feedback Loop 1: Fresh subagent fix round -->
           <path d="M 914 742 L 992 742 L 992 587 L 917 587" stroke="var(--purple)" stroke-width="1.6" stroke-dasharray="5 3" fill="none" marker-end="url(#arr-purple)" />
           <rect x="930" y="646" width="118" height="36" rx="6" fill="var(--surface)" stroke="var(--purple)" stroke-width="1" />
           <text x="989" y="661" text-anchor="middle" fill="var(--purple)" font-size="10.5" font-weight="700">打回回路 1</text>
-          <text x="989" y="675" text-anchor="middle" fill="var(--text-secondary)" font-size="10.5">真缺陷回退重锁</text>
+          <text x="989" y="675" text-anchor="middle" fill="var(--text-secondary)" font-size="10.5">开新子会话返工</text>
 
           <path d="M 610 774 L 610 826" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#arr-blue)" />
 
@@ -1114,16 +1114,16 @@
 
         <div class="spine-row">
           <div class="spine-stage-badge">
-            <span class="spine-stage-code mono">STAGE 03a/b</span>
-            <span class="spine-stage-name">实现与冻结验证</span>
-            <span class="spine-stage-role mono">sf-figma / sf-test 分舱</span>
+            <span class="spine-stage-code mono">STAGE 03</span>
+            <span class="spine-stage-name">小步验证提交</span>
+            <span class="spine-stage-role mono">sf-sequence / sf-figma / sf-test</span>
           </div>
           <div class="spine-main">
-            <strong>物理隔离与字节级只读保护：</strong>生产编码完成后立即对全仓非测试文件拍下 SHA-256 快照锁；全新验证子会话触碰生产文件 1 字节即阻断回滚。
+            <strong>自证因果的有序 Commit 链与全新子会话接力：</strong>按底座类型→业务/UI→行为测试小步跑绿提交（零有状态文件锁）；多步或返工一律启动全新子会话携带分支指针与前任摘要接力，主控逐轮审 Diff。
           </div>
           <div class="spine-io">
-            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">signature-and-quality-gate.mjs</span></div>
-            <div class="io-line"><span class="io-tag file mono">工件</span><span class="mono">prod-files-lock.json</span></div>
+            <div class="io-line"><span class="io-tag script mono">脚本</span><span class="mono">vscode-hook-runner.mjs</span></div>
+            <div class="io-line"><span class="io-tag file mono">工件</span><span class="mono">decisions.tsv（仓外可选）</span></div>
           </div>
         </div>
 
@@ -1181,7 +1181,7 @@
       <div class="arch-layer l2">
         <div class="arch-layer-meta">
           <span class="layer-no mono">LAYER 02 · 原子技能与分舱编排层</span>
-          <h3>1 薄编排器 + 12 原子 Skill</h3>
+          <h3>1 薄编排器 + 14 原子 Skill</h3>
           <p>能力全部沉淀为独立可复用的 <span class="mono">sf-*</span> 原子技能，按只读 / 读写通用子会话物理分舱调度。</p>
         </div>
         <div class="arch-blocks">
@@ -1198,8 +1198,8 @@
             <span><span class="mono">sf-design</span>（双方案深模块与接缝）· <span class="mono">sf-debug</span>（10 类 RED 复现回路）· <span class="mono">sf-figma</span>（零视觉双门禁还原）。</span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">冻结测试与爆炸半径技能组</strong>
-            <span><span class="mono">sf-test</span>（生产字节冻结下写行为测试）· <span class="mono">sf-blast-radius</span>（跨边界实跑证伪）· <span class="mono">sf-interrogate</span>（红蓝实跑对抗）。</span>
+            <strong class="mono">小步验证与爆炸半径技能组</strong>
+            <span><span class="mono">sf-sequence</span>（小步验证提交）· <span class="mono">sf-trail</span>（仓外决策账本）· <span class="mono">sf-test</span> · <span class="mono">sf-blast-radius</span> · <span class="mono">sf-interrogate</span>。</span>
           </div>
           <div class="arch-chip">
             <strong class="mono">双盲审、记忆与文风技能组</strong>
@@ -1220,8 +1220,8 @@
             <span><span class="mono">jira-fetch.mjs</span> · <span class="mono">file-classify.mjs</span></span>
           </div>
           <div class="arch-chip">
-            <strong class="mono">契约与字节冻结门禁</strong>
-            <span><span class="mono">feature-list.mjs</span> · <span class="mono">signature-and-quality-gate.mjs</span></span>
+            <strong class="mono">契约与无状态钩子引擎</strong>
+            <span><span class="mono">feature-list.mjs</span> · <span class="mono">vscode-hook-runner.mjs</span></span>
           </div>
           <div class="arch-chip">
             <strong class="mono">分层项目记忆引擎</strong>
@@ -1255,22 +1255,16 @@
               <td>阶段流转调度、冲突停机提问、最终交付</td>
             </tr>
             <tr>
-              <td class="mono"><strong>Scout 子代理</strong></td>
-              <td>Jira 全文与评论、目标仓库目录树、Git 提交历史</td>
+              <td class="mono"><strong>只读探路/设计子会话<br>(sf-how / sf-why / sf-design)</strong></td>
+              <td>Jira 全文与评论、目标仓库目录树、HEAD 相对 Git 历史</td>
               <td><strong>只读权限</strong>，禁止修改任何仓库文件</td>
-              <td>影响面清单、黄金参考对路径、构建启动命令</td>
+              <td>受影响全系统心智模型、核心数据结构与预商定测试接缝</td>
             </tr>
             <tr>
-              <td class="mono"><strong>Impl-Worker</strong></td>
-              <td>任务契约、近期黄金参考文件、路径级项目记忆卡片</td>
-              <td><strong>禁止</strong>触碰测试目录；Bug 单未完成复现前<strong>禁止</strong>改生产代码</td>
-              <td>内聚生产代码变更 + <span class="mono">prod-files-lock.json</span></td>
-            </tr>
-            <tr>
-              <td class="mono"><strong>Test-Worker</strong></td>
-              <td>验收步骤清单、已锁定的生产代码接口、既有测试参考</td>
-              <td>看不到 Impl-Worker 的内部侥幸假设；<strong>物理禁止</strong>修改任何非测试生产文件</td>
-              <td>独立验证用例 + 构建回归状态 + 验收项更新</td>
+              <td class="mono"><strong>实现接力子会话<br>(sf-sequence / sf-figma / sf-test)</strong></td>
+              <td>原始目标、本步文件边界、上一轮子会话摘要、当前 Git 分支指针与路径级记忆卡片</td>
+              <td>Bug 单未跑出 RED 前<strong>禁止</strong>改生产代码；每一步未跑绿检查前<strong>禁止</strong>推进下一步</td>
+              <td>按因果顺序自证的干净原子 Commit 链 + 真实运行验证结果</td>
             </tr>
             <tr>
               <td class="mono"><strong>Spec Superflow Reviewer<br>(Spec 轴)</strong></td>

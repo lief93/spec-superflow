@@ -6,13 +6,12 @@ A zero-repo-pollution, 100% language-agnostic production engineering workflow ru
 
 1. **Zero Business Repo Pollution:** All agents, skills, hooks, scripts, project memories, and run artifacts live exclusively under `~/.agent-workflow/` and `~/.copilot/`. Zero `.md` files or `.gitignore` edits in your business Git repository.
 2. **100% Language-Agnostic Runtime (Zero Native / WASM Dependencies):** Pure standard Node.js (`v18+`) scripts work identically across Kotlin, Swift, ArkTS, TypeScript, Java, Python, Go, Rust, C++, and more.
-3. **Composable `sf-*` Atomic Skills (Zero Rigid Per-Agent Role Lock-in):**
-   - Production-proven atomic skills (`sf-how`, `sf-why`, `sf-clarify`, `sf-design`, `sf-debug`, `sf-figma`, `sf-test`, `sf-blast-radius`, `sf-review`, `sf-unslop`, `sf-interrogate`, `sf-memory`) can be invoked standalone at any time or orchestrated end-to-end by `Spec Superflow` across generic read-only and write subagent containers.
+3. **Composable `sf-*` Atomic Skills (Zero Rigid Role or File-Lock State Machines):**
+   - Production-proven atomic skills (`sf-how`, `sf-why`, `sf-clarify`, `sf-design`, `sf-debug`, `sf-sequence`, `sf-trail`, `sf-figma`, `sf-test`, `sf-blast-radius`, `sf-review`, `sf-unslop`, `sf-interrogate`, `sf-memory`) can be invoked standalone at any time or orchestrated end-to-end by `Spec Superflow`.
    - Detects whole-repo or multi-screen `CANVAS`/`SECTION` Figma links (`figmaScreenResolutionRequired: true`), discovers matching candidate screen Frames, and enforces a Stage 1 `0`-edit confirmation stop via `sf-clarify` instead of blind UI guessing.
-4. **Physical Write/Test Separation & SHA-256 Production-File Freeze (`signature-and-quality-gate.mjs`):**
-   - Root `Spec Superflow` coordinator is strictly blocked from direct source edits or heavy builds;
-   - Production implementation (`Stage 3a`) and behavioral test authoring (`Stage 3b` via `sf-test`) run in separate fresh subagent sessions;
-   - All non-test production files are SHA-256 locked (`prod-files-lock.json`) during Stage 3b test authoring (any 1-byte mutation is denied and restored).
+4. **pstack-Style Subagent Delegation & Verifiable Commit Sequencing (`sf-sequence` + `sf-trail`):**
+   - Root `Spec Superflow` coordinator stays lean (`file/branch pointers, not inlined dumps`) and reviews `git diff` across fresh subagents;
+   - Code-coupled features go to a single owner subagent sequencing small verifiable commits (`scaffold/types -> feature/UI -> behavioral tests`, or `failing test -> fix` for Bugs) with zero stateful file locks.
 5. **Immutable `feature_list.json` + Dual-Axis Blind Review (`feature-list.mjs` + `open-pr.mjs`):**
    - SHA-256 question lock prevents deleting or altering acceptance criteria;
    - Parallel read-only `sf-review` (`Spec` + `Standards` with 12 Fowler code smells) verifies Jira/comment completeness, legacy guard deletions, local idioms, and test authenticity, stamping diff-hash-bound signoffs required before `open-pr.mjs` publishes a PR.
