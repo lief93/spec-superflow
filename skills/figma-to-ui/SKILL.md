@@ -35,6 +35,13 @@ Convert a Figma frame into clean, responsive, data-driven UI code verified again
 ## Mandatory 2-Stage Workflow
 
 ### Stage 1: Fetch, Build, Render & Self-Repair (Up to 3 Rounds)
+0. **Screen Node Pre-Flight (HARD BLOCKER — NEVER GUESS UI FROM TEXT)**:
+   - Verify the Figma URL points to a **single concrete Screen Frame** (`?node-id=X-Y`, NOT a whole-repo file URL without `node-id`, and NOT a `0-1` Page `CANVAS` or multi-screen `SECTION`).
+   - If the URL lacks a screen `node-id` (or `figma_fetch.mjs` reports `FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED`), run candidate discovery if `FIGMA_TOKEN` is set:
+     ```bash
+     FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs --discover <fileKey> --query "<Jira screen title/keywords>"
+     ```
+     Then **STOP immediately** and ask the user to confirm or provide the exact target screen Frame `node-id` / URL. **NEVER implement UI purely from Jira prose when a concrete Figma screen node has not been fetched!**
 1. **Fetch & Normalize**:
    ```bash
    FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs <fileKey> <nodeId> ./figma_out/<screen> [component_registry.json]

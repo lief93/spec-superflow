@@ -30,7 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execSync, spawnSync } from "node:child_process";
-import { isTestFile, isSourceFile } from "./pick-golden-refs.mjs";
+import { isTestFile, isSourceFile } from "./file-classify.mjs";
 
 export const MAX_INDEX_LINES = 200;
 export const MAX_INDEX_BYTES = 25_000;

@@ -6,11 +6,17 @@ import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { pickGoldenReferences } from "../scripts/pick-golden-refs.mjs";
+import { isTestFile, isSourceFile } from "../scripts/file-classify.mjs";
 import { runPostImplGate, runTestSignatureGuard } from "../scripts/signature-and-quality-gate.mjs";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
 import http from "node:http";
-import { computeWorkspaceRunRoot, advanceBatchQueue } from "../scripts/jira-fetch.mjs";
+import { spawn } from "node:child_process";
+import {
+  computeWorkspaceRunRoot,
+  advanceBatchQueue,
+  parseFigmaUrl,
+  inspectFigmaTargets,
+} from "../scripts/jira-fetch.mjs";
 import {
   parseGitHubRemote,
   resolveGitHubApiBase,
@@ -71,88 +77,28 @@ function commitWithDate(cwd, message, isoDate) {
   });
 }
 
-test("1. pick-golden-refs ranks <6m (prod + test) pairs first and denylists >18m legacy files", () => {
-  const repo = makeTempGitRepo();
-  try {
-    fs.mkdirSync(path.join(repo, "src/main/payment"), { recursive: true });
-    fs.mkdirSync(path.join(repo, "src/test/payment"), { recursive: true });
+test("1. file-classify separates source vs test vs config files across languages (Kotlin, ArkTS/ohosTest/.json5, Python, Go)", () => {
+  // HarmonyOS ArkTS source vs ohosTest vs .json5 manifests
+  assert.equal(isSourceFile("entry/src/main/ets/pages/BillDetailPage.ets"), true);
+  assert.equal(isTestFile("entry/src/main/ets/pages/BillDetailPage.ets"), false);
+  assert.equal(isTestFile("entry/src/ohosTest/ets/test/Ability.test.ets"), true);
+  assert.equal(isTestFile("entry/src/test/List.test.ets"), true);
+  assert.equal(isSourceFile("entry/src/main/module.json5"), false);
+  assert.equal(isSourceFile("build-profile.json5"), false);
+  assert.equal(isSourceFile("oh-package.json5"), false);
+  assert.equal(isSourceFile("entry/src/main/resources/rawfile/bill_mock.json"), false);
 
-    // 25 months ago legacy God manager (over 405 lines)
-    const legacyLines = [
-      "package com.app.payment",
-      "class LegacyPaymentManager {",
-      "  fun oldUntouchedMonster(token: String?): Boolean {",
-      "    if (token != null) {",
-    ];
-    for (let i = 1; i <= 402; i++) legacyLines.push(`      val step${i} = ${i}`);
-    legacyLines.push("      return true", "    }", "    return false", "  }", "}");
+  // Kotlin / JVM / Android
+  assert.equal(isSourceFile("src/main/payment/ModernQuotaViewModel.kt"), true);
+  assert.equal(isTestFile("src/test/payment/ModernQuotaViewModelTest.kt"), true);
+  assert.equal(isTestFile("src/androidTest/payment/QuotaScreenUiTest.kt"), true);
 
-    fs.writeFileSync(path.join(repo, "src/main/payment/LegacyPaymentManager.kt"), legacyLines.join("\n"));
-    commitWithDate(repo, "legacy: initial manager", "2023-08-01T10:00:00Z");
-
-    // 20 days ago modern Hilt ViewModel + companion MockK/Turbine unit test
-    fs.writeFileSync(
-      path.join(repo, "src/main/payment/ModernQuotaViewModel.kt"),
-      [
-        "package com.app.payment",
-        "import kotlinx.coroutines.flow.MutableStateFlow",
-        "import kotlinx.coroutines.flow.StateFlow",
-        "@HiltViewModel",
-        "class ModernQuotaViewModel @Inject constructor(private val repo: QuotaRepository) {",
-        "  fun checkLimit(amount: Long): Boolean = repo.maxDaily() >= amount",
-        "}",
-      ].join("\n")
-    );
-    fs.writeFileSync(
-      path.join(repo, "src/main/payment/PaymentModuleWiring.kt"),
-      [
-        "package com.app.payment",
-        "object PaymentModuleWiring {",
-        "  fun provide(repo: QuotaRepository) = ModernQuotaViewModel(repo)",
-        "}",
-      ].join("\n")
-    );
-    fs.writeFileSync(
-      path.join(repo, "src/test/payment/ModernQuotaViewModelTest.kt"),
-      [
-        "package com.app.payment",
-        "import io.mockk.mockk",
-        "import org.junit.jupiter.api.Test",
-        "class ModernQuotaViewModelTest {",
-        "  @Test fun `allows within daily limit`() {",
-        "    val vm = ModernQuotaViewModel(mockk())",
-        "  }",
-        "}",
-      ].join("\n")
-    );
-    commitWithDate(repo, "feat(payment): add modern quota vm", "2026-11-20T10:00:00Z");
-
-    const res = pickGoldenReferences({ repo, target: "src/main/payment", months: 6, legacyMonths: 18, top: 2 });
-    assert.equal(res.ok, true);
-    assert.equal(res.goldenReferences[0].productionFile, "src/main/payment/ModernQuotaViewModel.kt");
-    assert.equal(res.goldenReferences[0].companionTestFile, "src/test/payment/ModernQuotaViewModelTest.kt");
-    assert.equal(res.legacyDenylist.length, 1);
-    assert.equal(res.legacyDenylist[0].file, "src/main/payment/LegacyPaymentManager.kt");
-
-    // Verify 100% language-agnostic discovery on Python (`test_*.py`) and Go (`*_test.go`)!
-    fs.mkdirSync(path.join(repo, "services/billing/tests"), { recursive: true });
-    fs.writeFileSync(path.join(repo, "services/billing/invoice.py"), "def calc_total(x):\n    return x\n");
-    fs.writeFileSync(path.join(repo, "services/billing/tests/test_invoice.py"), "def test_calc_total():\n    assert True\n");
-    fs.mkdirSync(path.join(repo, "pkg/ledger"), { recursive: true });
-    fs.writeFileSync(path.join(repo, "pkg/ledger/entry.go"), "package ledger\nfunc Post() bool { return true }\n");
-    fs.writeFileSync(path.join(repo, "pkg/ledger/entry_test.go"), "package ledger\nimport \"testing\"\nfunc TestPost(t *testing.T) {}\n");
-    commitWithDate(repo, "feat: add python and go modules", "2026-11-25T10:00:00Z");
-
-    const pyRefs = pickGoldenReferences({ repo, target: "services/billing", months: 6, legacyMonths: 18, top: 2 });
-    assert.equal(pyRefs.goldenReferences[0].productionFile, "services/billing/invoice.py");
-    assert.equal(pyRefs.goldenReferences[0].companionTestFile, "services/billing/tests/test_invoice.py");
-
-    const goRefs = pickGoldenReferences({ repo, target: "pkg/ledger", months: 6, legacyMonths: 18, top: 2 });
-    assert.equal(goRefs.goldenReferences[0].productionFile, "pkg/ledger/entry.go");
-    assert.equal(goRefs.goldenReferences[0].companionTestFile, "pkg/ledger/entry_test.go");
-  } finally {
-    fs.rmSync(repo, { recursive: true, force: true });
-  }
+  // Python & Go & TypeScript
+  assert.equal(isSourceFile("services/billing/invoice.py"), true);
+  assert.equal(isTestFile("services/billing/tests/test_invoice.py"), true);
+  assert.equal(isSourceFile("pkg/ledger/entry.go"), true);
+  assert.equal(isTestFile("pkg/ledger/entry_test.go"), true);
+  assert.equal(isTestFile("web/src/components/Card.spec.tsx"), true);
 });
 
 test("2. post-impl gate allows cohesive additions to >400-line legacy files without false-positive bloat blocks, rejects debug/backdoor markers, and locks production files via SHA-256", async () => {
@@ -1343,5 +1289,158 @@ test("12. Multi-Jira URLs support BOTH combined 1-PR mode (via live HTTP REST AP
     else process.env.AGENT_WORKFLOW_HOME = prevWf;
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(wfHome, { recursive: true, force: true });
+  }
+});
+
+test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScreenResolutionRequired=true, ranks candidateFrames, and blocks figma_fetch.mjs on CANVAS", async () => {
+  // 1. URL parser unit assertions (whole-file, 0-1 root canvas, branch URL, concrete screen node)
+  const wholeRepo = parseFigmaUrl("https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App");
+  assert.equal(wholeRepo.fileKey, "RepoFileKey99");
+  assert.equal(wholeRepo.nodeId, "");
+  assert.equal(wholeRepo.hasConcreteScreenNodeId, false);
+
+  const rootCanvas = parseFigmaUrl("https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=0-1");
+  assert.equal(rootCanvas.nodeId, "0:1");
+  assert.equal(rootCanvas.hasConcreteScreenNodeId, false);
+
+  const branchScreen = parseFigmaUrl(
+    "https://www.figma.com/design/RepoFileKey99/branch/BranchKey77/Enterprise-Mobile-App?node-id=204-88"
+  );
+  assert.equal(branchScreen.fileKey, "BranchKey77");
+  assert.equal(branchScreen.nodeId, "204:88");
+  assert.equal(branchScreen.hasConcreteScreenNodeId, true);
+
+  // 2. Spin up a local mock Figma REST API server to test whole-file discovery + multi-screen CANVAS blocking
+  const mockFigmaDoc = {
+    name: "Enterprise SuperApp Repository Figma",
+    document: {
+      id: "0:0",
+      name: "Document",
+      type: "DOCUMENT",
+      children: [
+        {
+          id: "10:1",
+          name: "Billing & Statements",
+          type: "CANVAS",
+          children: [
+            {
+              id: "101:10",
+              name: "Login Screen",
+              type: "FRAME",
+              absoluteBoundingBox: { x: 0, y: 0, width: 390, height: 844 },
+            },
+            {
+              id: "204:88",
+              name: "账单分期详情页 Bill Installment Detail",
+              type: "FRAME",
+              absoluteBoundingBox: { x: 450, y: 0, width: 390, height: 844 },
+            },
+            {
+              id: "101:99",
+              name: "Tiny Chip",
+              type: "COMPONENT",
+              absoluteBoundingBox: { x: 0, y: 900, width: 48, height: 24 },
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const figmaServer = http.createServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    res.setHeader("Content-Type", "application/json");
+    if (u.pathname === "/v1/files/RepoFileKey99") {
+      res.end(JSON.stringify(mockFigmaDoc));
+      return;
+    }
+    if (u.pathname === "/v1/files/RepoFileKey99/nodes") {
+      const ids = (u.searchParams.get("ids") || "").split(",");
+      const nodes = {};
+      for (const id of ids) {
+        if (id === "10:1") {
+          nodes[id] = { document: mockFigmaDoc.document.children[0] };
+        } else if (id === "204:88") {
+          nodes[id] = { document: mockFigmaDoc.document.children[0].children[1] };
+        }
+      }
+      res.end(JSON.stringify({ nodes }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: "not found" }));
+  });
+
+  await new Promise((resolve) => figmaServer.listen(0, "127.0.0.1", resolve));
+  const figmaBase = `http://127.0.0.1:${figmaServer.address().port}`;
+  const prevToken = process.env.FIGMA_TOKEN;
+  const prevBase = process.env.FIGMA_API_BASE;
+  process.env.FIGMA_TOKEN = "figd_mock_intranet_token";
+  process.env.FIGMA_API_BASE = figmaBase;
+
+  try {
+    // Case A: Whole-repo Figma URL without node-id -> flags blocker + ranks "账单分期详情页 Bill Installment Detail" #1!
+    const wholeCheck = await inspectFigmaTargets(
+      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App"],
+      "Summary: 实现账单分期详情页 UI (Bill Installment)"
+    );
+    assert.equal(wholeCheck.figmaScreenResolutionRequired, true);
+    assert.equal(wholeCheck.figmaTargets[0].status, "WHOLE_FILE_OR_PAGE_LINK");
+    assert.equal(wholeCheck.figmaTargets[0].candidateFrames[0].nodeId, "204:88");
+    assert.equal(wholeCheck.figmaTargets[0].candidateFrames[0].urlNodeId, "204-88");
+
+    // Case B: Non-zero node-id pointing to a multi-screen CANVAS (`10-1`) -> ALSO caught as MULTI_SCREEN_CONTAINER!
+    const canvasCheck = await inspectFigmaTargets(
+      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=10-1"],
+      "Bill Installment"
+    );
+    assert.equal(canvasCheck.figmaScreenResolutionRequired, true);
+    assert.equal(canvasCheck.figmaTargets[0].status, "MULTI_SCREEN_CONTAINER");
+    assert.equal(canvasCheck.figmaTargets[0].candidateFrames[0].nodeId, "204:88");
+
+    // Case C: Concrete single-screen Frame node-id (`204-88`) -> READY_SCREEN_NODE (0 blocker)!
+    const readyCheck = await inspectFigmaTargets(
+      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=204-88"],
+      "Bill Installment"
+    );
+    assert.equal(readyCheck.figmaScreenResolutionRequired, false);
+    assert.equal(readyCheck.figmaTargets[0].status, "READY_SCREEN_NODE");
+
+    // Case D: `figma_fetch.mjs` CLI `--discover` and container guard (exit code 3 instead of TypeError crash!)
+    const figmaFetchScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/figma_fetch.mjs");
+    const runFigmaCli = (cliArgs) =>
+      new Promise((resolve) => {
+        const child = spawn(process.execPath, [figmaFetchScript, ...cliArgs], {
+          env: { ...process.env, FIGMA_TOKEN: "figd_mock_intranet_token", FIGMA_API_BASE: figmaBase },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (d) => (stdout += d.toString()));
+        child.stderr.on("data", (d) => (stderr += d.toString()));
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+
+    const discRes = await runFigmaCli(["--discover", "RepoFileKey99", "--query", "账单分期"]);
+    assert.equal(discRes.code, 0);
+    const discJson = JSON.parse(discRes.stdout.trim());
+    assert.equal(discJson.candidateFrames[0].nodeId, "204:88");
+
+    const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-figma-guard-"));
+    try {
+      const blockedRes = await runFigmaCli(["RepoFileKey99", "10-1", tmpOut]);
+      assert.equal(blockedRes.code, 3);
+      const errJson = JSON.parse(blockedRes.stderr.trim());
+      assert.equal(errJson.error, "FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED");
+      assert.equal(errJson.candidateFrames.length, 2);
+    } finally {
+      fs.rmSync(tmpOut, { recursive: true, force: true });
+    }
+  } finally {
+    await new Promise((resolve) => figmaServer.close(resolve));
+    if (prevToken === undefined) delete process.env.FIGMA_TOKEN;
+    else process.env.FIGMA_TOKEN = prevToken;
+    if (prevBase === undefined) delete process.env.FIGMA_API_BASE;
+    else process.env.FIGMA_API_BASE = prevBase;
   }
 });

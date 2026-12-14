@@ -17,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
 import { computeWorkspaceRunRoot } from "./jira-fetch.mjs";
-import { isTestFile } from "./pick-golden-refs.mjs";
+import { isTestFile } from "./file-classify.mjs";
 import {
   recallSession,
   recallForPrompt,

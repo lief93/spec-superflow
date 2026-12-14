@@ -91,6 +91,236 @@ function extractFigmaUrls(text) {
 }
 
 /**
+ * Parses a Figma URL into `{ url, fileKey, nodeId, urlNodeId, hasConcreteScreenNodeId }`.
+ * Handles `/design|file|proto/<fileKey>/...` as well as branch URLs `/design/<key>/branch/<branchKey>/...`.
+ * Treats missing `node-id` or file/page root ids (`0:0`, `0:1`) as whole-file / page-canvas links that
+ * MUST be resolved to a concrete screen Frame before any UI code is written.
+ */
+export function parseFigmaUrl(rawUrl) {
+  const raw = String(rawUrl || "").trim();
+  let fileKey = "";
+  let rawNodeId = "";
+  try {
+    const u = new URL(raw);
+    const branchMatch = u.pathname.match(/\/(?:design|file|proto)\/[^/]+\/branch\/([a-zA-Z0-9]+)/i);
+    const stdMatch = u.pathname.match(/\/(?:design|file|proto)\/([a-zA-Z0-9]+)/i);
+    fileKey = branchMatch ? branchMatch[1] : stdMatch ? stdMatch[1] : "";
+    rawNodeId = u.searchParams.get("node-id") || "";
+  } catch {
+    const m = raw.match(/figma\.com\/(?:design|file|proto)\/([a-zA-Z0-9]+)/i);
+    fileKey = m ? m[1] : "";
+    const nm = raw.match(/[?&]node-id=([^&#\s]+)/i);
+    rawNodeId = nm ? nm[1] : "";
+  }
+  const decoded = rawNodeId ? decodeURIComponent(rawNodeId).trim() : "";
+  const nodeId = decoded ? decoded.replace(/-/g, ":") : "";
+  const isRootOrDefaultCanvas = !nodeId || /^0:[01]$/.test(nodeId);
+  return {
+    url: raw,
+    fileKey,
+    nodeId,
+    urlNodeId: nodeId ? nodeId.replace(/:/g, "-") : "",
+    hasConcreteScreenNodeId: Boolean(fileKey && nodeId && !isRootOrDefaultCanvas),
+  };
+}
+
+function tokenizeSearchTerms(text) {
+  const raw = String(text || "").toLowerCase();
+  const tokens = new Set();
+  for (const m of raw.matchAll(/[a-z0-9]{2,}|[\u4e00-\u9fa5]{2,}/g)) {
+    const tok = m[0];
+    if (!/^(https?|figma|com|design|file|node|jira|browse|story|summary|type|the|and|for|with)$/.test(tok)) {
+      tokens.add(tok);
+    }
+  }
+  return [...tokens];
+}
+
+function collectCandidateScreenFrames(docRoot, queryText = "", maxCandidates = 8) {
+  const terms = tokenizeSearchTerms(queryText);
+  const candidates = [];
+
+  function recordFrame(node, pageName, sectionName = "") {
+    const b = node.absoluteBoundingBox;
+    const w = b?.width ? Math.round(b.width) : null;
+    const h = b?.height ? Math.round(b.height) : null;
+    // Skip tiny icons/chips (<160px) or giant multi-screen boards (>2400px wide) when dimensions are present
+    if (w !== null && h !== null && (w < 160 || h < 160 || w > 2400)) return;
+    const hay = `${pageName} ${sectionName} ${node.name || ""}`.toLowerCase();
+    let score = 0;
+    for (const t of terms) {
+      if (String(node.name || "").toLowerCase().includes(t)) score += 3;
+      else if (hay.includes(t)) score += 1;
+    }
+    candidates.push({
+      nodeId: node.id,
+      urlNodeId: String(node.id || "").replace(/:/g, "-"),
+      frameName: node.name || "Untitled",
+      pageName,
+      sectionName: sectionName || undefined,
+      type: node.type,
+      dimensions: w && h ? `${w}x${h}` : undefined,
+      matchScore: score,
+    });
+  }
+
+  const pages = docRoot?.type === "DOCUMENT" ? docRoot.children || [] : [docRoot];
+  for (const page of pages) {
+    if (!page) continue;
+    const pageName = page.name || "Page";
+    for (const top of page.children || []) {
+      if (!top || top.visible === false) continue;
+      if (top.type === "SECTION") {
+        for (const inner of top.children || []) {
+          if (!inner || inner.visible === false) continue;
+          if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(inner.type)) {
+            recordFrame(inner, pageName, top.name || "");
+          }
+        }
+      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(top.type)) {
+        recordFrame(top, pageName);
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.matchScore - a.matchScore);
+  return candidates.slice(0, maxCandidates);
+}
+
+/**
+ * Inspects extracted Figma URLs and checks whether each points to a concrete single-screen Frame
+ * or is a whole-repo / multi-screen Canvas URL that requires developer confirmation at Stage 1 Gate 1.
+ * When `FIGMA_TOKEN` is set, queries the Figma REST API (`FIGMA_API_BASE` override supported) to
+ * detect multi-screen `CANVAS`/`SECTION` nodes and suggest matching top-level screen Frames.
+ */
+export async function inspectFigmaTargets(figmaUrls = [], contextText = "") {
+  if (!Array.isArray(figmaUrls) || figmaUrls.length === 0) {
+    return {
+      figmaTargets: [],
+      figmaScreenResolutionRequired: false,
+      figmaBlockerReason: "",
+    };
+  }
+
+  const figmaToken = (process.env.FIGMA_TOKEN || "").trim();
+  const apiBase = (process.env.FIGMA_API_BASE || "https://api.figma.com").replace(/\/+$/, "");
+  const headers = figmaToken ? { "X-Figma-Token": figmaToken } : null;
+  const targets = [];
+
+  for (const rawUrl of figmaUrls) {
+    const parsed = parseFigmaUrl(rawUrl);
+    if (!parsed.fileKey) {
+      targets.push({
+        ...parsed,
+        status: "INVALID_FIGMA_URL",
+        requiresUserConfirmation: true,
+        reason: "Could not parse Figma fileKey from URL.",
+        candidateFrames: [],
+      });
+      continue;
+    }
+
+    if (!parsed.hasConcreteScreenNodeId) {
+      let candidateFrames = [];
+      let apiNote = "";
+      if (headers) {
+        try {
+          const res = await fetch(`${apiBase}/v1/files/${encodeURIComponent(parsed.fileKey)}?depth=3`, {
+            headers,
+            signal: AbortSignal.timeout(10000),
+          });
+          if (res.ok) {
+            const fileJson = await res.json();
+            candidateFrames = collectCandidateScreenFrames(fileJson.document, contextText, 8);
+          } else {
+            apiNote = `Figma API HTTP ${res.status}`;
+          }
+        } catch (err) {
+          apiNote = err.message;
+        }
+      }
+      targets.push({
+        ...parsed,
+        status: "WHOLE_FILE_OR_PAGE_LINK",
+        requiresUserConfirmation: true,
+        reason:
+          "Figma URL points to the whole repository file or root page canvas without a specific screen node-id. Do NOT guess UI from Jira text—ask the user to confirm or provide the exact screen Frame node-id.",
+        apiNote: apiNote || undefined,
+        candidateFrames,
+      });
+      continue;
+    }
+
+    // URL has a non-root node-id; if FIGMA_TOKEN is available, verify it's not a multi-screen CANVAS/SECTION
+    if (headers) {
+      try {
+        const res = await fetch(
+          `${apiBase}/v1/files/${encodeURIComponent(parsed.fileKey)}/nodes?ids=${encodeURIComponent(parsed.nodeId)}&depth=2`,
+          { headers, signal: AbortSignal.timeout(10000) }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const doc = data?.nodes?.[parsed.nodeId]?.document;
+          if (!doc) {
+            targets.push({
+              ...parsed,
+              status: "NODE_NOT_FOUND",
+              requiresUserConfirmation: true,
+              reason: `Figma node ${parsed.nodeId} was not found in file ${parsed.fileKey}. Ask the user for the valid screen node-id.`,
+              candidateFrames: [],
+            });
+            continue;
+          }
+          if (["DOCUMENT", "CANVAS", "SECTION"].includes(doc.type)) {
+            const candidateFrames = collectCandidateScreenFrames(doc, contextText, 8);
+            targets.push({
+              ...parsed,
+              nodeName: doc.name,
+              nodeType: doc.type,
+              status: "MULTI_SCREEN_CONTAINER",
+              requiresUserConfirmation: true,
+              reason: `Figma node ${parsed.nodeId} ("${doc.name}") is a ${doc.type} containing multiple screens rather than a single screen Frame. Ask the user to confirm which specific screen Frame node-id to implement.`,
+              candidateFrames,
+            });
+            continue;
+          }
+          targets.push({
+            ...parsed,
+            nodeName: doc.name,
+            nodeType: doc.type,
+            status: "READY_SCREEN_NODE",
+            requiresUserConfirmation: false,
+            candidateFrames: [],
+          });
+          continue;
+        }
+      } catch {
+        // Offline / intranet proxy without Figma reachability during jira-fetch: keep node-id ready for figma_fetch stage
+      }
+    }
+
+    targets.push({
+      ...parsed,
+      status: "READY_SCREEN_NODE",
+      requiresUserConfirmation: false,
+      candidateFrames: [],
+    });
+  }
+
+  const unresolved = targets.filter((t) => t.requiresUserConfirmation);
+  return {
+    figmaTargets: targets,
+    figmaScreenResolutionRequired: unresolved.length > 0,
+    figmaBlockerReason:
+      unresolved.length > 0
+        ? `Stage 1 Hard Stop: ${unresolved.length} Figma link(s) do not point to a single concrete screen Frame (${unresolved
+            .map((u) => `${u.url} -> ${u.status}`)
+            .join("; ")}). Present any candidateFrames to the user and get the exact screen node-id before Stage 2/3 coding.`
+        : "",
+  };
+}
+
+/**
  * Extracts ordered, deduplicated `{ key, url }` ticket references from `--issue` args and/or pasted text.
  * Avoids falsely treating incidental ticket mentions inside prose comments as separate tickets when
  * explicit `Issue Key:` headers or `--issue` arguments are provided.
@@ -332,6 +562,9 @@ function buildCombinedTicketPayload(tickets) {
     })
     .join("\n\n");
 
+  const allFigmaTargets = tickets.flatMap((t) => t.figmaTargets || []);
+  const unresolvedFigma = allFigmaTargets.filter((ft) => ft.requiresUserConfirmation);
+
   return {
     source: primary.source,
     deliveryMode: "combined",
@@ -347,6 +580,8 @@ function buildCombinedTicketPayload(tickets) {
       description: t.description,
       comments: t.comments || [],
       figmaUrls: t.figmaUrls || [],
+      figmaTargets: t.figmaTargets || [],
+      figmaScreenResolutionRequired: Boolean(t.figmaScreenResolutionRequired),
     })),
     issueType: hasBug && tickets.length === 1 ? "Bug" : primary.issueType,
     containsBugTicket: hasBug,
@@ -356,6 +591,12 @@ function buildCombinedTicketPayload(tickets) {
     labels: [...new Set(tickets.flatMap((t) => t.labels || []))],
     comments: mergedComments,
     figmaUrls: allFigma,
+    figmaTargets: allFigmaTargets,
+    figmaScreenResolutionRequired: unresolvedFigma.length > 0,
+    figmaBlockerReason:
+      unresolvedFigma.length > 0
+        ? `Stage 1 Hard Stop: ${unresolvedFigma.length} Figma link(s) lack a single concrete screen Frame node-id. Ask the user to confirm the target screen Frame node-id before Stage 2/3 coding.`
+        : "",
   };
 }
 
@@ -526,6 +767,14 @@ async function main() {
 
   // Always write each individual ticket's context folder so switching between combined & separate is instant
   for (const t of tickets) {
+    const figmaInspection = await inspectFigmaTargets(
+      t.figmaUrls || [],
+      [t.summary || "", t.description || "", ...(t.comments || []).map((c) => c.body)].join("\n")
+    );
+    t.figmaTargets = figmaInspection.figmaTargets;
+    t.figmaScreenResolutionRequired = figmaInspection.figmaScreenResolutionRequired;
+    t.figmaBlockerReason = figmaInspection.figmaBlockerReason;
+
     const singleDir = path.join(runRoot, t.issueKey);
     fs.mkdirSync(singleDir, { recursive: true });
     const singlePayload = {
@@ -542,6 +791,8 @@ async function main() {
           description: t.description,
           comments: t.comments || [],
           figmaUrls: t.figmaUrls || [],
+          figmaTargets: t.figmaTargets || [],
+          figmaScreenResolutionRequired: t.figmaScreenResolutionRequired,
         },
       ],
     };
@@ -608,6 +859,8 @@ async function main() {
           deliveryMode: "separate",
           deliveryModeReason: modeInfo.reason,
           deliveryModeDecisionRequired: false,
+          figmaScreenResolutionRequired: Boolean(first.figmaScreenResolutionRequired),
+          figmaBlockerReason: first.figmaBlockerReason || undefined,
           totalTickets: tickets.length,
           batchQueue: queueObj.queue,
           activeIssueKey: first.issueKey,
@@ -655,6 +908,8 @@ async function main() {
         deliveryMode: modeInfo.mode,
         deliveryModeReason: modeInfo.reason,
         deliveryModeDecisionRequired: modeInfo.decisionRequired,
+        figmaScreenResolutionRequired: Boolean(activePayload.figmaScreenResolutionRequired),
+        figmaBlockerReason: activePayload.figmaBlockerReason || undefined,
         totalTickets: tickets.length,
         issueKeys: activePayload.issueKeys,
         runRoot,

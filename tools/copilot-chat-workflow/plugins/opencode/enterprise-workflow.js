@@ -59,11 +59,11 @@ async function loadWorkflowModules() {
       const scriptsDir = resolveScriptsDir();
       const memUrl = pathToFileURL(path.join(scriptsDir, "memory-engine.mjs")).href;
       const sigUrl = pathToFileURL(path.join(scriptsDir, "signature-and-quality-gate.mjs")).href;
-      const pickUrl = pathToFileURL(path.join(scriptsDir, "pick-golden-refs.mjs")).href;
+      const classifyUrl = pathToFileURL(path.join(scriptsDir, "file-classify.mjs")).href;
       const mem = await import(memUrl);
       const sig = await import(sigUrl);
-      const pick = await import(pickUrl);
-      return { mem, sig, pick };
+      const classify = await import(classifyUrl);
+      return { mem, sig, classify };
     })().catch((err) => {
       cachedModulesPromise = null;
       throw err;
@@ -187,7 +187,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
       const args = output?.args || {};
       rememberCallArgs(input?.callID, args);
 
-      const { mem, sig, pick } = await loadWorkflowModules();
+      const { mem, sig, classify } = await loadWorkflowModules();
       const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
       const repoDir = getRepoDir(targetFile, commandLine);
 
@@ -274,8 +274,8 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
       } else if (rootCoordinatorSessionId && sessionID && WRITE_TOOL_RE.test(toolName) && targetFile) {
         // Language-agnostic child subagent physical separation: a single child subagent cannot write BOTH production code AND unit tests!
         const normRel = String(targetFile).replace(/\\/g, "/");
-        if (pick.isSourceFile(path.basename(normRel)) || TEST_PATH_RE.test(normRel)) {
-          const isTest = pick.isTestFile(normRel) || TEST_PATH_RE.test(normRel);
+        if (classify.isSourceFile(path.basename(normRel)) || TEST_PATH_RE.test(normRel)) {
+          const isTest = classify.isTestFile(normRel) || TEST_PATH_RE.test(normRel);
           if (isTest && childProdWriteSessions.has(sessionID)) {
             throw new Error(
               `[PHYSICAL_IMPL_TEST_SEPARATION] This subagent already modified production source code in this context. ` +
@@ -324,7 +324,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const args = input?.args || callArgsCache.get(input?.callID) || {};
         callArgsCache.delete(input?.callID);
 
-        const { mem, sig, pick } = await loadWorkflowModules();
+        const { mem, sig, classify } = await loadWorkflowModules();
         const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
         const repoDir = getRepoDir(targetFile, commandLine);
 
@@ -405,7 +405,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const prevBounces = sessionIdleBounces.get(sessionID) || 0;
         if (prevBounces >= 2) return;
 
-        const { mem, sig, pick } = await loadWorkflowModules();
+        const { mem, sig, classify } = await loadWorkflowModules();
         const repoDir = getRepoDir();
         if (sig.isTestAuthoringActive(repoDir).active) return;
 

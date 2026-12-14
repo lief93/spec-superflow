@@ -4,7 +4,8 @@
  * 100% Official Figma Web REST API (NO Desktop Plugin needed!) + Open-Source Framelink denoiser.
  *
  * Usage:
- *   FIGMA_TOKEN=figd_xxx node figma_fetch.mjs <fileKey> <nodeId> <outDir>
+ *   FIGMA_TOKEN=figd_xxx node figma_fetch.mjs <fileKey> <nodeId> <outDir> [component_registry.json]
+ *   FIGMA_TOKEN=figd_xxx node figma_fetch.mjs --discover <fileKey> [--query "<screen keywords>"]
  *
  * Outputs (platform-agnostic):
  *   <outDir>/framelink.json       - Untouched Framelink denoised tree (nodes + globalVars)
@@ -15,19 +16,87 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import {
-  simplifyRawFigmaObject,
-  allExtractors,
-  collapseSvgContainers,
-} from "figma-developer-mcp";
 
-const [fileKey, rawNodeId, outDir = "./figma_out", registryPath = ""] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const isDiscoverMode = rawArgs[0] === "--discover";
+let fileKey = "";
+let rawNodeId = "";
+let outDir = "./figma_out";
+let registryPath = "";
+let discoverQuery = "";
+
+if (isDiscoverMode) {
+  fileKey = rawArgs[1] || "";
+  for (let i = 2; i < rawArgs.length; i++) {
+    if (rawArgs[i] === "--query" && rawArgs[i + 1]) discoverQuery = rawArgs[++i];
+    else if (rawArgs[i].startsWith("--query=")) discoverQuery = rawArgs[i].slice("--query=".length);
+  }
+} else {
+  [fileKey, rawNodeId, outDir = "./figma_out", registryPath = ""] = rawArgs;
+}
+
 const nodeId = rawNodeId ? decodeURIComponent(rawNodeId).replace(/-/g, ":") : "";
 const token = process.env.FIGMA_TOKEN;
 const FIGMA_API_BASE = (process.env.FIGMA_API_BASE || "https://api.figma.com").replace(/\/+$/, "");
-if (!fileKey || !nodeId || !token) {
-  console.error("Usage: FIGMA_TOKEN=figd_xxx node figma_fetch.mjs <fileKey> <nodeId> [outDir] [component_registry.json]");
+if (!fileKey || (!isDiscoverMode && !nodeId) || !token) {
+  console.error(
+    "Usage:\n" +
+      "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs <fileKey> <nodeId> [outDir] [component_registry.json]\n" +
+      "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs --discover <fileKey> [--query \"<screen keywords>\"]\n" +
+      "[BLOCKER] A concrete single-screen <nodeId> and FIGMA_TOKEN are mandatory. NEVER guess UI from Jira text if <nodeId> is missing!"
+  );
   process.exit(2);
+}
+
+function listCandidateScreenFrames(docRoot, query = "", limit = 15) {
+  const terms = String(query || "")
+    .toLowerCase()
+    .match(/[a-z0-9]{2,}|[\u4e00-\u9fa5]{2,}/g) || [];
+  const frames = [];
+
+  function pushCandidate(n, pageName, sectionName = "") {
+    const b = n.absoluteBoundingBox;
+    const w = b?.width ? Math.round(b.width) : null;
+    const h = b?.height ? Math.round(b.height) : null;
+    if (w !== null && h !== null && (w < 160 || h < 160 || w > 2400)) return;
+    const hay = `${pageName} ${sectionName} ${n.name || ""}`.toLowerCase();
+    let score = 0;
+    for (const t of terms) {
+      if (String(n.name || "").toLowerCase().includes(t)) score += 3;
+      else if (hay.includes(t)) score += 1;
+    }
+    frames.push({
+      nodeId: n.id,
+      urlNodeId: String(n.id || "").replace(/:/g, "-"),
+      frameName: n.name || "Untitled",
+      pageName,
+      sectionName: sectionName || undefined,
+      type: n.type,
+      dimensions: w && h ? `${w}x${h}` : undefined,
+      matchScore: score,
+    });
+  }
+
+  const pages = docRoot?.type === "DOCUMENT" ? docRoot.children || [] : [docRoot];
+  for (const page of pages) {
+    if (!page) continue;
+    const pageName = page.name || "Page";
+    for (const top of page.children || []) {
+      if (!top || top.visible === false) continue;
+      if (top.type === "SECTION") {
+        for (const inner of top.children || []) {
+          if (!inner || inner.visible === false) continue;
+          if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(inner.type)) {
+            pushCandidate(inner, pageName, top.name || "");
+          }
+        }
+      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(top.type)) {
+        pushCandidate(top, pageName);
+      }
+    }
+  }
+  frames.sort((a, b) => b.matchScore - a.matchScore);
+  return frames.slice(0, limit);
 }
 
 const HEADERS = { "X-Figma-Token": token };
@@ -72,6 +141,28 @@ function hasUnexpressiblePrimitive(n) {
 }
 
 async function main() {
+  if (isDiscoverMode) {
+    const fileJson = await figmaGet(`${FIGMA_API_BASE}/v1/files/${fileKey}?depth=3`);
+    const candidateFrames = listCandidateScreenFrames(fileJson.document, discoverQuery, 15);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          mode: "discover",
+          fileKey,
+          fileName: fileJson.name || "",
+          query: discoverQuery || undefined,
+          candidateFrames,
+          instruction:
+            "STOP and confirm the exact target screen Frame nodeId with the user before coding if more than one screen could match.",
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   const assetsDir = path.join(outDir, "assets");
   fs.mkdirSync(assetsDir, { recursive: true });
 
@@ -82,6 +173,29 @@ async function main() {
   const nodeWrapper = apiResp.nodes[nodeId];
   const root = nodeWrapper?.document;
   if (!root) throw new Error(`Node ${nodeId} not found in file ${fileKey}`);
+  if (["DOCUMENT", "CANVAS", "SECTION"].includes(root.type) || !root.absoluteBoundingBox) {
+    const candidateFrames = listCandidateScreenFrames(root, "", 20);
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          error: "FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED",
+          fileKey,
+          nodeId,
+          nodeName: root.name,
+          nodeType: root.type,
+          message:
+            `Node ${nodeId} ("${root.name}") is a ${root.type} container (whole page/section), NOT a single UI screen Frame. ` +
+            "STOP immediately and ask the user to confirm which specific child screen Frame nodeId to build—NEVER guess UI from Jira text!",
+          candidateFrames,
+        },
+        null,
+        2
+      )
+    );
+    process.exitCode = 3;
+    return;
+  }
   const rb = root.absoluteBoundingBox;
   const figmaCompMeta = nodeWrapper?.components || {};
   const figmaCompSets = nodeWrapper?.componentSets || {};
@@ -165,7 +279,8 @@ async function main() {
   }
   if (registry) matchRegistryTopDown(root, 0);
 
-  // 2. Official Open-Source Framelink Deterministic Denoiser (untouched output!)
+  // 2. Official Open-Source Framelink Deterministic Denoiser (lazy-loaded so `--discover` & container guard work with 0 node_modules!)
+  const { simplifyRawFigmaObject, allExtractors, collapseSvgContainers } = await import("figma-developer-mcp");
   const framelink = await simplifyRawFigmaObject(apiResp, allExtractors, {
     afterChildren: collapseSvgContainers,
   });

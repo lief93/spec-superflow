@@ -6,7 +6,9 @@ A zero-repo-pollution, 100% language-agnostic production engineering workflow ru
 
 1. **Zero Business Repo Pollution:** All agents, skills, hooks, scripts, project memories, and run artifacts live exclusively under `~/.agent-workflow/` and `~/.copilot/`. Zero `.md` files or `.gitignore` edits in your business Git repository.
 2. **100% Language-Agnostic Runtime (Zero Native / WASM Dependencies):** Pure standard Node.js (`v18+`) scripts work identically across Kotlin, Swift, ArkTS, TypeScript, Java, Python, Go, Rust, C++, and more.
-3. **Git-Recency Golden Reference Discovery (`pick-golden-refs.mjs`):** Automatically ranks same-module `(Production File + Companion Test)` pairs merged in the last 6 months and denylists `>18`-month legacy files so agents follow current repository idioms without manual docs.
+3. **Full-Subsystem End-to-End Scouting & Native `HEAD`-Relative Git-Recency Discovery (`Scout` + `jira-fetch.mjs`):**
+   - Traces every subsystem touched by a requirement (`UI / State / ViewModel / Redux / Routing → Data / Mock / Environment Config → Existing Test Suites & Dependency Manifests`) and uses native `git log --no-merges --stat` relative to checked-out `HEAD` (immune to historical commit checkouts) to reuse existing repo infrastructure and real compilable test stacks without manual docs.
+   - Detects whole-repo or multi-screen `CANVAS`/`SECTION` Figma links (`figmaScreenResolutionRequired: true`), discovers matching candidate screen Frames, and enforces a Stage 1 `0`-edit confirmation stop instead of blind UI guessing.
 4. **Physical Write/Test Separation & SHA-256 Production-File Freeze (`signature-and-quality-gate.mjs`):**
    - Root `Spec Superflow` coordinator is strictly blocked from direct source edits or heavy builds;
    - Production implementation (`impl-worker`) and test verification (`test-worker`) run in separate fresh subagent sessions;

@@ -22,7 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
-import { isTestFile } from "../scripts/pick-golden-refs.mjs";
+import { isTestFile } from "../scripts/file-classify.mjs";
 
 const BANNED_LEAK_WORDS_RE =
   /\b(eval|evaluation|benchmark|rubric|judge|candidate|arena|leaderboard|bakeoff)\b/i;

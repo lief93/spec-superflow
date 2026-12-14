@@ -175,8 +175,10 @@ function installIntoRoot(target, uninstall) {
   );
   installedPaths.push(path.join("hooks", "workflow-guards.json"));
 
-  // 4. Scripts + offline WASM grammars
+  // 4. Scripts
   const scriptsDest = path.join(target, "scripts");
+  const stalePickScript = path.join(scriptsDest, "pick-golden-refs.mjs");
+  if (fs.existsSync(stalePickScript)) fs.rmSync(stalePickScript, { force: true });
   copyDirRecursive(path.join(__dirname, "scripts"), scriptsDest);
   for (const f of fs.readdirSync(scriptsDest)) {
     if (f.endsWith(".mjs")) fs.chmodSync(path.join(scriptsDest, f), 0o755);

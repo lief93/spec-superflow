@@ -45,8 +45,8 @@ function writeJiraContext(wfHome, repoDir, issueKey, payload) {
 }
 
 function touchRecentGoldenRefsInComposeTodo(wtDir) {
-  // Commit a recent `<6m` baseline touch on `main` BEFORE cutting the feature branch so `pick-golden-refs.mjs`
-  // deterministically surfaces authentic recent `<6m` references (`ThemeScreen`/`ThemeViewModel`/`ThemeViewModelTest`,
+  // Commit a recent baseline touch on `main` BEFORE cutting the feature branch so native `git log --stat`
+  // deterministically surfaces authentic recent references (`ThemeScreen`/`ThemeViewModel`/`ThemeViewModelTest`,
   // `SettingScreen`, `CreateGroupViewModel`/`CreateGroupViewModelTest`).
   const targets = [
     "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/setting/ui/SettingScreen.kt",
@@ -980,22 +980,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import kotlinx.datetime.Instant
 
 private val MaintenanceAmber = Color(0xFFD97706)
 
 sealed interface MaintenanceStatus {
     object None : MaintenanceStatus
-    data class Scheduled(val windowUtc: String) : MaintenanceStatus
+    data class Scheduled(val startsAt: Instant) : MaintenanceStatus
 }
 
 class MaintenanceViewModel {
     var status: MaintenanceStatus = MaintenanceStatus.None
         private set
 
-    fun schedule(windowUtc: String) {
-        val clean = windowUtc.trim()
-        require(clean.isNotEmpty()) { "windowUtc cannot be blank" }
-        status = MaintenanceStatus.Scheduled(clean)
+    fun schedule(isoUtc: String) {
+        val parsed = Instant.parse(isoUtc.trim())
+        status = MaintenanceStatus.Scheduled(parsed)
     }
 
     fun clear() {
@@ -1010,7 +1010,7 @@ fun MaintenanceNoticeCard(status: MaintenanceStatus) {
         is MaintenanceStatus.Scheduled -> {
             Column {
                 Text(text = "Scheduled Maintenance Window", color = MaintenanceAmber)
-                Text(text = "UTC Window: \${status.windowUtc}")
+                Text(text = "Starts At (UTC): \${status.startsAt}")
             }
         }
     }
@@ -1023,6 +1023,7 @@ fun MaintenanceNoticeCard(status: MaintenanceStatus) {
         path.join(wtDir, "app/src/test/java/com/acme/ops/dashboard/MaintenanceViewModelTest.kt"),
         `package com.acme.ops.dashboard
 
+import kotlinx.datetime.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -1032,15 +1033,15 @@ class MaintenanceViewModelTest {
         val vm = MaintenanceViewModel()
         assertEquals(MaintenanceStatus.None, vm.status)
 
-        vm.schedule("2026-12-15 02:00-04:00")
-        assertEquals(MaintenanceStatus.Scheduled("2026-12-15 02:00-04:00"), vm.status)
+        vm.schedule("2026-12-15T02:00:00Z")
+        assertEquals(MaintenanceStatus.Scheduled(Instant.parse("2026-12-15T02:00:00Z")), vm.status)
 
         vm.clear()
         assertEquals(MaintenanceStatus.None, vm.status)
     }
 
     @Test(expected = IllegalArgumentException::class)
-    fun scheduleRejectsBlankWindow() {
+    fun scheduleRejectsInvalidIsoTimestamp() {
         MaintenanceViewModel().schedule("   ")
     }
 }

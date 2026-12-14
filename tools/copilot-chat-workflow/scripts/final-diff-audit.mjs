@@ -12,12 +12,12 @@
  *
  * All semantic, architectural, and project-convention judgments (constructor cleanliness, interface design,
  * class responsibility sizing, UI strings/tokens, and unit-test authenticity) are handled contextually by
- * `Standards-Reviewer` against `[Golden Reference Pairs]` with zero language-coupled regex heuristics.
+ * `Standards-Reviewer` against recent Git commits (`git log --stat`) with zero language-coupled regex heuristics.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
-import { isTestFile } from "./pick-golden-refs.mjs";
+import { isTestFile } from "./file-classify.mjs";
 import { auditDiffAgainstMemory } from "./memory-engine.mjs";
 
 function parseArgs(argv) {
