@@ -5,7 +5,7 @@
  *
  * Installs the workflow across all standard local agent harnesses:
  *   - Universal runtime, memory & offline Tree-sitter AST gates : ~/.agent-workflow/{scripts,runs,memory,team-memory}
- *   - Universal Agent Skills (Antigravity/Codex/OpenCode)       : ~/.agents/skills/{jira-pilot,project-memory,legacy-oop-discipline,bug-scientific-loop,figma-to-ui}
+ *   - Universal Agent Skills (Antigravity/Codex/OpenCode)       : ~/.agents/skills/{spec-superflow,project-memory,legacy-oop-discipline,bug-scientific-loop,figma-to-ui}
  *   - OpenCode Global Plugin & Skills                           : ~/.config/opencode/{plugins/enterprise-workflow.js,skills/*}
  *   - Claude Code                                               : ~/.claude/skills/*
  *   - Cursor                                                    : ~/.cursor/skills/*
@@ -93,6 +93,9 @@ function ensureVsCodeSettings() {
 
 function installSkillsToDir(skillsDestRoot) {
   fs.mkdirSync(skillsDestRoot, { recursive: true });
+  // Prune deprecated skill alias if present from earlier installs
+  const staleAlias = path.join(skillsDestRoot, "jira-pilot");
+  if (fs.existsSync(staleAlias)) fs.rmSync(staleAlias, { recursive: true, force: true });
   const skillsSrc = path.join(__dirname, "skills");
   const installed = [];
   for (const dir of fs.readdirSync(skillsSrc)) {
@@ -141,6 +144,10 @@ function installIntoRoot(target, uninstall) {
   const agentsSrc = path.join(__dirname, "agents");
   const agentsDest = path.join(target, "agents");
   fs.mkdirSync(agentsDest, { recursive: true });
+  for (const staleAgent of ["jira-pilot.agent.md", "jira-scout.agent.md"]) {
+    const sp = path.join(agentsDest, staleAgent);
+    if (fs.existsSync(sp)) fs.rmSync(sp, { force: true });
+  }
   for (const f of fs.readdirSync(agentsSrc)) {
     if (!f.endsWith(".agent.md")) continue;
     fs.copyFileSync(path.join(agentsSrc, f), path.join(agentsDest, f));
@@ -233,7 +240,7 @@ function main() {
       fs.rmSync(opencodePluginDest, { force: true });
     }
     for (const skRoot of skillHarnesses) {
-      for (const name of ["jira-pilot", "project-memory", "legacy-oop-discipline", "bug-scientific-loop"]) {
+      for (const name of ["spec-superflow", "jira-pilot", "project-memory", "legacy-oop-discipline", "bug-scientific-loop"]) {
         const p = path.join(skRoot, name);
         if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
       }

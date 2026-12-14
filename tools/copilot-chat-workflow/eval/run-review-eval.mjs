@@ -104,7 +104,7 @@ function setupCaseEnvironment({ root, baseClone, baseCommit, caseSpec }) {
 }
 
 function runReviewerAgent({ opencodeBin, wtDir, wfHome, model, roleName, timeoutSec }) {
-  const roleFile = path.join(wfHome, "skills", "jira-pilot", "roles", `${roleName}-reviewer.md`);
+  const roleFile = path.join(wfHome, "skills", "spec-superflow", "roles", `${roleName}-reviewer.md`);
   // Rewrite `~/.agent-workflow` inside the role prompt to the isolated `wfHome` so parallel review runs never collide!
   const rawRoleText = fs
     .readFileSync(roleFile, "utf8")

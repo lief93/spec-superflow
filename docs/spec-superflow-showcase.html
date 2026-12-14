@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>spec-superflow — 企业级 AI 研发工作流整体骨架与核心优势</title>
+<title>Spec Superflow — 企业级 AI 研发工作流整体骨架与核心优势</title>
 <style>
   :root,
   [data-theme="dark"] {
@@ -765,7 +765,7 @@
   <div class="topbar-inner">
     <div class="brand">
       <span class="brand-dot"></span>
-      <span class="mono">spec-superflow</span>
+      <span class="mono">Spec Superflow</span>
       <span style="color: var(--text-muted); font-weight: 400; font-size: 13px;">| 企业级 AI 研发工作流骨架与优势</span>
     </div>
     <nav class="nav-links">
@@ -774,7 +774,7 @@
       <a href="#advantages">03 四大核心优势</a>
       <a href="#memory">04 五时机项目记忆</a>
       <a href="#governance">05 克制门禁体系</a>
-      <a href="#comparison">06 方案对比与落地</a>
+      <a href="#rollout">06 多端即插即用</a>
     </nav>
     <button class="theme-btn" id="themeToggle" type="button">
       <span id="themeIcon">☀</span>
@@ -792,7 +792,7 @@
       <span class="pill mono">100% Language-Agnostic · 全语言通用</span>
       <span class="pill mono">VS Code Copilot Chat &amp; OpenCode 双端同源</span>
     </div>
-    <h1>spec-superflow：企业级 AI 研发交付工作流</h1>
+    <h1>Spec Superflow：企业级 AI 研发交付工作流</h1>
     <p class="subtitle">
       融合业界成熟开源工程设计（pstack · Matt Pocock · Anthropic 官方 Harness 规范），以<strong>“主从分舱调度 + 确定性引擎门禁 + 双轴独立盲审”</strong>构成完整交付骨架，将一条 Jira 链接（及可选 Figma 设计稿）稳定转化为符合存量项目规范的生产级 PR。
     </p>
@@ -1494,76 +1494,16 @@
   </section>
 
   <!-- =========================================================
-       SECTION 06: INDUSTRY COMPARISON & ENTERPRISE ROLLOUT
+       SECTION 06: ENTERPRISE ROLLOUT
        ========================================================= -->
-  <section id="comparison">
+  <section id="rollout">
     <div class="sec-header">
-      <div class="sec-eyebrow mono">06 / Industry Comparison &amp; Enterprise Rollout</div>
-      <h2>与主流开源 AI 研发流对比及多端即插即用落地</h2>
-      <p>吸收成熟开源方案精髓，针对企业存量多仓库协作场景补齐物理防线与跨端一致性：</p>
+      <div class="sec-eyebrow mono">06 / Multi-IDE Enterprise Rollout</div>
+      <h2>多端统一内核，平滑融入现有研发环境</h2>
+      <p>一套纯标准 Node.js 轻量化底座同时驱动桌面 IDE 与命令行终端，无需各业务团队配合改造仓库配置：</p>
     </div>
 
-    <div class="card-table">
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>核心架构维度</th>
-              <th>裸用 Copilot / 普通 Agent</th>
-              <th>pstack (极简零文档流)</th>
-              <th>Matt Pocock Skills (规格流)</th>
-              <th>spec-superflow（本方案骨架）</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>业务仓零文档启动</strong></td>
-              <td class="comp-badge-yes">无文档（也无规范约束）</td>
-              <td class="comp-badge-yes">核心理念（代码即真理）</td>
-              <td class="comp-badge-partial">偏重仓内生成多种规划文档</td>
-              <td class="comp-badge-yes">✔ 仓内零文档 + Git 近期黄金参考自动探测</td>
-            </tr>
-            <tr>
-              <td><strong>主从上下文与分舱机制</strong></td>
-              <td class="comp-badge-no">单会话混跑易膨胀</td>
-              <td class="comp-badge-yes">主从严格隔离</td>
-              <td class="comp-badge-partial">部分角色拆分</td>
-              <td class="comp-badge-yes">✔ 主会话纯编排 + 实现/验证子会话物理分舱</td>
-            </tr>
-            <tr>
-              <td><strong>防迁就验证篡改生产签名</strong></td>
-              <td class="comp-badge-no">无</td>
-              <td class="comp-badge-partial">仅靠提示词软约束</td>
-              <td class="comp-badge-partial">仅靠流程约定</td>
-              <td class="comp-badge-yes">✔ Stage 3b 全仓生产文件 SHA-256 字节锁</td>
-            </tr>
-            <tr>
-              <td><strong>存量旧代码保护机制</strong></td>
-              <td class="comp-badge-no">无</td>
-              <td class="comp-badge-no">倾向激进删改旧代码</td>
-              <td class="comp-badge-partial">中等</td>
-              <td class="comp-badge-yes">✔ 最小爆炸半径 + 旧防护删除线索提取盲审</td>
-            </tr>
-            <tr>
-              <td><strong>团队隐性流程记忆</strong></td>
-              <td class="comp-badge-no">对话变长即遗忘</td>
-              <td class="comp-badge-no">无跨会话持久记忆</td>
-              <td class="comp-badge-no">依赖手写仓内说明文档</td>
-              <td class="comp-badge-yes">✔ 说一次永久生效（5 时机路径级拦截与提醒）</td>
-            </tr>
-            <tr>
-              <td><strong>验收与评审防偏见闭环</strong></td>
-              <td class="comp-badge-no">单一会话自评自过</td>
-              <td class="comp-badge-yes">上下文隔离评审</td>
-              <td class="comp-badge-partial">偏重前期访谈</td>
-              <td class="comp-badge-yes">✔ SHA-256 锁题考卷 + 双轴独立盲审指纹签章</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="deploy-grid">
+    <div class="deploy-grid" style="margin-top: 0;">
       <div class="deploy-card">
         <div class="deploy-tag mono">IDE · 桌面端主力</div>
         <h4>VS Code (GitHub Copilot Chat)</h4>
@@ -1585,7 +1525,7 @@
 
 <footer>
   <div class="container">
-    <span class="mono">spec-superflow (Spec Superflow Agent)</span> &middot; 主从分舱骨架 &middot; 零业务仓侵入 &middot; 全语言通用 &middot; 双轴独立盲审
+    <span class="mono">Spec Superflow</span> &middot; 主从分舱骨架 &middot; 零业务仓侵入 &middot; 全语言通用 &middot; 双轴独立盲审
   </div>
 </footer>
 

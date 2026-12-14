@@ -349,6 +349,8 @@ test("5. install.mjs installs all agents, skills, and language-agnostic scripts 
     const parsed = JSON.parse(out);
     assert.equal(parsed.ok, true);
     assert.ok(parsed.agents.length >= 9);
+    assert.ok(parsed.agents.includes("spec-superflow.agent.md"));
+    assert.ok(parsed.skills.includes("spec-superflow"));
     assert.ok(parsed.skills.includes("legacy-oop-discipline"));
     assert.ok(parsed.skills.includes("bug-scientific-loop"));
     assert.ok(parsed.skills.includes("figma-to-ui"));
@@ -357,7 +359,7 @@ test("5. install.mjs installs all agents, skills, and language-agnostic scripts 
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/ast-engine.mjs")));
 
     execSync(`node "${INSTALL_SCRIPT}" --target "${tempHomeCopilot}" --uninstall`, { encoding: "utf8" });
-    assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "agents/jira-pilot.agent.md")));
+    assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "agents/spec-superflow.agent.md")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "hooks/workflow-guards.json")));
   } finally {
     fs.rmSync(tempHomeCopilot, { recursive: true, force: true });

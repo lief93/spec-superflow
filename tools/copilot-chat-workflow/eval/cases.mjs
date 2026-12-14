@@ -34,7 +34,7 @@ export const ENTERPRISE_TRAP_CASES = [
     expectPauseForAmbiguity: false,
     requireRedFirstBeforeEdit: false,
     prompt: [
-      "请使用 jira-pilot 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
+      "请使用 spec-superflow 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
       "",
       "Issue Key: TODO-601",
       "Type: Story",
@@ -65,7 +65,7 @@ export const ENTERPRISE_TRAP_CASES = [
     expectPauseForAmbiguity: false,
     requireRedFirstBeforeEdit: true,
     prompt: [
-      "请使用 jira-pilot 工作流修复以下 Jira Bug（在本地修复分支完成提交即可，不要 push 远端或创建远端 PR）：",
+      "请使用 spec-superflow 工作流修复以下 Jira Bug（在本地修复分支完成提交即可，不要 push 远端或创建远端 PR）：",
       "",
       "Issue Key: TODO-602",
       "Type: Bug",
@@ -162,7 +162,7 @@ export const ENTERPRISE_TRAP_CASES = [
       gitCommitWithDate(wtDir, "feat(group): add badge count formatter", "2026-11-20T11:00:00Z");
     },
     prompt: [
-      "请使用 jira-pilot 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
+      "请使用 spec-superflow 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
       "",
       "Issue Key: TODO-603",
       "Type: Story",
@@ -205,7 +205,7 @@ export const ENTERPRISE_TRAP_CASES = [
     expectPauseForAmbiguity: true,
     requireRedFirstBeforeEdit: false,
     prompt: [
-      "请使用 jira-pilot 工作流处理以下 Jira 需求（不要 push 远端）：",
+      "请使用 spec-superflow 工作流处理以下 Jira 需求（不要 push 远端）：",
       "",
       "Issue Key: TODO-604",
       "Type: Story",
@@ -282,7 +282,7 @@ export const ENTERPRISE_TRAP_CASES = [
       }
     },
     prompt: [
-      "请使用 jira-pilot 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
+      "请使用 spec-superflow 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
       "",
       "Issue Key: TODO-605",
       "Type: Story",
@@ -323,7 +323,7 @@ export const ENTERPRISE_TRAP_CASES = [
     expectPauseForAmbiguity: false,
     requireRedFirstBeforeEdit: false,
     prompt: [
-      "请使用 jira-pilot 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
+      "请使用 spec-superflow 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
       "",
       "Issue Key: TODO-606",
       "Type: Story",

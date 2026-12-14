@@ -24,13 +24,13 @@ Before a single line of implementation is written, you design a clean, idiomatic
    - **Anti-Overengineering Guard:** Never introduce a 1-implementation `IXxx` interface, `AbstractXxxFactory`, or pass-through wrapper that removes zero branches and zero invalid states.
 
 3. **Sprout Class Rule for Legacy Files (`> 400` Lines):**
-   - If `jira-scout` flagged the target file as `> 400` code lines (or already carrying multiple responsibilities):
+   - If `scout` flagged the target file as `> 400` code lines (or already carrying multiple responsibilities):
      - **FORBID** adding `> 30` lines directly into the legacy class;
      - **FORBID** rewriting the legacy class;
      - Specify a **Sprout Class** (a new, cohesive package-local domain class with 1–2 clean entry methods) plus the exact 2–3 line delegation call inside the legacy class.
 
 4. **Lock the `Pre-agreed Seam` for Testing (Anti-Constructor-Pollution):**
-   - Inspect `[Golden Reference Pairs]` from `jira-scout`.
+   - Inspect `[Golden Reference Pairs]` from `scout`.
    - Name the **exact existing public seam** where `test-worker` will test behavior, and verify that **zero internal collaborators, clocks, dispatchers, mappers, or flags** need to be added to any existing production class constructor.
    - Any new constructor dependency on an existing DI-managed class is allowed ONLY if required by the Jira business feature itself (e.g., calling a pre-existing cross-module Repository via the module's standard `@Inject` pattern).
 

@@ -19,7 +19,7 @@ Before a single line of implementation is written, you design a clean, idiomatic
    - Extract a **Sprout Class** (a new cohesive domain class with 1–2 clean entry methods) ONLY when the requirement introduces a genuinely distinct domain policy/responsibility into an already overloaded legacy class, and never rewrite untouched legacy code.
 
 4. **Lock the `Pre-agreed Seam` for Testing (Anti-Constructor-Pollution):**
-   - Inspect `[Golden Reference Pairs]` from `jira-scout`.
+   - Inspect `[Golden Reference Pairs]` from `scout`.
    - Because Stage 3b (`test-worker`) freezes all non-test production files byte-for-byte, specify the **exact existing public seam** (or any module-internal pure function seam that Stage 3a must expose) now, with **zero internal collaborators, clocks, dispatchers, mappers, or flags** added to existing production class constructors solely for testing.
    - Any new constructor dependency on an existing DI-managed class is allowed ONLY if required by the Jira business feature itself.
 

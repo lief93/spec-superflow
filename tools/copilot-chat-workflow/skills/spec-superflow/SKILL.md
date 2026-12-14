@@ -1,9 +1,9 @@
 ---
-name: jira-pilot
+name: spec-superflow
 description: "Universal language-agnostic Jira-to-PR production workflow for enterprise repositories (Claude Code, Cursor, Codex, Antigravity, OpenCode, and GitHub Copilot Chat). Zero repo docs, git-recency reference discovery, cohesive OOP design, SHA-256 production-file freeze during test authoring, blast-radius proof, and dual-axis blind review."
 ---
 
-# Jira-Pilot (Universal Enterprise Jira -> Zero-Defect PR Workflow)
+# Spec Superflow (Universal Enterprise Jira -> Zero-Defect PR Workflow)
 
 Works identically across **Claude Code, Cursor, Codex, Antigravity, OpenCode, and VS Code Copilot Chat** for **any programming language**.
 

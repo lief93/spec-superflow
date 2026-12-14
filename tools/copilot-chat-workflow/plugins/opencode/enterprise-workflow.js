@@ -233,10 +233,10 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         throw new Error(redCheck.reason);
       }
 
-      // 1. Coordinator Context-Window Guard: once root session activates `jira-pilot`, force edits & heavy builds into fresh `task` subagents!
+      // 1. Coordinator Context-Window Guard: once root session activates `spec-superflow`, force edits & heavy builds into fresh `task` subagents!
       if (
         /^skill$/i.test(toolName) &&
-        String(args.name || "").toLowerCase() === "jira-pilot" &&
+        /^(spec-superflow|jira-pilot)$/i.test(String(args.name || "")) &&
         sessionID &&
         !rootCoordinatorSessionId
       ) {
@@ -255,7 +255,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         }
         if (WRITE_TOOL_RE.test(toolName)) {
           throw new Error(
-            `[COORDINATOR_SUBAGENT_REQUIRED] This root jira-pilot session is strictly the Coordinator (Guard the Context Window). ` +
+            `[COORDINATOR_SUBAGENT_REQUIRED] This root Spec Superflow session is strictly the Coordinator (Guard the Context Window). ` +
               `Do NOT call '${toolName}' directly in the main session. Delegate Stage 3a production coding to one fresh 'task' subagent (subagent_type: "general"), ` +
               `and Stage 3b unit test authoring to a SEPARATE fresh 'task' subagent (subagent_type: "general").`
           );
@@ -279,7 +279,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
           if (isTest && childProdWriteSessions.has(sessionID)) {
             throw new Error(
               `[PHYSICAL_IMPL_TEST_SEPARATION] This subagent already modified production source code in this context. ` +
-                `Per jira-pilot Stage 3a/3b separation, finish production edits and return your summary to the Coordinator so a SEPARATE fresh 'task' subagent authors the unit tests without implementation bias.`
+                `Per Spec Superflow Stage 3a/3b separation, finish production edits and return your summary to the Coordinator so a SEPARATE fresh 'task' subagent authors the unit tests without implementation bias.`
             );
           }
           if (!isTest && childTestWriteSessions.has(sessionID)) {
