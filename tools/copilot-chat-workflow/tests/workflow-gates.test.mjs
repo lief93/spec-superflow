@@ -13,6 +13,8 @@ import http from "node:http";
 import { spawn } from "node:child_process";
 import {
   computeWorkspaceRunRoot,
+  getRecordedBaseBranch,
+  resolveBaseBranchForTicket,
   advanceBatchQueue,
   parseFigmaUrl,
   inspectFigmaTargets,
@@ -20,6 +22,7 @@ import {
 import {
   parseGitHubRemote,
   resolveGitHubApiBase,
+  inspectUpstreamBaseSync,
   publishPullRequest,
   stageScreenshotsToOrphanBranch,
 } from "../scripts/open-pr.mjs";
@@ -1394,5 +1397,211 @@ test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScre
     else process.env.FIGMA_TOKEN = prevToken;
     if (prevBase === undefined) delete process.env.FIGMA_API_BASE;
     else process.env.FIGMA_API_BASE = prevBase;
+  }
+});
+
+test("14. 3-Tier Enterprise Base-Branch Resolution (zero sf-memory) & Pre-PR Upstream Sync/Conflict Detection", async () => {
+  const repo = makeTempGitRepo();
+  const bareOrigin = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-bare-origin-"));
+  const teammateClone = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-teammate-"));
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-branch-wf-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  const jiraScript = path.resolve(__dirname, "../scripts/jira-fetch.mjs");
+
+  const runJiraCli = (cliArgs) =>
+    spawnSync(process.execPath, [jiraScript, ...cliArgs], {
+      cwd: repo,
+      env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome },
+      encoding: "utf8",
+    });
+
+  try {
+    process.env.AGENT_WORKFLOW_HOME = wfHome;
+    execSync("git init --bare", { cwd: bareOrigin, stdio: "ignore" });
+    execSync("git remote add origin https://ghe.corp.internal/payments/release-app.git", {
+      cwd: repo,
+      stdio: "ignore",
+    });
+    execSync(`git remote add bare "${bareOrigin}"`, { cwd: repo, stdio: "ignore" });
+
+    // 1. Setup `main`, `release/2026.12` (ahead of main), and `integration/q4`, with `origin/HEAD -> origin/main`
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/App.kt"), "class App\n");
+    commitWithDate(repo, "init main", "2026-11-01T10:00:00Z");
+    execSync("git push bare main", { cwd: repo, stdio: "ignore" });
+
+    execSync("git checkout -b integration/q4", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "src/Q4Flag.kt"), "object Q4Flag\n");
+    commitWithDate(repo, "q4 integration init", "2026-11-05T10:00:00Z");
+    execSync("git push bare integration/q4", { cwd: repo, stdio: "ignore" });
+
+    execSync("git checkout main", { cwd: repo, stdio: "ignore" });
+    execSync("git checkout -b release/2026.12", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "src/ReleaseConfig.kt"), "object ReleaseConfig { val ver = \"2026.12\" }\n");
+    commitWithDate(repo, "cut release/2026.12", "2026-11-10T10:00:00Z");
+    execSync("git push bare release/2026.12", { cwd: repo, stdio: "ignore" });
+
+    // Mirror bare refs into `refs/remotes/origin/*` with `origin/HEAD -> origin/main`
+    execSync("git fetch bare '+refs/heads/*:refs/remotes/origin/*'", { cwd: repo, stdio: "ignore" });
+    execSync("git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main", { cwd: repo, stdio: "ignore" });
+
+    // --- CASE A: Priority 2a (Starting directly on `release/2026.12` integration branch, bare Jira ticket) ---
+    const fetchOnRelease = runJiraCli([
+      "--repo",
+      repo,
+      "--issue",
+      "PAY-901",
+      "--text",
+      "Summary: Add quota card on PayScreen",
+    ]);
+    assert.equal(fetchOnRelease.status, 0);
+    const jsonA = JSON.parse(fetchOnRelease.stdout.trim());
+    assert.equal(jsonA.baseBranch, "release/2026.12");
+    assert.equal(jsonA.baseBranchSource, "starting-branch");
+    assert.equal(jsonA.baseBranchDecisionRequired, false);
+    assert.equal(getRecordedBaseBranch(repo), "release/2026.12");
+    // Must NEVER store target integration branches in `sf-memory`!
+    assert.equal(recallSession({ repo }).count, 0);
+
+    // Cut `feat/pay-901` off `release/2026.12` and verify `final-diff-audit`, `feature-list`, and `open-pr` all use `release/2026.12` (NOT `main`!)
+    execSync("git checkout -b feat/pay-901", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "src/PayScreen.kt"), "class PayScreen { fun render() = \"v1\" }\n");
+    commitWithDate(repo, "PAY-901: add PayScreen", "2026-11-12T10:00:00Z");
+
+    const auditA = await runFinalDiffAudit({ repo });
+    assert.equal(auditA.ok, true);
+    assert.equal(auditA.baseBranch, "release/2026.12");
+    assert.equal(auditA.changedFilesCount, 1); // Only PayScreen.kt, NOT ReleaseConfig.kt!
+
+    initFeatureList({
+      repo,
+      issueKey: "PAY-901",
+      items: [{ category: "ui", description: "Render PayScreen quota card", steps: ["Verify render()"] }],
+    });
+    markFeaturePassed({ repo, issueKey: "PAY-901", indices: [1] });
+    // Stamp reviews WITHOUT passing `--base`: must automatically bind to `release/2026.12` and match `open-pr.mjs`!
+    assert.equal(recordReviewVerdict({ repo, issueKey: "PAY-901", reviewer: "standards", verdict: "PASS" }).ok, true);
+    assert.equal(recordReviewVerdict({ repo, issueKey: "PAY-901", reviewer: "spec", verdict: "PASS" }).ok, true);
+
+    const prA = await publishPullRequest({ repo, dryRun: true });
+    assert.equal(prA.ok, true);
+    assert.equal(prA.baseBranch, "release/2026.12");
+    assert.equal(prA.headBranch, "feat/pay-901");
+
+    // --- CASE B: Priority 1 (Explicit target branch in conversation prompt overrides starting branch) ---
+    const fetchPromptOverride = runJiraCli([
+      "--repo",
+      repo,
+      "--issue",
+      "PAY-902",
+      "--text",
+      "请实现 PAY-902 账单导出，完成后合到 integration/q4",
+    ]);
+    const jsonB = JSON.parse(fetchPromptOverride.stdout.trim());
+    assert.equal(jsonB.baseBranch, "integration/q4");
+    assert.equal(jsonB.baseBranchSource, "explicit-prompt");
+    assert.equal(jsonB.baseBranchDecisionRequired, false);
+
+    // --- CASE C: Priority 2b (Locally pre-created `feat/pay-903` cut from `release/2026.12` before running agent) ---
+    execSync("git checkout release/2026.12", { cwd: repo, stdio: "ignore" });
+    execSync("git checkout -b feat/pay-903", { cwd: repo, stdio: "ignore" });
+    const fetchLocalPrecreated = runJiraCli([
+      "--repo",
+      repo,
+      "--issue",
+      "PAY-903",
+      "--text",
+      "Summary: Precreated local branch ticket",
+    ]);
+    const jsonC = JSON.parse(fetchLocalPrecreated.stdout.trim());
+    assert.equal(jsonC.baseBranch, "release/2026.12");
+    assert.equal(jsonC.baseBranchSource, "precreated-branch-parent");
+    assert.equal(jsonC.baseBranchDecisionRequired, false);
+
+    // --- CASE D: Priority 3 (Remotely pre-created branch checked out while standing on `main` + bare Jira link) ---
+    execSync(`git clone "${bareOrigin}" "${teammateClone}"`, { stdio: "ignore" });
+    execSync('git config user.email "peer@corp.internal"', { cwd: teammateClone, stdio: "ignore" });
+    execSync('git config user.name "Peer Dev"', { cwd: teammateClone, stdio: "ignore" });
+    execSync("git checkout -b feat/pay-904 origin/release/2026.12", { cwd: teammateClone, stdio: "ignore" });
+    execSync("git push origin feat/pay-904", { cwd: teammateClone, stdio: "ignore" });
+
+    // Developer stands on `main` locally, fetches remote pre-created `origin/feat/pay-904`, checks it out, and only gives Jira link
+    execSync("git checkout main", { cwd: repo, stdio: "ignore" });
+    execSync("git fetch bare '+refs/heads/*:refs/remotes/origin/*'", { cwd: repo, stdio: "ignore" });
+    execSync("git checkout -b feat/pay-904 refs/remotes/origin/feat/pay-904", { cwd: repo, stdio: "ignore" });
+
+    const fetchRemotePrecreated = runJiraCli([
+      "--repo",
+      repo,
+      "--issue",
+      "PAY-904",
+      "--text",
+      "Summary: Remote precreated branch without target branch hint",
+    ]);
+    const jsonD = JSON.parse(fetchRemotePrecreated.stdout.trim());
+    // Must NOT misidentify `main` from `checkout: moving from main to feat/pay-904`! Must ask user and rank `release/2026.12` #1!
+    assert.equal(jsonD.baseBranchDecisionRequired, true);
+    assert.equal(jsonD.baseBranchSource, "ambiguous-candidates");
+    assert.equal(jsonD.candidateBaseBranches[0], "release/2026.12");
+
+    fs.writeFileSync(path.join(repo, "src/PayScreen.kt"), "class PayScreen { fun pay904() = true }\n");
+    commitWithDate(repo, "PAY-904: implement screen", "2026-11-13T10:00:00Z");
+
+    // `open-pr.mjs` must block if Step 1 base branch ambiguity was never confirmed!
+    const blockedAmbiguousPr = await publishPullRequest({ repo, dryRun: true });
+    assert.equal(blockedAmbiguousPr.ok, false);
+    assert.equal(blockedAmbiguousPr.stage, "BASE_BRANCH_CONFIRMATION_REQUIRED");
+    assert.equal(blockedAmbiguousPr.candidateBaseBranches[0], "release/2026.12");
+
+    // Confirm `--base release/2026.12` -> unlocks!
+    const confirmBase = runJiraCli(["--repo", repo, "--issue", "PAY-904", "--base", "release/2026.12"]);
+    assert.equal(JSON.parse(confirmBase.stdout.trim()).baseBranchDecisionRequired, false);
+
+    // --- CASE E: Pre-PR Upstream Sync & Merge-Conflict Detection (`UPSTREAM_SYNC_REQUIRED` & `UPSTREAM_CONFLICT_DETECTED`) ---
+    // E1. Teammate pushes a non-conflicting commit to `release/2026.12`
+    execSync("git checkout release/2026.12", { cwd: teammateClone, stdio: "ignore" });
+    fs.writeFileSync(path.join(teammateClone, "src/TeammateUtil.kt"), "object TeammateUtil\n");
+    commitWithDate(teammateClone, "Teammate clean commit on release/2026.12", "2026-11-14T10:00:00Z");
+    execSync("git push origin release/2026.12", { cwd: teammateClone, stdio: "ignore" });
+
+    // Live `git fetch` probe via `inspectUpstreamBaseSync` against `bare` remote
+    const liveFetchProbe = inspectUpstreamBaseSync(repo, "bare", "release/2026.12", { shouldFetch: true });
+    assert.equal(liveFetchProbe.checked, true);
+    assert.equal(liveFetchProbe.behindCount, 1);
+    assert.equal(liveFetchProbe.hasConflict, false);
+
+    execSync("git fetch bare '+refs/heads/*:refs/remotes/origin/*'", { cwd: repo, stdio: "ignore" });
+    const blockedBehindPr = await publishPullRequest({ repo, dryRun: true });
+    assert.equal(blockedBehindPr.ok, false);
+    assert.equal(blockedBehindPr.stage, "UPSTREAM_SYNC_REQUIRED");
+    assert.equal(blockedBehindPr.behindCount, 1);
+    assert.equal(blockedBehindPr.hasConflict, false);
+
+    // Merge upstream `origin/release/2026.12` cleanly -> PR succeeds!
+    execSync('git merge --no-edit "origin/release/2026.12"', { cwd: repo, stdio: "ignore" });
+    const syncedPrOk = await publishPullRequest({ repo, dryRun: true });
+    assert.equal(syncedPrOk.ok, true);
+    assert.equal(syncedPrOk.baseBranch, "release/2026.12");
+
+    // E2. Teammate pushes a CONFLICTING commit on `src/PayScreen.kt` to `release/2026.12`
+    fs.writeFileSync(path.join(teammateClone, "src/PayScreen.kt"), "class PayScreen { fun conflictingTeammateChange() = 99 }\n");
+    commitWithDate(teammateClone, "Teammate conflicting PayScreen change", "2026-11-15T10:00:00Z");
+    execSync("git push origin release/2026.12", { cwd: teammateClone, stdio: "ignore" });
+    execSync("git fetch bare '+refs/heads/*:refs/remotes/origin/*'", { cwd: repo, stdio: "ignore" });
+
+    const blockedConflictPr = await publishPullRequest({ repo, dryRun: true });
+    assert.equal(blockedConflictPr.ok, false);
+    assert.equal(blockedConflictPr.stage, "UPSTREAM_CONFLICT_DETECTED");
+    assert.equal(blockedConflictPr.behindCount, 1);
+    assert.equal(blockedConflictPr.hasConflict, true);
+    assert.ok(blockedConflictPr.conflictedFiles.includes("src/PayScreen.kt"));
+    assert.match(blockedConflictPr.error, /sf-conflict/);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(bareOrigin, { recursive: true, force: true });
+    fs.rmSync(teammateClone, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
   }
 });

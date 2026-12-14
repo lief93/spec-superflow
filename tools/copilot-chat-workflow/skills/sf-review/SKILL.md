@@ -5,7 +5,7 @@ description: "Review changes since a fixed point (branch, commit, tag, or merge-
 
 # Two-Axis Blind Code Review (`sf-review`)
 
-Two-axis review of the diff between `HEAD` (including working tree if dirty) and a fixed base point (`main` by default):
+Two-axis review of the diff between `HEAD` (including working tree if dirty) and a fixed base point (`origin/<state.baseBranch>` / `<state.baseBranch>` from `feature-list.mjs --mode=show`, falling back to `main` when no workflow run is active):
 
 - **Standards** — does the code conform to this repository's local conventions, recorded `sf-memory` rules, constructor/test purity, and baseline OOP design quality?
 - **Spec** — does the code faithfully implement the originating Jira ticket / spec / `feature_list.json` steps without unrequested legacy deletions or scope creep?
@@ -16,7 +16,7 @@ Both axes run as **parallel read-only sub-agents** (`explore` / `readonly: true`
 
 ### 1. Pin the fixed point & run static diff pre-check
 
-Confirm the base ref resolves (`git rev-parse <fixed-point>`) and capture:
+Resolve `<fixed-point>` from the user's request, or `state.baseBranch` (`origin/<baseBranch>` if present, else `<baseBranch>`) from `node ~/.agent-workflow/scripts/feature-list.mjs --mode=show --repo .` (defaulting to `main` only when unset). Confirm `<fixed-point>` resolves (`git rev-parse <fixed-point>`) and capture:
 - `git diff <fixed-point>...HEAD` (plus `git diff` if uncommitted edits exist) and `git log <fixed-point>..HEAD --oneline`
 - `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo . --base <fixed-point>`
 

@@ -23,7 +23,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
-import { computeWorkspaceRunRoot } from "./jira-fetch.mjs";
+import { computeWorkspaceRunRoot, getRecordedBaseBranch } from "./jira-fetch.mjs";
 
 function getGitTop(repoDir) {
   try {
@@ -38,13 +38,31 @@ function getGitTop(repoDir) {
   }
 }
 
-function resolveBaseSha(gitTop, base = "main") {
-  for (const cand of [base, "origin/main", "main", "master", "HEAD"]) {
+function expandBaseCandidates(requested) {
+  if (!requested) return ["origin/main", "main", "master", "HEAD"];
+  const isDirectRef =
+    requested === "HEAD" ||
+    requested.startsWith("HEAD~") ||
+    requested.startsWith("HEAD^") ||
+    requested.startsWith("refs/") ||
+    requested.startsWith("origin/") ||
+    /^[0-9a-f]{7,40}$/i.test(requested);
+  const primary = isDirectRef
+    ? requested.startsWith("origin/")
+      ? [requested, requested.slice("origin/".length)]
+      : [requested]
+    : [`origin/${requested}`, requested];
+  return [...primary, "origin/main", "main", "master", "HEAD"];
+}
+
+function resolveBaseSha(gitTop, base = "") {
+  const effectiveBase = getRecordedBaseBranch(gitTop, base) || "main";
+  for (const cand of expandBaseCandidates(effectiveBase)) {
     if (!cand) continue;
     try {
       execSync(`git rev-parse --verify "${cand}"`, { cwd: gitTop, stdio: "ignore" });
-      if (cand === "HEAD") {
-        return execSync("git rev-parse HEAD", { cwd: gitTop, encoding: "utf8" }).trim();
+      if (cand === "HEAD" || cand.startsWith("HEAD~") || cand.startsWith("HEAD^")) {
+        return execSync(`git rev-parse "${cand}"`, { cwd: gitTop, encoding: "utf8" }).trim();
       }
       try {
         return execSync(`git merge-base "${cand}" HEAD`, {
@@ -65,7 +83,7 @@ function resolveBaseSha(gitTop, base = "main") {
  * Re-splitting identical code into atomic commits keeps the exact same fingerprint, whereas changing
  * even 1 byte of source or test code immediately invalidates stale review signoffs.
  */
-export function computeRepoDiffFingerprint(repoDir, base = "main") {
+export function computeRepoDiffFingerprint(repoDir, base = "") {
   const gitTop = getGitTop(repoDir);
   const baseSha = resolveBaseSha(gitTop, base);
   let diffText = "";
@@ -83,7 +101,7 @@ export function computeRepoDiffFingerprint(repoDir, base = "main") {
       encoding: "utf8",
     })
       .split(/\r?\n/)
-      .filter((f) => f && !/^(\.gradle|\.kotlin|\.idea|node_modules|build)\/|\/build\//.test(f))
+      .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f))
       .sort();
     for (const rel of untracked) {
       const abs = path.join(gitTop, rel);
@@ -253,7 +271,7 @@ export function recordReviewVerdict({
   verdict,
   failedIndices = [],
   summary = "",
-  base = "main",
+  base = "",
 }) {
   const role = String(reviewer || "").toLowerCase().trim();
   if (role !== "spec" && role !== "standards") {
@@ -340,7 +358,7 @@ export function verifyFeatureList({
   issueKey = "",
   requireReviewSignoff = false,
   skipSignoffCheck = false,
-  base = "main",
+  base = "",
 } = {}) {
   const paths = resolveFeatureListPaths(repo, issueKey);
   const hasList = fs.existsSync(paths.lockPath) || fs.existsSync(paths.listPath);
@@ -496,7 +514,7 @@ function parseCliArgs(argv) {
     verdict: "",
     failedIndices: "",
     summary: "",
-    base: "main",
+    base: "",
     requireReview: false,
   };
   for (let i = 2; i < argv.length; i++) {

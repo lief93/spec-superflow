@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
 import { runFinalDiffAudit } from "./final-diff-audit.mjs";
+import { getRecordedBaseBranch } from "./jira-fetch.mjs";
 import {
   recallSession,
   recallForPrompt,
@@ -80,7 +81,8 @@ export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
     return { blocked: false };
   }
   const gitTop = getGitTop(repoDir);
-  const diffCheck = await runFinalDiffAudit({ repo: gitTop, base: "main" });
+  const effectiveBase = getRecordedBaseBranch(gitTop) || "main";
+  const diffCheck = await runFinalDiffAudit({ repo: gitTop, base: effectiveBase });
   const dirty = getWorkingTreeDirtyFiles(gitTop);
   const bugRedCommit = verifyBugRedSatisfiedForCommit({ repo: gitTop, changedFiles: dirty });
   // During intermediate `sf-sequence` commits (e.g. Commit 1 scaffold before Commit 2 companion test),

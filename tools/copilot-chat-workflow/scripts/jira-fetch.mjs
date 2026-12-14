@@ -65,6 +65,364 @@ export function computeWorkspaceRunRoot(repoDir) {
   return path.join(baseRuns, `${slug}-${hash}`);
 }
 
+/**
+ * Reads the active ticket run's recorded `baseBranch` from `state.json` (never from `sf-memory`,
+ * because enterprise integration/release branches rotate every sprint/version).
+ */
+export function getRecordedBaseBranch(repoDir, explicitBase = "") {
+  if (explicitBase && String(explicitBase).trim()) {
+    return String(explicitBase).trim();
+  }
+  try {
+    const runRoot = computeWorkspaceRunRoot(repoDir);
+    const stateFile = path.join(runRoot, "state.json");
+    if (fs.existsSync(stateFile)) {
+      const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      if (st?.baseBranch && String(st.baseBranch).trim()) {
+        return String(st.baseBranch).trim();
+      }
+    }
+  } catch {}
+  return "";
+}
+
+function normalizeCandidateBranchName(rawName, remote = "origin") {
+  let s = String(rawName || "").trim();
+  if (!s) return "";
+  if (s.startsWith("refs/heads/")) s = s.slice("refs/heads/".length);
+  else if (s.startsWith(`refs/remotes/${remote}/`)) s = s.slice(`refs/remotes/${remote}/`.length);
+  else if (s.startsWith("refs/remotes/")) {
+    const slash = s.indexOf("/", "refs/remotes/".length);
+    if (slash > 0) s = s.slice(slash + 1);
+  } else if (s.startsWith(`${remote}/`)) {
+    s = s.slice(`${remote}/`.length);
+  }
+  return s === "HEAD" ? "" : s;
+}
+
+function gitRefExists(repoDir, ref) {
+  if (!ref) return false;
+  try {
+    execSync(`git rev-parse --verify --quiet "${ref}"`, {
+      cwd: repoDir,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isTicketWorkBranch(branchName, issueKeys = []) {
+  const b = String(branchName || "").trim();
+  if (!b) return true; // detached HEAD is not a base branch
+  if (/^pr-assets\//i.test(b)) return true;
+  const lower = b.toLowerCase();
+  for (const key of issueKeys) {
+    const k = String(key || "").trim();
+    if (!k || /^LOCAL-\d+$/i.test(k)) continue;
+    if (lower.includes(k.toLowerCase())) return true;
+  }
+  if (
+    /^(?:feat|feature|fix|bugfix|bug|hotfix|chore|task|story|subtask|refactor|test|tests|docs|doc|style|perf|ci|build|wip|pr|draft|spike|exp|tmp|temp|user|users)\//i.test(
+      b
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractExplicitTargetBranchFromPrompt(promptText, repoDir, remote = "origin") {
+  const text = String(promptText || "");
+  if (!text) return "";
+  const patterns = [
+    /(?:合到|合并到|合入|提\s*PR\s*到|PR\s*提(?:到|给)|目标分支\s*(?:是|为|:|：)?|基线分支\s*(?:是|为|:|：)?)\s*[`'"]?([A-Za-z0-9._/-]+)[`'"]?/gi,
+    /\b(?:target\s+branch|base\s+branch|merge\s+(?:into|to)|open\s+(?:a\s+)?PR\s+(?:against|into|to)|PR\s+(?:against|into|to))\s*(?:is|=|:)?\s*[`'"]?([A-Za-z0-9._/-]+)[`'"]?/gi,
+  ];
+  for (const re of patterns) {
+    for (const m of text.matchAll(re)) {
+      const cand = normalizeCandidateBranchName(m[1]?.replace(/[.,;:!?)'"`]+$/, ""), remote);
+      if (!cand) continue;
+      if (
+        gitRefExists(repoDir, `refs/heads/${cand}`) ||
+        gitRefExists(repoDir, `refs/remotes/${remote}/${cand}`)
+      ) {
+        return cand;
+      }
+    }
+  }
+  return "";
+}
+
+function inspectLocalReflogCreationParent(repoDir, curBranch, candidateSet, remote = "origin") {
+  if (!curBranch) return "";
+  try {
+    const branchLogs = execSync(`git reflog show --format="%gs" "refs/heads/${curBranch}"`, {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (branchLogs.length === 0) return "";
+    const oldestEntry = branchLogs[branchLogs.length - 1];
+    const createdMatch = oldestEntry.match(/^branch:\s+Created\s+from\s+(.+)$/i);
+    if (createdMatch) {
+      const rawSrc = createdMatch[1].trim();
+      if (rawSrc !== "HEAD") {
+        const normSrc = normalizeCandidateBranchName(rawSrc, remote);
+        if (!normSrc || normSrc === curBranch) {
+          // Checked out from remote tracking `origin/<curBranch>` (pre-created remotely) -> local reflog does NOT know parent!
+          return "";
+        }
+        return candidateSet.has(normSrc) ? normSrc : "";
+      }
+    }
+
+    // Created from local `HEAD` (`git checkout -b <curBranch>` / `git switch -c <curBranch>`): find earliest transition into `curBranch`
+    const headLogs = execSync(`git reflog show --format="%gs" HEAD -n 200`, {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const escapedCur = curBranch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const moveRe = new RegExp(`^checkout:\\s+moving\\s+from\\s+(\\S+)\\s+to\\s+${escapedCur}$`);
+    for (let i = headLogs.length - 1; i >= 0; i--) {
+      const mm = headLogs[i].match(moveRe);
+      if (mm) {
+        const fromBranch = normalizeCandidateBranchName(mm[1], remote);
+        if (fromBranch && !/^[0-9a-f]{7,40}$/i.test(fromBranch) && candidateSet.has(fromBranch)) {
+          return fromBranch;
+        }
+      }
+    }
+  } catch {}
+  return "";
+}
+
+/**
+ * Strict 3-Tier Enterprise Base-Branch Resolution (Zero `sf-memory` storage):
+ *   1. Conversation / Explicit CLI (`--base <branch>` or explicit prompt instruction like "合到 release/2026.12")
+ *   2. Parent branch from which the feature branch is cut:
+ *      - Starting directly on a non-ticket integration/base branch (`release/*`, `develop`, `main`, etc.)
+ *      - Or a locally pre-created ticket branch whose local reflog creation parent agrees with the commit DAG
+ *   3. Pre-created ticket branch (e.g. created on Jira/GitHub web UI) or detached HEAD with only a bare Jira URL:
+ *      - If repo only has 1 candidate base branch -> auto-select it
+ *      - If repo has >= 2 candidate base branches and parent cannot be proven unambiguously ->
+ *        set `baseBranchDecisionRequired: true` with DAG-ranked `candidateBaseBranches` so Step 1 asks the user!
+ */
+export function resolveBaseBranchForTicket({
+  repoDir,
+  explicitBase = "",
+  promptText = "",
+  issueKeys = [],
+  existingState = null,
+  remote = "origin",
+} = {}) {
+  // Priority 1a: Explicit `--base <branch>` CLI flag
+  const normExplicit = normalizeCandidateBranchName(explicitBase, remote);
+  if (normExplicit) {
+    return {
+      baseBranch: normExplicit,
+      baseBranchSource: "explicit-cli",
+      baseBranchDecisionRequired: false,
+      candidateBaseBranches: [normExplicit],
+    };
+  }
+
+  // Priority 1b: Explicit target branch stated in user prompt / conversation
+  const promptBranch = extractExplicitTargetBranchFromPrompt(promptText, repoDir, remote);
+  if (promptBranch) {
+    return {
+      baseBranch: promptBranch,
+      baseBranchSource: "explicit-prompt",
+      baseBranchDecisionRequired: false,
+      candidateBaseBranches: [promptBranch],
+    };
+  }
+
+  // Preserve already-confirmed `baseBranch` when re-running `jira-fetch.mjs` mid-task for the same ticket
+  if (
+    existingState &&
+    existingState.baseBranch &&
+    existingState.baseBranchDecisionRequired === false &&
+    issueKeys.length > 0
+  ) {
+    const prevKeys = Array.isArray(existingState.issueKeys)
+      ? existingState.issueKeys
+      : existingState.activeIssueKey
+        ? [existingState.activeIssueKey]
+        : [];
+    if (issueKeys.some((k) => prevKeys.includes(k))) {
+      return {
+        baseBranch: existingState.baseBranch,
+        baseBranchSource: existingState.baseBranchSource || "preserved-state",
+        baseBranchDecisionRequired: false,
+        candidateBaseBranches:
+          Array.isArray(existingState.candidateBaseBranches) && existingState.candidateBaseBranches.length > 0
+            ? existingState.candidateBaseBranches
+            : [existingState.baseBranch],
+      };
+    }
+  }
+
+  let curBranch = "";
+  try {
+    curBranch = execSync("git symbolic-ref --quiet --short HEAD", {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {}
+
+  // Priority 2a: Currently checked out on a non-ticket base / integration branch (`release/*`, `develop`, `main`, etc.)
+  if (curBranch && !isTicketWorkBranch(curBranch, issueKeys)) {
+    return {
+      baseBranch: curBranch,
+      baseBranchSource: "starting-branch",
+      baseBranchDecisionRequired: false,
+      candidateBaseBranches: [curBranch],
+    };
+  }
+
+  // Priority 2b & 3: On a pre-created ticket branch (e.g. `feat/PAY-900`) or detached HEAD
+  const candidateMap = new Map(); // shortName -> { name, ref, tipTs }
+  const collectRefs = (prefix, stripRemote = false) => {
+    try {
+      const out = execSync(
+        `git for-each-ref --format="%(refname:short)|%(committerdate:unix)" "${prefix}"`,
+        {
+          cwd: repoDir,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }
+      );
+      for (const line of out.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const [rawRef, tsStr] = line.split("|");
+        const shortName = stripRemote ? normalizeCandidateBranchName(rawRef, remote) : rawRef.trim();
+        if (!shortName || shortName === curBranch) continue;
+        if (isTicketWorkBranch(shortName, issueKeys)) continue;
+        const tipTs = Number(tsStr) || 0;
+        const prev = candidateMap.get(shortName);
+        if (!prev || tipTs >= prev.tipTs) {
+          candidateMap.set(shortName, { name: shortName, ref: rawRef.trim(), tipTs });
+        }
+      }
+    } catch {}
+  };
+
+  collectRefs(`refs/heads`, false);
+  collectRefs(`refs/remotes/${remote}`, true);
+
+  const candidates = [...candidateMap.values()];
+  if (candidates.length === 0) {
+    return {
+      baseBranch: "main",
+      baseBranchSource: "fallback-default",
+      baseBranchDecisionRequired: false,
+      candidateBaseBranches: ["main"],
+    };
+  }
+  if (candidates.length === 1) {
+    return {
+      baseBranch: candidates[0].name,
+      baseBranchSource: "sole-candidate-branch",
+      baseBranchDecisionRequired: false,
+      candidateBaseBranches: [candidates[0].name],
+    };
+  }
+
+  // >= 2 candidate base branches: compute merge-base(HEAD, candidate) and find DAG-maximal ancestor(s)
+  const isAncestor = (anc, desc) => {
+    if (!anc || !desc) return false;
+    if (anc === desc) return true;
+    try {
+      execSync(`git merge-base --is-ancestor "${anc}" "${desc}"`, {
+        cwd: repoDir,
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  for (const c of candidates) {
+    let bestMb = "";
+    for (const refTry of [`refs/remotes/${remote}/${c.name}`, `refs/heads/${c.name}`]) {
+      if (!gitRefExists(repoDir, refTry)) continue;
+      try {
+        const mb = execSync(`git merge-base HEAD "${refTry}"`, {
+          cwd: repoDir,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        if (!bestMb || (mb && mb !== bestMb && isAncestor(bestMb, mb))) {
+          bestMb = mb;
+        }
+      } catch {}
+    }
+    c.mergeBase = bestMb;
+    c.mergeBaseTs = 0;
+    if (bestMb) {
+      try {
+        c.mergeBaseTs =
+          Number(
+            execSync(`git show -s --format=%ct "${bestMb}"`, {
+              cwd: repoDir,
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "ignore"],
+            }).trim()
+          ) || 0;
+      } catch {}
+    }
+  }
+
+  const maximalCandidates = candidates.filter((c) => {
+    if (!c.mergeBase) return false;
+    return !candidates.some(
+      (other) => other.name !== c.name && other.mergeBase && other.mergeBase !== c.mergeBase && isAncestor(c.mergeBase, other.mergeBase)
+    );
+  });
+  const maximalSet = new Set((maximalCandidates.length > 0 ? maximalCandidates : candidates).map((c) => c.name));
+  const candidateSet = new Set(candidates.map((c) => c.name));
+  const reflogParent = inspectLocalReflogCreationParent(repoDir, curBranch, candidateSet, remote);
+
+  const ranked = [...candidates].sort((a, b) => {
+    const aMax = maximalSet.has(a.name) ? 1 : 0;
+    const bMax = maximalSet.has(b.name) ? 1 : 0;
+    if (aMax !== bMax) return bMax - aMax;
+    if (a.name === reflogParent) return -1;
+    if (b.name === reflogParent) return 1;
+    if (a.mergeBaseTs !== b.mergeBaseTs) return b.mergeBaseTs - a.mergeBaseTs;
+    return b.tipTs - a.tipTs;
+  });
+  const rankedNames = ranked.map((c) => c.name);
+
+  // Auto-resolve ONLY when on a local branch whose explicit reflog creation parent is a valid maximal DAG ancestor!
+  if (curBranch && reflogParent && maximalSet.has(reflogParent)) {
+    return {
+      baseBranch: reflogParent,
+      baseBranchSource: "precreated-branch-parent",
+      baseBranchDecisionRequired: false,
+      candidateBaseBranches: rankedNames,
+    };
+  }
+
+  return {
+    baseBranch: rankedNames[0],
+    baseBranchSource: "ambiguous-candidates",
+    baseBranchDecisionRequired: true,
+    candidateBaseBranches: rankedNames,
+  };
+}
+
 function extractJiraBrowseUrl(input, key, baseUrl = "") {
   if (key) {
     const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -674,11 +1032,16 @@ export function advanceBatchQueue({ repo = process.cwd(), baseBranch = "" } = {}
 
   syncBugRedStateForTicket(repo, /bug/i.test(nextTicket?.issueType || ""));
 
+  const resolvedBase = baseBranch || queueObj.baseBranch || "main";
   const nextState = {
     activeIssueKey: nextKey,
     activePhase: "SCOUTING",
     deliveryMode: "separate",
     batchProgress: `${nextIndex + 1}/${queueObj.queue.length}`,
+    baseBranch: resolvedBase,
+    baseBranchSource: queueObj.baseBranchSource || "batch-queue",
+    baseBranchDecisionRequired: false,
+    candidateBaseBranches: [resolvedBase],
     issueDir: nextIssueDir,
     updatedAt: new Date().toISOString(),
   };
@@ -690,6 +1053,7 @@ export function advanceBatchQueue({ repo = process.cwd(), baseBranch = "" } = {}
     previousIssueKey: currentKey,
     activeIssueKey: nextKey,
     batchProgress: nextState.batchProgress,
+    baseBranch: resolvedBase,
     remainingIssues: queueObj.queue.slice(nextIndex),
     checkedOutBranch: checkedOutBranch || null,
     issueDir: nextIssueDir,
@@ -764,6 +1128,19 @@ async function main() {
   const modeInfo = inferDeliveryMode(args.deliveryMode, tickets, combinedInputText);
   const stateFile = path.join(runRoot, "state.json");
   const queueFile = path.join(runRoot, "batch-queue.json");
+  let existingState = null;
+  if (fs.existsSync(stateFile)) {
+    try {
+      existingState = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    } catch {}
+  }
+  const baseInfo = resolveBaseBranchForTicket({
+    repoDir: args.repo,
+    explicitBase: args.baseBranch,
+    promptText: combinedInputText,
+    issueKeys: tickets.map((t) => t.issueKey),
+    existingState,
+  });
 
   // Always write each individual ticket's context folder so switching between combined & separate is instant
   for (const t of tickets) {
@@ -801,36 +1178,38 @@ async function main() {
 
   if (modeInfo.mode === "separate" && tickets.length > 1) {
     let baseCommitSha = "";
-    let detectedBaseBranch = args.baseBranch || "";
+    const detectedBaseBranch = baseInfo.baseBranch || "main";
     try {
-      baseCommitSha = execSync("git rev-parse HEAD", {
+      const startRef =
+        gitRefExists(args.repo, `refs/remotes/origin/${detectedBaseBranch}`)
+          ? `refs/remotes/origin/${detectedBaseBranch}`
+          : gitRefExists(args.repo, `refs/heads/${detectedBaseBranch}`)
+            ? `refs/heads/${detectedBaseBranch}`
+            : "HEAD";
+      baseCommitSha = execSync(`git rev-parse "${startRef}"`, {
         cwd: args.repo,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       }).trim();
-      if (!detectedBaseBranch) {
-        detectedBaseBranch = execSync("git symbolic-ref --short HEAD", {
-          cwd: args.repo,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim();
-      }
     } catch {}
 
     const first = tickets[0];
-    // Pre-cut isolated branch for Ticket #1 off clean trunk so `main` never moves!
-    try {
-      const dirty = execSync("git status --porcelain --untracked-files=no", { cwd: args.repo, encoding: "utf8" }).trim();
-      if (!dirty && baseCommitSha) {
-        const prefix = /bug/i.test(first.issueType || "") ? "fix" : "feat";
-        const firstBranch = `${prefix}/${first.issueKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}`;
-        execSync(`git checkout -B "${firstBranch}" "${baseCommitSha}"`, { cwd: args.repo, stdio: "ignore" });
-      }
-    } catch {}
+    // Pre-cut isolated branch for Ticket #1 off clean base ONLY when baseBranch is unambiguous!
+    if (!baseInfo.baseBranchDecisionRequired) {
+      try {
+        const dirty = execSync("git status --porcelain --untracked-files=no", { cwd: args.repo, encoding: "utf8" }).trim();
+        if (!dirty && baseCommitSha) {
+          const prefix = /bug/i.test(first.issueType || "") ? "fix" : "feat";
+          const firstBranch = `${prefix}/${first.issueKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}`;
+          execSync(`git checkout -B "${firstBranch}" "${baseCommitSha}"`, { cwd: args.repo, stdio: "ignore" });
+        }
+      } catch {}
+    }
 
     const queueObj = {
       deliveryMode: "separate",
-      baseBranch: detectedBaseBranch || "main",
+      baseBranch: detectedBaseBranch,
+      baseBranchSource: baseInfo.baseBranchSource,
       baseCommitSha,
       queue: tickets.map((t) => t.issueKey),
       completed: [],
@@ -847,6 +1226,10 @@ async function main() {
       activePhase: "SCOUTING",
       deliveryMode: "separate",
       batchProgress: `1/${tickets.length}`,
+      baseBranch: detectedBaseBranch,
+      baseBranchSource: baseInfo.baseBranchSource,
+      baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
+      candidateBaseBranches: baseInfo.candidateBaseBranches,
       issueDir: firstDir,
       updatedAt: new Date().toISOString(),
     };
@@ -859,6 +1242,10 @@ async function main() {
           deliveryMode: "separate",
           deliveryModeReason: modeInfo.reason,
           deliveryModeDecisionRequired: false,
+          baseBranch: detectedBaseBranch,
+          baseBranchSource: baseInfo.baseBranchSource,
+          baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
+          candidateBaseBranches: baseInfo.candidateBaseBranches,
           figmaScreenResolutionRequired: Boolean(first.figmaScreenResolutionRequired),
           figmaBlockerReason: first.figmaBlockerReason || undefined,
           totalTickets: tickets.length,
@@ -896,6 +1283,10 @@ async function main() {
     issueKeys: activePayload.issueKeys,
     activePhase: "SCOUTING",
     deliveryMode: modeInfo.mode,
+    baseBranch: baseInfo.baseBranch,
+    baseBranchSource: baseInfo.baseBranchSource,
+    baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
+    candidateBaseBranches: baseInfo.candidateBaseBranches,
     issueDir: primaryDir,
     updatedAt: new Date().toISOString(),
   };
@@ -908,6 +1299,10 @@ async function main() {
         deliveryMode: modeInfo.mode,
         deliveryModeReason: modeInfo.reason,
         deliveryModeDecisionRequired: modeInfo.decisionRequired,
+        baseBranch: baseInfo.baseBranch,
+        baseBranchSource: baseInfo.baseBranchSource,
+        baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
+        candidateBaseBranches: baseInfo.candidateBaseBranches,
         figmaScreenResolutionRequired: Boolean(activePayload.figmaScreenResolutionRequired),
         figmaBlockerReason: activePayload.figmaBlockerReason || undefined,
         totalTickets: tickets.length,

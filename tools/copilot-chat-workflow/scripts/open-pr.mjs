@@ -79,6 +79,8 @@ function parseArgs(argv) {
     else if (a === "--draft") args.draft = true;
     else if (a === "--ready") args.draft = false;
     else if (a === "--dry-run") args.dryRun = true;
+    else if (a === "--allow-behind-base") args.allowBehindBase = true;
+    else if (a === "--fetch-upstream") args.fetchUpstream = true;
   }
   return args;
 }
@@ -92,8 +94,23 @@ function getGitTop(repoDir) {
   return fs.existsSync(top) ? fs.realpathSync(top) : top;
 }
 
-function detectBaseBranch(gitTop, remote, explicitBase) {
-  if (explicitBase) return explicitBase;
+function stripRemotePrefix(branchName, remote = "origin") {
+  let s = String(branchName || "").trim();
+  if (!s) return "";
+  if (s.startsWith(`refs/remotes/${remote}/`)) return s.slice(`refs/remotes/${remote}/`.length);
+  if (s.startsWith("refs/heads/")) return s.slice("refs/heads/".length);
+  if (s.startsWith(`${remote}/`)) return s.slice(`${remote}/`.length);
+  return s;
+}
+
+function detectBaseBranch(gitTop, remote, explicitBase, ticketCtx = null) {
+  if (explicitBase) return stripRemotePrefix(explicitBase, remote);
+  if (ticketCtx?.state?.baseBranch) {
+    return stripRemotePrefix(ticketCtx.state.baseBranch, remote);
+  }
+  if (ticketCtx?.batchQueue?.baseBranch) {
+    return stripRemotePrefix(ticketCtx.batchQueue.baseBranch, remote);
+  }
   try {
     const sym = execSync(`git symbolic-ref refs/remotes/${remote}/HEAD`, {
       cwd: gitTop,
@@ -383,9 +400,16 @@ export function buildStructuredPrBody({
 }
 
 export function ensureFeatureBranch(gitTop, baseBranch, preferredBranch, ticketCtx) {
-  const curBranch = execSync("git symbolic-ref --short HEAD", { cwd: gitTop, encoding: "utf8" }).trim();
+  let curBranch = "";
+  try {
+    curBranch = execSync("git symbolic-ref --quiet --short HEAD", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {}
   const protectedBranches = new Set([baseBranch, "main", "master", "develop", "trunk"]);
-  if (!protectedBranches.has(curBranch)) return curBranch;
+  if (curBranch && !protectedBranches.has(curBranch)) return curBranch;
 
   let nextBranch = preferredBranch;
   if (!nextBranch) {
@@ -518,10 +542,130 @@ function refExists(gitTop, ref) {
   }
 }
 
+/**
+ * Fetches `<remote>/<baseBranch>` (when requested) and inspects whether `<remote>/<baseBranch>`
+ * has moved ahead of `HEAD`, plus performs a zero-mutation in-memory merge conflict probe
+ * (`git merge-tree`) so conflicts are caught and resolved cleanly before pushing a PR.
+ */
+export function inspectUpstreamBaseSync(gitTop, remoteName, baseBranch, { shouldFetch = false } = {}) {
+  const upstreamRef = `${remoteName}/${baseBranch}`;
+  if (shouldFetch) {
+    try {
+      execSync(`git fetch "${remoteName}" "${baseBranch}"`, {
+        cwd: gitTop,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch {}
+  }
+  if (!refExists(gitTop, upstreamRef)) {
+    return { checked: false, upstreamRef, behindCount: 0, hasConflict: false, conflictedFiles: [] };
+  }
+
+  let behindCount = 0;
+  try {
+    behindCount =
+      Number(
+        execSync(`git rev-list --count HEAD.."${upstreamRef}"`, {
+          cwd: gitTop,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim()
+      ) || 0;
+  } catch {}
+
+  if (behindCount === 0) {
+    return { checked: true, upstreamRef, behindCount: 0, hasConflict: false, conflictedFiles: [] };
+  }
+
+  let hasConflict = false;
+  const conflictedFiles = [];
+  const modern = spawnSync("git", ["merge-tree", "--write-tree", "HEAD", upstreamRef], {
+    cwd: gitTop,
+    env: { ...process.env, LC_ALL: "C" },
+    encoding: "utf8",
+  });
+  const combinedOut = `${modern.stdout || ""}\n${modern.stderr || ""}`;
+  if (!/unknown option [`'"]?--write-tree/i.test(combinedOut)) {
+    if (modern.status !== 0) {
+      hasConflict = true;
+      for (const m of (modern.stdout || "").matchAll(/^[0-7]{6}\s+[0-9a-f]+\s+[123]\t(.+)$/gm)) {
+        const f = m[1].trim();
+        if (f && !conflictedFiles.includes(f)) conflictedFiles.push(f);
+      }
+      for (const m of combinedOut.matchAll(/^CONFLICT \([^)]+\): .*? in (.+)$/gm)) {
+        const f = m[1].trim();
+        if (f && !conflictedFiles.includes(f)) conflictedFiles.push(f);
+      }
+    }
+  } else {
+    try {
+      const mb = execSync(`git merge-base HEAD "${upstreamRef}"`, {
+        cwd: gitTop,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      const legacy = spawnSync("git", ["merge-tree", mb, "HEAD", upstreamRef], {
+        cwd: gitTop,
+        encoding: "utf8",
+      });
+      if ((legacy.stdout || "").includes("<<<<<<< ")) {
+        hasConflict = true;
+      }
+    } catch {}
+  }
+
+  return {
+    checked: true,
+    upstreamRef,
+    behindCount,
+    hasConflict,
+    conflictedFiles,
+  };
+}
+
 export async function publishPullRequest(opts) {
   const gitTop = getGitTop(opts.repo);
   const remoteName = opts.remote || "origin";
-  const baseBranch = detectBaseBranch(gitTop, remoteName, opts.base);
+  const ticketCtx = loadActiveTicketContext(gitTop);
+
+  // 0a. Block PR creation if target base branch was flagged ambiguous in Step 1 and never confirmed!
+  if (!opts.base && ticketCtx?.state?.baseBranchDecisionRequired === true) {
+    const candidates = ticketCtx.state.candidateBaseBranches || [];
+    return {
+      ok: false,
+      stage: "BASE_BRANCH_CONFIRMATION_REQUIRED",
+      candidateBaseBranches: candidates,
+      error:
+        `Target base branch is ambiguous (${candidates.join(", ") || "multiple integration branches"}). ` +
+        `Confirm the target branch with the user and run 'jira-fetch.mjs --base <branch>' (or pass '--base <branch>' to open-pr.mjs).`,
+    };
+  }
+
+  const baseBranch = detectBaseBranch(gitTop, remoteName, opts.base, ticketCtx);
+
+  // 0b. Pre-PR Upstream Sync & Conflict Gate: ensure `<remote>/<baseBranch>` has no unmerged or conflicting commits
+  if (!opts.allowBehindBase) {
+    const syncInfo = inspectUpstreamBaseSync(gitTop, remoteName, baseBranch, {
+      shouldFetch: !opts.dryRun || Boolean(opts.fetchUpstream),
+    });
+    if (syncInfo.behindCount > 0) {
+      const conflictTail =
+        syncInfo.conflictedFiles.length > 0 ? ` (${syncInfo.conflictedFiles.join(", ")})` : "";
+      return {
+        ok: false,
+        stage: syncInfo.hasConflict ? "UPSTREAM_CONFLICT_DETECTED" : "UPSTREAM_SYNC_REQUIRED",
+        baseBranch,
+        upstreamRef: syncInfo.upstreamRef,
+        behindCount: syncInfo.behindCount,
+        hasConflict: syncInfo.hasConflict,
+        conflictedFiles: syncInfo.conflictedFiles,
+        error: syncInfo.hasConflict
+          ? `Upstream '${syncInfo.upstreamRef}' moved ahead by ${syncInfo.behindCount} commit(s) and CONFLICTS with HEAD${conflictTail}. Merge '${syncInfo.upstreamRef}' using the 'sf-conflict' skill, re-run build/tests & 'sf-review' signoff, then re-run open-pr.mjs.`
+          : `Upstream '${syncInfo.upstreamRef}' moved ahead by ${syncInfo.behindCount} commit(s). Merge '${syncInfo.upstreamRef}' into your branch, verify build/tests & 'sf-review' signoff on the merged tree, then re-run open-pr.mjs.`,
+      };
+    }
+  }
+
   const compareRef = refExists(gitTop, `${remoteName}/${baseBranch}`) ? `${remoteName}/${baseBranch}` : baseBranch;
 
   // 1. Mandatory pre-push static gate (`final-diff-audit.mjs`)
@@ -554,8 +698,7 @@ export async function publishPullRequest(opts) {
     };
   }
 
-  // 3. Ensure we are on a feature branch (never push directly to main/master)
-  const ticketCtx = loadActiveTicketContext(gitTop);
+  // 3. Ensure we are on a feature branch (never push directly to baseBranch/main/master)
   const headBranch = ensureFeatureBranch(gitTop, baseBranch, opts.branch, ticketCtx);
 
   // 4. Resolve GitHub remote

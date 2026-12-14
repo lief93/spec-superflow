@@ -931,14 +931,50 @@ export function recallForCompaction({ repo = process.cwd() } = {}) {
   return { count: topics.length, context: lines.join("\n") };
 }
 
+function readRecordedRunBaseBranch(gitTop) {
+  try {
+    const resolvedTop = fs.existsSync(gitTop) ? fs.realpathSync(gitTop) : gitTop;
+    const hash = crypto.createHash("sha1").update(resolvedTop).digest("hex").slice(0, 10);
+    const slug = path.basename(resolvedTop).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const baseRuns =
+      process.env.AGENT_WORKFLOW_RUNS_DIR ||
+      (process.env.AGENT_WORKFLOW_HOME
+        ? path.join(path.resolve(process.env.AGENT_WORKFLOW_HOME), "runs")
+        : path.join(os.homedir(), ".agent-workflow", "runs"));
+    const stateFile = path.join(baseRuns, `${slug}-${hash}`, "state.json");
+    if (fs.existsSync(stateFile)) {
+      const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      if (st?.baseBranch && String(st.baseBranch).trim()) {
+        return String(st.baseBranch).trim();
+      }
+    }
+  } catch {}
+  return "";
+}
+
 function getChangedFilesAgainstBase(gitTop, base = "main") {
   let baseSha = "HEAD";
-  for (const ref of [base, "origin/main", "main", "master", "HEAD~1", "HEAD"]) {
+  const isDirectRef =
+    !base ||
+    base === "HEAD" ||
+    base.startsWith("HEAD~") ||
+    base.startsWith("HEAD^") ||
+    base.startsWith("refs/") ||
+    base.startsWith("origin/") ||
+    /^[0-9a-f]{7,40}$/i.test(base);
+  const primary = !base
+    ? []
+    : isDirectRef
+      ? base.startsWith("origin/")
+        ? [base, base.slice("origin/".length)]
+        : [base]
+      : [`origin/${base}`, base];
+  for (const ref of [...primary, "origin/main", "main", "master", "HEAD~1", "HEAD"]) {
     if (!ref) continue;
     try {
-      execSync(`git rev-parse --verify ${ref}`, { cwd: gitTop, stdio: "ignore" });
+      execSync(`git rev-parse --verify "${ref}"`, { cwd: gitTop, stdio: "ignore" });
       try {
-        baseSha = execSync(`git merge-base ${ref} HEAD`, {
+        baseSha = execSync(`git merge-base "${ref}" HEAD`, {
           cwd: gitTop,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
@@ -978,7 +1014,7 @@ function getChangedFilesAgainstBase(gitTop, base = "main") {
 /**
  * Timing 5: Deterministic Diff Audit against `block-write` & `require-companion` rules.
  */
-export function auditDiffAgainstMemory({ repo = process.cwd(), base = "main", changedFiles = null } = {}) {
+export function auditDiffAgainstMemory({ repo = process.cwd(), base = "", changedFiles = null } = {}) {
   const gitTop = getGitTopOrNull(repo);
   if (!gitTop) return { ok: true, violations: [], checkedRules: 0 };
 
@@ -990,7 +1026,8 @@ export function auditDiffAgainstMemory({ repo = process.cwd(), base = "main", ch
     return { ok: true, violations: [], checkedRules: 0 };
   }
 
-  const files = Array.isArray(changedFiles) ? changedFiles : getChangedFilesAgainstBase(gitTop, base);
+  const effectiveBase = (base && String(base).trim()) || readRecordedRunBaseBranch(gitTop) || "main";
+  const files = Array.isArray(changedFiles) ? changedFiles : getChangedFilesAgainstBase(gitTop, effectiveBase);
   if (files.length === 0) {
     return { ok: true, violations: [], checkedRules: enforceable.length };
   }

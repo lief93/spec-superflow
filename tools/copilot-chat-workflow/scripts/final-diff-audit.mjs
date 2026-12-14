@@ -19,9 +19,10 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 import { isTestFile } from "./file-classify.mjs";
 import { auditDiffAgainstMemory } from "./memory-engine.mjs";
+import { getRecordedBaseBranch } from "./jira-fetch.mjs";
 
 function parseArgs(argv) {
-  const args = { repo: process.cwd(), base: "main" };
+  const args = { repo: process.cwd(), base: "" };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--repo" && argv[i + 1]) args.repo = path.resolve(argv[++i]);
@@ -39,12 +40,29 @@ function getGitTop(repoDir) {
   return fs.existsSync(top) ? fs.realpathSync(top) : top;
 }
 
+function expandBaseCandidates(requested) {
+  if (!requested) return ["origin/main", "main", "origin/master", "master", "HEAD~1", "HEAD"];
+  const isDirectRef =
+    requested === "HEAD" ||
+    requested.startsWith("HEAD~") ||
+    requested.startsWith("HEAD^") ||
+    requested.startsWith("refs/") ||
+    requested.startsWith("origin/") ||
+    /^[0-9a-f]{7,40}$/i.test(requested);
+  const primary = isDirectRef
+    ? requested.startsWith("origin/")
+      ? [requested, requested.slice("origin/".length)]
+      : [requested]
+    : [`origin/${requested}`, requested];
+  return [...primary, "origin/main", "main", "origin/master", "master", "HEAD~1", "HEAD"];
+}
+
 function resolveBase(gitTop, requested) {
-  for (const cand of [requested, "origin/main", "main", "origin/master", "master", "HEAD~1", "HEAD"]) {
+  for (const cand of expandBaseCandidates(requested)) {
     if (!cand) continue;
     try {
       execSync(`git rev-parse --verify "${cand}"`, { cwd: gitTop, stdio: "ignore" });
-      if (cand === "HEAD" || cand === "HEAD~1") {
+      if (cand === "HEAD" || cand.startsWith("HEAD~") || cand.startsWith("HEAD^")) {
         return execSync(`git rev-parse "${cand}"`, { cwd: gitTop, encoding: "utf8" }).trim();
       }
       try {
@@ -61,9 +79,10 @@ function resolveBase(gitTop, requested) {
   return "HEAD";
 }
 
-export async function runFinalDiffAudit({ repo, base = "main" }) {
+export async function runFinalDiffAudit({ repo, base = "" }) {
   const gitTop = getGitTop(repo);
-  const baseSha = resolveBase(gitTop, base);
+  const effectiveBase = getRecordedBaseBranch(gitTop, base) || "main";
+  const baseSha = resolveBase(gitTop, effectiveBase);
 
   const diffNames = execSync(`git diff --name-only ${baseSha} --`, { cwd: gitTop, encoding: "utf8" })
     .split(/\r?\n/)
@@ -142,7 +161,7 @@ export async function runFinalDiffAudit({ repo, base = "main" }) {
   }
 
   // 3. Project Memory Rule Enforcement (`block-write` & `require-companion`)
-  const memAudit = auditDiffAgainstMemory({ repo: gitTop, base, changedFiles });
+  const memAudit = auditDiffAgainstMemory({ repo: gitTop, base: effectiveBase, changedFiles });
   if (!memAudit.ok) {
     for (const v of memAudit.violations) {
       hardFailures.push(v);
@@ -151,6 +170,7 @@ export async function runFinalDiffAudit({ repo, base = "main" }) {
 
   return {
     ok: hardFailures.length === 0,
+    baseBranch: effectiveBase,
     baseSha,
     changedFilesCount: changedFiles.length,
     memoryRulesChecked: memAudit.checkedRules,
