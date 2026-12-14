@@ -87,6 +87,12 @@ function ensureVsCodeSettings() {
       : {}),
     "~/.copilot/agents": true,
   };
+  obj["chat.hookFilesLocations"] = {
+    ...(typeof obj["chat.hookFilesLocations"] === "object" && obj["chat.hookFilesLocations"] !== null
+      ? obj["chat.hookFilesLocations"]
+      : {}),
+    "~/.copilot/hooks": true,
+  };
   fs.writeFileSync(settingsPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
   return { updated: true, settingsPath };
 }
