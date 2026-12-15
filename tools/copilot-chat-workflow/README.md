@@ -52,4 +52,4 @@ export GITHUB_TOKEN="your-ghe-pat-token"
   3. Paste a Jira URL (if `JIRA_TOKEN` is set) or paste the Jira key + description + comments.
 - **OpenCode CLI:**
   1. Open `opencode` inside your target business repository (`~/.config/opencode/plugins/enterprise-workflow.js` and `~/.config/opencode/skills/spec-superflow` are auto-loaded).
-  2. Prompt: `使用 spec-superflow 完成以下需求：<Jira URL 或工单全文>`.
+  2. Prompt: `Use spec-superflow to implement this ticket: <Jira URL or ticket text>`.

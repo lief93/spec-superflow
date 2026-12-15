@@ -32,7 +32,7 @@ Whenever the developer states or corrects a durable project convention — even 
      --enforcement block-write \
      --paths "**/res/values*/strings.xml" \
      --command "./scripts/sync_confluence_strings.sh" \
-     --keywords "strings.xml,string,文案,字符,多语言,confluence" \
+     --keywords "strings.xml,string,copy,i18n,localization,confluence" \
      --body "Business copy lives on Confluence. Never manually edit strings.xml; run ./scripts/sync_confluence_strings.sh to pull updated keys."
    ```
 
@@ -47,7 +47,7 @@ Whenever the developer states or corrects a durable project convention — even 
      --paths "**/*Screen.kt" \
      --companion "**/*Test.kt" \
      --command "./gradlew testDebugUnitTest" \
-     --keywords "screen,compose,uitest,测试" \
+     --keywords "screen,compose,uitest,test" \
      --body "Any modification to a Compose *Screen.kt file must include or update a matching *Test.kt verification."
    ```
 
@@ -60,7 +60,7 @@ Whenever the developer states or corrects a durable project convention — even 
      --title "Use MaterialTheme/AppTheme tokens instead of hardcoded Color(0x...)" \
      --enforcement advise \
      --paths "**/ui/**/*.kt,**/*Screen.kt" \
-     --keywords "color,theme,ui,compose,颜色,主题" \
+     --keywords "color,theme,ui,compose,tokens" \
      --body "Do not hardcode hex Color(0x...) or raw dp spacing in Screen composables; use the project's theme tokens."
    ```
 
