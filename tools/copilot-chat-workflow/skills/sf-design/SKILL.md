@@ -15,6 +15,7 @@ Apply when sizing a diff, refactoring, or tempted to add abstractions, override 
 
 - **Consolidate decisions.** Do not repeat the same choice in several places or fork parallel copies of an authoritative config, schema, or file. Put the decision behind **one source of truth** and pass the result cleanly.
 - **Minimize the diff.** Make the smallest change that solves the problem. Fewer lines beat "elegant" boilerplate, unrequested override pipelines, or speculative indirection.
+- **No speculative flags or fence-widening on shared base code.** Design for requested usage, not speculative edge cases: add no unrequested validators, compatibility switches, or per-caller boolean flags onto shared repository helpers/infrastructure. If shared base code has a pre-existing limitation outside the ticket's scope that sibling callers already live with, reuse the existing convention as-is and report the pre-existing base observation in one line rather than widening the fence.
 
 ## Glossary
 

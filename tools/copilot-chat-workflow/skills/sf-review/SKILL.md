@@ -20,10 +20,10 @@ Resolve `<fixed-point>` from the user's request, or `state.baseBranch` (`origin/
 - `git diff <fixed-point>...HEAD` (plus `git diff` if uncommitted edits exist) and `git log <fixed-point>..HEAD --oneline`
 - `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo . --base <fixed-point>`
 
-### 2. Identify the Spec source
+### 2. Identify the Spec source (Originating Ticket / Prompt is the Sole Authority)
 
 Look for the originating spec in this order:
-1. Active external workflow run: `node ~/.agent-workflow/scripts/feature-list.mjs --mode=show --repo .` (loads raw `jiraContext` including all chronological comments + `feature_list.json` items `#1..#N` and their `steps`).
+1. Active external workflow run: `node ~/.agent-workflow/scripts/feature-list.mjs --mode=show --repo .` — **the raw `jiraContext` (summary, description, and chronological comments) plus the user's prompt and linked external specs are the sole authoritative Spec.** `feature_list.json` (`#1..#N`) is strictly an execution progress tracker derived from that spec; self-authored `feature_list.json` steps **never** authorize or require extra technical behavior absent from the originating ticket/prompt.
 2. A ticket/spec path or text passed by the user, or issue references in commit messages.
 3. Any spec document referenced by the user. If none exists in a standalone ad-hoc review, ask the user or skip the Spec axis and note "no spec available".
 
@@ -57,10 +57,10 @@ Send a single turn spawning **two parallel read-only sub-agents**:
 
 #### Spec Sub-Agent Brief
 - Inspect `git diff <fixed-point>...HEAD` (and working tree diff), `final-diff-audit.mjs` output (`legacyDeletionWarnings`), and `feature-list.mjs --mode=show --repo .` (or user spec).
-- Audit:
-  1. **(a) Missing or partial requirements:** Check every requirement / `feature_list.json` item (`#1..#N`), its `steps`, and raw Jira + chronological comments line-by-line against real execution paths, async/lifecycle ordering, and boundary/empty/error handling (never trust self-reported `"passes": true`!). Whenever a touched module has a runnable local unit-test path in the repository, verify that **all key requirement branches, boundary conditions, and error/guard paths**—not just a single happy-path case—are exercised by behavioral tests against the real code.
-  2. **(b) Unrequested behavior & over-engineering (`Scope Creep` → automatic `FAIL`):** Flag any behavior, extra abstraction or override pipeline, signal threading, or parallel duplicated config/source file in the diff that the spec never asked for (`Laziness Protocol` / single source of truth violation).
-  3. **(c) Wrong implementation & Chesterton's Fence (`FAIL`):** Flag requirements that look implemented on the surface but behave wrongly in runtime/edge cases, plus any unrequested deletion of **out-of-scope** legacy null checks, `try/catch`, fallback guards, or legacy comments, reformatting untouched code, or breaking callers unnecessarily (whereas cleanly removing **in-scope** dead branches/comments superseded by the ticket's new logic after checking `sf-why` is valid `Subtract Before You Add` and preferred over stacking dead parallel branches).
+- Audit (**quote the originating Jira / user spec line for every finding**; hold or block only for a defect introduced by this diff or a missing requirement explicitly asked for by the spec, and **report any pre-existing limitation in shared base code in one non-blocking line**):
+  1. **(a) Missing or partial requirements (`Quote the spec line`):** Requirements the originating Jira / user spec (including chronological comments) asked for that are missing or partial, plus multi-branch behavioral unit-test coverage for those requested requirements where locally runnable. **Never** fail a change for an unstated technical wish, speculative edge-case gold-plating, or a pre-existing limitation in shared base infrastructure that existing sibling callers already use.
+  2. **(b) Unrequested behavior & over-engineering (`Scope Creep` → automatic `FAIL`):** Any behavior in the diff that the originating spec didn't ask for—including opportunistic refactors or per-caller boolean flags added to shared base infrastructure, unrequested override pipelines, extra abstraction layers, parallel duplicated config/source files, or code written only to satisfy a self-invented `feature_list.json` item absent from the originating ticket (if `feature_list.json` contained a self-invented item, instruct the Coordinator to revert the unrequested code and re-run `feature-list.mjs --mode=init` trimmed strictly to the originating spec).
+  3. **(c) Wrong implementation & Chesterton's Fence (`FAIL`):** Requirements the spec asked for that look implemented but behave wrongly, plus any unrequested deletion of **out-of-scope** legacy null checks, `try/catch`, fallback guards, or legacy comments, reformatting untouched code, or breaking callers unnecessarily (whereas cleanly removing **in-scope** dead branches/comments superseded by the ticket's new logic after checking `sf-why` is valid `Subtract Before You Add`).
 - If an active `feature_list.json` run exists (`feature-list.mjs --mode=show` returned `ok: true`), execute the binding signoff command before returning (which automatically revokes `"passes": false` on any `--failed-indices`):
   ```bash
   node ~/.agent-workflow/scripts/feature-list.mjs --mode=review --repo . --reviewer spec --verdict PASS|FAIL [--failed-indices 1,3] --summary "<1-line reason>"
