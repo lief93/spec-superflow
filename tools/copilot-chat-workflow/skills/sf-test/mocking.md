@@ -47,15 +47,14 @@ const api = {
   createOrder: (data) => fetch('/orders', { method: 'POST', body: data }),
 };
 
-// BAD: Generic catch-all or piggybacking unrelated data onto another endpoint's mock
+// BAD: Mocking requires conditional logic inside the mock
 const api = {
   fetch: (endpoint, options) => fetch(endpoint, options),
 };
 ```
 
-The per-operation SDK/Port approach means:
-- Each operation and mock returns **one specific, cohesive shape**
-- Existing endpoints' wire DTOs and mock fixtures are never polluted with unrelated feature data
-- No conditional branching inside test/mock setup
-- Clear visibility into which external operations a feature or test exercises
-- Type safety per operation/endpoint
+The SDK approach means:
+- Each mock returns one specific shape
+- No conditional logic in test setup
+- Easier to see which endpoints a test exercises
+- Type safety per endpoint

@@ -1,6 +1,6 @@
 ---
 name: sf-design
-description: "Sketch types, signatures, and deep module structure before coding ('architect this', 'design this'). Combines Matt Pocock's codebase-design (Deep Modules, Seams, Ports & Adapters, Design It Twice) with pstack's architect, Model the Domain, Boundary Discipline, and Type System Discipline."
+description: "Sketch types, signatures, and deep module structure before coding ('architect this', 'design this'). Combines Matt Pocock's codebase-design (Deep Modules, Seams, Ports & Adapters, Design It Twice) with pstack's Laziness Protocol, architect, Model the Domain, Boundary Discipline, and Type System Discipline."
 ---
 
 # Architect & Codebase Design (`sf-design`)
@@ -8,6 +8,13 @@ description: "Sketch types, signatures, and deep module structure before coding 
 Before writing code, trace every system the change touches, then sketch **two different shapes** for it (types, signatures, module seams) and pick the one where each piece of state has one owner, each task has one way to do it, and callers need to know least. Redesign instead of patching if workarounds repeat.
 
 Design **deep modules**: a lot of behaviour behind a small interface, placed at a clean seam, testable through that interface. Use this language and these principles wherever code is being designed or restructured. The aim is leverage for callers, locality for maintainers, and testability for everyone.
+
+## Laziness Protocol (Apply First)
+
+Apply when sizing a diff, refactoring, or tempted to add abstractions, override layers, or signal threading. Bias toward deletion and the smallest change that solves the problem:
+
+- **Consolidate decisions.** Do not repeat the same choice in several places or fork parallel copies of an authoritative config, schema, or file. Put the decision behind **one source of truth** and pass the result cleanly.
+- **Minimize the diff.** Make the smallest change that solves the problem. Fewer lines beat "elegant" boilerplate, unrequested override pipelines, or speculative indirection.
 
 ## Glossary
 
@@ -80,12 +87,12 @@ Validate, narrow types, and handle errors where data crosses a system boundary (
 
 Two tests: *Is this data crossing a boundary right now?* If not, the validation is redundant. *Can this be a pure function the shell just calls?* If yes, extract it.
 
-### 3. Type System Discipline & Authoritative External Schemas
+### 3. Type System Discipline
 Make the compiler reject impossible states, mismatched primitives, and unhandled variants:
 
 - **Brand semantic primitives.** If two arguments share a primitive type but mean different things, give each its own type. Validate once at creation.
-- **External data is untyped until parsed.** JSON, RPC payloads, CLI args, config, environment variables, and database rows go through a parse/mapping function at the boundary that returns the typed domain model.
-- **Derive types from authoritative schemas.** When an external API or schema owns a wire shape, keep its transport DTO faithful to that authoritative schema — never silently fabricate unverified fields onto an existing endpoint's DTO to carry unrelated domain state.
+- **External data is untyped until parsed.** JSON, RPC payloads, CLI args, config, environment variables, and database rows go through a parse function at the boundary that returns the typed model.
+- **Derive types from authoritative schemas.** When a schema file owns a shape, derive the type from it instead of hand-rolling a parallel one.
 
 ### 4. Dependency Categories across Seams (see [DEEPENING.md](DEEPENING.md))
 Classify every dependency before placing a seam:
