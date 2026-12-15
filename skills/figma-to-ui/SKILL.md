@@ -18,7 +18,7 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - **Sibling-page precedent & strict default threshold (`px >= 80.0%, SSIM >= 0.72`)**:
      - By default, all registered components (including `page_shell` top-bars) must satisfy **`px >= 80.0%, SSIM >= 0.72`**, which tolerates genuine Design-System micro-diffs (standard icon strokes, corner radii, subtle token shifts, `<= 12dp` bar/button height differences) while **failing** on wrong theme colors, wrong button variants, disabled state bugs, or `2x` height mismatches.
      - If a reused component fails `80% / 0.72`, **first check whether you missed a supported component prop/variant** (e.g. `backgroundColor`, `immersive`, `showTopBar`, `variant`).
-     - **NEVER lower `component_thresholds` or per-component `thresholds` below `80% / 0.72` without proven sibling-page Figma precedent**: only if you verify via `figma_fetch.mjs --check-siblings` / commit history that an existing screen in the repository already uses that exact component against the same large Figma diff may you record a precedent-backed `thresholds` override (citing the sibling file/commit + Figma node in `"notes"`). Otherwise treat an unresolvable `> 20%` diff as a real mismatch and clarify with the user rather than forcing a mismatched component or silently lowering thresholds.
+     - **NEVER lower `component_thresholds` or per-component `thresholds` below `80% / 0.72` without proven sibling precedent**: only if you verify via existing sibling screens in the repository (`git log` / sibling screen imports, or `figma_fetch.mjs --check-siblings` when sibling frames share the same Figma file) that the codebase already uses that exact component with its built-in styling/icons may you record a precedent-backed `thresholds` override (citing the sibling file/commit in `"notes"`) or let Stage 2 adjudicate `PASS_WITH_NOTES` once all configurable props match. Otherwise treat an unresolvable `> 20%` diff as a real mismatch and clarify with the user rather than forcing a mismatched component or silently lowering thresholds.
 3. **RESPONSIVE FLOW LAYOUT**:
    - Build custom `content` with responsive containers (`Column`/`Row`/`Box`/`LazyColumn` on Compose; `VStack`/`HStack`/`ZStack`/`List` on SwiftUI; `Column`/`Row`/`Stack`/`List` on ArkUI).
    - Target **`0` `.offset()` calls** (derive exact `padding` and `spacedBy` gaps from `math_hints.json` / `raw_v1.json`; reserve `.offset()` strictly for genuinely bleeding/overlapping decorations).
@@ -40,7 +40,8 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
      FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs --discover <fileKey> --query "<Jira screen title/keywords>"
      ```
      Then **STOP immediately** and ask the user to confirm the exact target screen Frame `node-id` / URL.
-1. **Fetch & Auto-Match External Registry**:
+1. **Fetch & Auto-Match External Registry (or Reuse Step 1 Grounding Output)**:
+   If `<externalFigmaOutDir>/raw_v1.json` was already fetched during Step 1 Grounding, reuse it directly (run `--reapply-registry` if `component_registry.json` changed); otherwise fetch now:
    ```bash
    FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs <fileKey> <nodeId> <externalFigmaOutDir> --repo <repoRoot>
    ```

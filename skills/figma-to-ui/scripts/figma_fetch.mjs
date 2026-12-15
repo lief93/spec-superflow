@@ -447,7 +447,9 @@ function evaluateComponentRegistry(root, rb, figmaCompMeta, figmaCompSets, regis
     }
   }
 
-  // Also collect all candidate Figma components/instances/top-bars in this screen (including full-screen shell INSTANCEs at depth >= 1!)
+  // Also collect distinct candidate Figma components/instances/top-bars across the full screen tree
+  // (deduplicated by componentSetId / componentId so repeated list icons never crowd out components lower on the screen!)
+  const candidateByKey = new Map();
   function collectCandidates(n, depth = 0) {
     if (!n || n.visible === false || n.opacity === 0) return;
     const b = n.absoluteBoundingBox;
@@ -462,28 +464,38 @@ function evaluateComponentRegistry(root, rb, figmaCompMeta, figmaCompSets, regis
         n.type === "COMPONENT" ||
         (!isFullScreenFrame && isTopBarRegion(n, box, depth)) ||
         (!isFullScreenFrame && depth <= 2 && n.type === "FRAME" && box[3] <= 96 && box[2] >= rb.width * 0.5);
-      if (isCandidate && figmaComponentCandidates.length < 40) {
-        const childIds = new Set();
-        collectChildCompIds(n, childIds);
-        figmaComponentCandidates.push({
-          node_id: n.id,
-          figma_name: n.name,
-          type: n.type,
-          is_page_shell_candidate: isFullScreenFrame || isTopBarRegion(n, box, depth) || undefined,
-          detected_shell_header_height_dp: isFullScreenFrame ? detectShellHeaderHeightDp(n, box) : undefined,
-          component_id: cid,
-          component_key: cmeta?.key || null,
-          component_set_id: csetId,
-          component_set_key: csetId && figmaCompSets[csetId]?.key ? figmaCompSets[csetId].key : null,
-          component_set_name: csetId && figmaCompSets[csetId]?.name ? figmaCompSets[csetId].name : null,
-          component_properties: extractProps(n),
-          child_component_ids: childIds.size > 0 ? [...childIds] : undefined,
-          box_dp: box,
-          matched: matchedNodeIds.has(n.id),
-        });
+      if (isCandidate) {
+        const dedupKey = csetId ? `set:${csetId}` : cid ? `comp:${cid}` : `node:${n.id}`;
+        const existing = candidateByKey.get(dedupKey);
+        if (existing) {
+          existing.instance_count = (existing.instance_count || 1) + 1;
+          existing.matched = existing.matched || matchedNodeIds.has(n.id);
+        } else if (figmaComponentCandidates.length < 60) {
+          const childIds = new Set();
+          collectChildCompIds(n, childIds);
+          const entry = {
+            node_id: n.id,
+            figma_name: n.name,
+            type: n.type,
+            instance_count: 1,
+            is_page_shell_candidate: isFullScreenFrame || isTopBarRegion(n, box, depth) || undefined,
+            detected_shell_header_height_dp: isFullScreenFrame ? detectShellHeaderHeightDp(n, box) : undefined,
+            component_id: cid,
+            component_key: cmeta?.key || null,
+            component_set_id: csetId,
+            component_set_key: csetId && figmaCompSets[csetId]?.key ? figmaCompSets[csetId].key : null,
+            component_set_name: csetId && figmaCompSets[csetId]?.name ? figmaCompSets[csetId].name : null,
+            component_properties: extractProps(n),
+            child_component_ids: childIds.size > 0 ? [...childIds] : undefined,
+            box_dp: box,
+            matched: matchedNodeIds.has(n.id),
+          };
+          candidateByKey.set(dedupKey, entry);
+          figmaComponentCandidates.push(entry);
+        }
       }
     }
-    if (depth < 5) {
+    if (depth < 10) {
       for (const c of n.children || []) collectCandidates(c, depth + 1);
     }
   }
