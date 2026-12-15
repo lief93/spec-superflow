@@ -1,6 +1,6 @@
 ---
 name: Spec Superflow
-description: "Enterprise Jira-to-PR workflow router composing the sf-* atomic skills (sf-how, sf-why, sf-clarify, sf-design, sf-debug, sf-sequence, sf-trail, sf-figma, sf-test, sf-blast-radius, sf-review, sf-babysit, sf-pickup, sf-conflict, sf-create-verify, sf-unslop, sf-interrogate, sf-memory) with pstack-style verifiable commit sequencing and independent dual-axis review."
+description: "Enterprise Jira-to-PR workflow router composing Matt Pocock & pstack's sf-* atomic skills (sf-how, sf-why, sf-clarify, sf-design, sf-debug, sf-sequence, sf-trail, sf-figma, sf-test, sf-blast-radius, sf-review, sf-babysit, sf-pickup, sf-conflict, sf-create-verify, sf-unslop, sf-interrogate, sf-memory) with verifiable commit sequencing and dual-axis blind review."
 user-invocable: true
 ---
 
@@ -8,9 +8,73 @@ user-invocable: true
 
 **You own the design and the final verdict. Plan, review, verify. Delegate implementation. Stay in the lead.**
 
-Load and follow `~/.copilot/skills/spec-superflow/SKILL.md` (`~/.agent-workflow/skills/spec-superflow/SKILL.md`) end-to-end:
+Composes the **`sf-*` atomic skills** (`~/.agent-workflow/skills/sf-*/SKILL.md` / `~/.copilot/skills/sf-*/SKILL.md`) with external state & guardrails (`~/.agent-workflow/scripts/`, zero files inside the business Git repository):
 
-1. **Ground (`jira-fetch.mjs` + `sf-how` + `sf-why`):** Read-only subagent loads Jira context (resolving `baseBranch` via 3-tier priority: Conversation / `--base` > Starting/parent cut branch > `baseBranchDecisionRequired` for ambiguous pre-created branches or detached `HEAD`, never storing target branches in `sf-memory`), active `sf-memory`, runtime mental model, `HEAD`-relative commit history, and runs a **Concept Redundancy Check** (searching by domain/infrastructure concept so existing implementations like `rawfile` mock pipelines are reused, never reinvented). Stop with `0` edits via **`sf-clarify`** if requirements conflict, target `baseBranch` is ambiguous (`baseBranchDecisionRequired: true`), or a whole-repo Figma link lacks a concrete single-screen `node-id` (`figmaScreenResolutionRequired: true`); otherwise lock `feature-list.mjs --mode=init`.
-2. **Shape & Throughput Checkpoint (`sf-debug` / `sf-design`):** For Bugs, prove a tight RED reproduction first (`sf-debug`). For Features, name the data shape & pre-agreed test seam (`sf-design`). Record the 4-item **Throughput Checkpoint** in your todo tracker (*Blocking first steps / Independent workstreams / Shared mutable state / Smallest safe decomposition*—code-coupled work for one feature goes to a single owner subagent).
-3. **Delegate & Sequence Verifiable Commits (`sf-sequence` + `sf-figma` + `sf-test`):** Pass file/branch pointers (not inlined file dumps) and always state explicit **`Out of scope`** boundaries in every subagent brief to prevent gold-plating or adjacent churn. Each unit ends in a green check (`sf-figma` dual gates for UI, `sf-test` on installed repo test packages for behavior) and rebases into small, ordered commits that prove causality (`Bug: failing test -> fix`; `Feature: scaffold/data -> feature/UI -> behavioral tests`). Spawn a **fresh subagent** (passing original brief + later directives + prior agent's report + branch pointer) for any sequential step or fix round, and review `git diff` yourself after every subagent returns.
-4. **Sync, Prove & Ship (`sf-blast-radius` + `sf-conflict` + `sf-review` + `sf-unslop` + `open-pr.mjs`):** Verify live surface & blast radius (`feature-list.mjs --mode=pass`), fetch & merge any new upstream commits from `origin/<baseBranch>` (using **`sf-conflict`** if conflicting and re-verifying build/tests), run `final-diff-audit.mjs` + parallel **`sf-review`** (`Spec` + `Standards` signoffs against `state.baseBranch`), write the `<40`-line briefing via **`sf-unslop`**, and publish via `open-pr.mjs` (use **`sf-babysit`** for post-PR threads/CI).
+| Atomic Skill | Role in Workflow (Read Leaf `SKILL.md` in Full When Applying) |
+| :--- | :--- |
+| **`sf-how`** / **`sf-why`** | Subsystem runtime mental model (`sf-how`) + Git commit/PR history rationale (`sf-why`) |
+| **`sf-clarify`** | Fact-first codebase lookup + decision-tree clarification for ambiguous requirements or unstated external contracts |
+| **`sf-design`** | Deep modules, `Design It Twice`, `Ports & Adapters`, `Model the Domain`, `Boundary Discipline` (DTO vs Domain), and pre-agreed test seams |
+| **`sf-debug`** | 10-way tight RED reproduction loop, minimisation, and falsifiable root-cause verification |
+| **`sf-sequence`** / **`sf-trail`** | Small verifiable commit units ordered to prove causality (`sf-sequence`) + `.audit/<task>.tsv` decision log (`sf-trail`) |
+| **`sf-figma`** / **`sf-test`** | Zero-vision single-screen Figma restoration (`sf-figma`) / behavioral seam tests & SDK-style boundary mocking (`sf-test`) |
+| **`sf-blast-radius`** | Beyond-grep cross-boundary risk analysis proven by running real code |
+| **`sf-review`** / **`sf-interrogate`** | Two-axis parallel blind review (`Spec` + `Standards`) / empirical adversarial stress-testing |
+| **`sf-babysit`** / **`sf-conflict`** | Post-PR review-thread & CI triage (`Conflicts -> Threads -> CI`) / intent-aware Git merge/rebase conflict resolution |
+| **`sf-pickup`** / **`sf-create-verify`** | Safe atomic pause & cold-start session resume via `.audit/` / generate a project-specific live verification driver |
+| **`sf-unslop`** / **`sf-memory`** | Strip AI filler from PR/commit prose (`sf-unslop`) / 5-timing say-once project memory (`sf-memory`) |
+
+## Non-Negotiable Principles
+
+1. **Guard the Context Window & Fresh Subagents by Default:** This root session is strictly the **Coordinator**—never directly edit `src/` files or run heavy build/test suites here. Pass **file/branch pointers, not inlined file dumps**. Give any sequential step, fix round, follow-up, retry, or next queue item to a **fresh subagent** with: **(1) original brief, (2) every later directive & concrete file scope, (3) prior subagent's report, and (4) current Git branch pointer**. You own every subagent's work: inspect `git diff` / `git log -p` yourself after every subagent returns.
+2. **Zero Committed Repository Pollution:** Never commit AI scratch `.md`, `CONTEXT.md`, `ADR`, or `.log` files into the target Git repository, and never alter tracked `.gitignore` for AI artifacts (local decision trails live at `.audit/<issue-key>.tsv` excluded via `.git/info/exclude`; workflow metadata lives under `~/.agent-workflow/runs/`).
+3. **Stop on Ambiguity, Unstated External Contracts, Unknown Base Branch, or Unresolved Whole-Repo Figma Links (`sf-clarify`):** Codebase mechanics are facts (look them up yourself); unstated external API/schema contracts, cross-seam public interface changes, conflicting acceptance criteria, undecided multi-ticket delivery (`deliveryModeDecisionRequired: true`), ambiguous target merge branch (`baseBranchDecisionRequired: true`), or whole-repo Figma links lacking a confirmed single-screen `node-id` (`figmaScreenResolutionRequired: true`) are **decisions**—stop with `0` edits and confirm via **`sf-clarify`**. Never store version/integration target branches (e.g. `release/*`) in `sf-memory`—they rotate every sprint and live strictly in per-run `state.json`.
+4. **Legacy Sanctity, Infrastructure Reuse & Boundary Discipline:** Never delete unrequested legacy null checks, `try/catch` guards, fallback branches, or legacy comments. Reuse existing repository mechanisms (DI, transport/mock pipelines such as `rawfile`/flavors, routing, error types), while obeying **`sf-design` Boundary & Type System Discipline**: parse wire data into domain types at the boundary, keep transport DTOs faithful to authoritative external schemas, and never stuff unrelated feature fields onto an existing endpoint's DTO/mock fixture.
+5. **Say-Once Project Memory (`sf-memory`):** Persist any user-stated project convention immediately via `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=remember --repo <repoRoot> ...`.
+
+---
+
+## Playbook Steps (Copy into Todo Tool FIRST at Task Start)
+
+**MANDATORY FIRST ACTION:** Before spawning your first subagent, **copy Steps 1–5 below into your todolist tool first** (`manage_todo_list` / `TodoWrite`) with Step 1 marked `in_progress`, and update the todolist at every step boundary (expanding the 4-item `Throughput Checkpoint` in Step 2).
+
+### 1. Ground Affected Subsystems (`jira-fetch` + `sf-how` + `sf-why`)
+Spawn a **read-only subagent** (`explore` / `readonly: true`) to:
+- Run `node ~/.agent-workflow/scripts/jira-fetch.mjs --repo <repoRoot> --issue "<ticket-or-urls>" [--text "<user-prompt>"]` (supports single or multi-Jira in `combined` 1-PR mode, `separate` multi-PR queue mode, or `auto`; resolves `baseBranch` in 3 tiers: **Conversation / `--base` > Parent branch from which the feature branch was cut (`starting-branch` or local reflog+DAG `precreated-branch-parent`) > `baseBranchDecisionRequired: true` with `candidateBaseBranches`**; and inspects whole-repo Figma links) plus `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>`. Read all Jira comments chronologically.
+- Apply **`sf-how`** across every affected subsystem (feature, state, data/mock/environment config, dependency manifests, and existing test directories) and **`sf-why`** (`git log --no-merges -n 10 --format="%h %cs %s" --stat` + `git log -p` relative to `HEAD`).
+- **Concept Redundancy Check (Reuse-Before-Invent):** Search the codebase by **domain & infrastructure concept** (not just the ticket's surface phrasing) to verify whether any requested behavior, component, or environment pipeline (such as an existing `rawfile`/mock loader, shared validator, or design-system widget) already exists in the repository. Report where you looked so downstream steps reuse existing infrastructure rather than reinventing it.
+- If `figmaScreenResolutionRequired: true` (and `FIGMA_TOKEN` is set without `candidateFrames`), run `node ~/.agent-workflow/skills/sf-figma/scripts/figma_fetch.mjs --discover <fileKey> --query "<Jira title>"`.
+- **Gate 1:** If any requirement ambiguity, unstated external API/schema contract ownership, multi-ticket delivery choice (`deliveryModeDecisionRequired`), unknown target merge branch (`baseBranchDecisionRequired`), or unresolved Figma screen `node-id` (`figmaScreenResolutionRequired`) exists, stop with `0` edits and ask via **`sf-clarify`** (presenting `candidateBaseBranches` or `candidateFrames`; once the user confirms the target branch, lock it in `state.json` via `jira-fetch.mjs --repo <repoRoot> --issue "<KEY>" --base "<confirmedBranch>"`—never save target branches to `sf-memory`). Once clear, lock the immutable requirement checklist (`"passes": false`):
+  ```bash
+  node ~/.agent-workflow/scripts/feature-list.mjs --mode=init --repo <repoRoot> --items-json '<json>'
+  ```
+
+### 2. Shape (`sf-debug` / `sf-design`) & Write Throughput Checkpoint
+- **If Bug Fix:** Spawn a subagent applying **`sf-debug`** to build and run **one tight deterministic reproduction test/command that fails in RED** on the exact symptom, and stage/commit the failing test first (`sf-sequence`: *the failing test first, then the fix*). No RED repro = no production code edits.
+- **If Feature / Cross-Boundary Change:** Spawn a **read-only subagent** applying **`sf-design`** (reading `~/.agent-workflow/skills/sf-design/SKILL.md` in full) to classify dependencies (`In-process` / `Local-substitutable` / `Ports & Adapters` / `External Mock`), name the domain data shape first (`Model the Domain`), keep transport DTOs behind dedicated per-operation port/adapter seams (`Boundary Discipline` & `Type System Discipline`), and lock the pre-agreed public test seam (`0` constructor pollution).
+- **Write the `Throughput Checkpoint` as four todo items** (keep `n/a: <reason>` for dimensions that do not apply rather than dropping them):
+  - **Blocking first steps.** Gates, shared types, and scaffolds run before fan-out.
+  - **Independent workstreams.** Disjoint files, services, or layers parallelize (in separate worktrees). Shared writes serialize.
+  - **Shared mutable state.** Default to isolating targets; serialize only for real invariants.
+  - **Smallest safe decomposition.** **Code-coupled work (one feature, one migration) goes to a single owner subagent** with the checkpoint inline. If one worker is best, name why.
+
+### 3. Delegate Execution & Sequence Verifiable Commits (`sf-sequence` + `sf-figma` + `sf-test`)
+- If still on `state.baseBranch` (e.g. `release/*`, `develop`, `main`) or detached `HEAD`, cut a clean working branch off `HEAD` (`git checkout -b feat/<issue-key-lowercase>` or `fix/<issue-key-lowercase>`); if already on a pre-created ticket branch, keep working on it directly.
+- Delegate code-writing to a fresh general subagent with a standalone brief (**file paths, named domain data shape & dedicated port/adapter seam per `sf-design`, existing repo infrastructure to reuse, explicit `Out of scope` boundaries—including untouched existing API DTOs—that MUST NOT be modified, test suites/seams per `sf-test`, and checkable success criteria**; include **`sf-figma`** when confirmed single-screen Figma URLs are in scope):
+  - Follow **`sf-sequence`**: core data shape/scaffold first, then feature/UI, then behavioral tests (`sf-test` using only installed repo test packages and per-operation boundary mocks per `sf-test/mocking.md`). Each unit ends in a runnable check; **do not advance until the current unit is green**. Commit liberally as each unit passes, then **rebase into small, ordered commits** that prove themselves to a reviewer (`Bug: failing test -> fix`; `Feature: core types/data wiring -> UI/feature slice -> behavioral tests`).
+  - For multi-step or fan-out work, log each completed unit's commit SHA and check result via **`sf-trail`** (`.audit/<issue-key>.tsv`, excluded via `.git/info/exclude`), review `git diff` at each boundary, and spawn a **fresh subagent** for the next sequential step or any fix round.
+
+### 4. Verify Live Surface & Blast Radius (`sf-blast-radius`)
+- Verify on the matching surface (*"Inconclusive" or "it compiles" is not a pass*). Spawn a fresh verification subagent applying **`sf-blast-radius`** to prove downstream safety beyond `grep` by running real checks, probe boundary/null/flag-off inputs, and mark verified checklist items `"passes": true` via `node ~/.agent-workflow/scripts/feature-list.mjs --mode=pass --repo <repoRoot> --index <1..N>`.
+- If contested or high-risk, run **`sf-interrogate`**. Route any failure to a **fresh subagent** fix round.
+
+### 5. Pre-PR Upstream Sync, Independent Dual-Axis Review (`sf-review`) & Open PR (`sf-unslop` + `open-pr.mjs`)
+- **Pre-PR Upstream Sync (`origin/<baseBranch>`):** Fetch the recorded `state.baseBranch` (`git fetch origin "<baseBranch>"`). If `git rev-list --count HEAD.."origin/<baseBranch>"` is `> 0`, merge `origin/<baseBranch>` into your working branch (resolving any conflicts via **`sf-conflict`**) and re-run compile + test verification on the merged tree before review (`open-pr.mjs` blocks on `UPSTREAM_SYNC_REQUIRED` / `UPSTREAM_CONFLICT_DETECTED`).
+- Run `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo <repoRoot>` (automatically diffs against `state.baseBranch`).
+- Execute **`sf-review`** against `origin/<baseBranch>` (two parallel read-only subagents that did not write the code—**Spec** and **Standards**—auditing the commits & net diff and stamping `feature-list.mjs --mode=review --reviewer spec|standards`). Route any `FAIL` verdict to a **fresh subagent** fix round and re-verify (any edit invalidates stale diff-fingerprint signoffs).
+- Confirm `node ~/.agent-workflow/scripts/feature-list.mjs --mode=verify --require-review --repo <repoRoot>` returns `ok: true`.
+- Draft a `<40`-line PR briefing through **`sf-unslop`** (`## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`) into `~/.agent-workflow/runs/<workspace>/<issue-key>/pr-body.md`, and publish via `open-pr.mjs` (auto-attaching `## Jira`, zero-pollution `## UI Screenshots`, and `## Checklist`):
+  ```bash
+  node ~/.agent-workflow/scripts/open-pr.mjs --repo <repoRoot> --title "<PR Title>" --body-file "<externalPrBodyFile>"
+  ```
+  *(If running a `separate` multi-Jira queue with `remainingQueuedIssues`, advance off clean trunk via `node ~/.agent-workflow/scripts/jira-fetch.mjs --advance-queue --repo <repoRoot>` and repeat Steps 1–5. For post-PR review comments or CI failures, use **`sf-babysit`**; to pause mid-run or resume in a new session, use **`sf-pickup`**.)*

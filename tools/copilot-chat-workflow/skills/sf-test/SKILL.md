@@ -1,34 +1,52 @@
 ---
 name: sf-test
-description: "Behavioral testing discipline at pre-agreed public seams. Prevents implementation-coupled or tautological fake tests and enforces copying the repository's real installed test runner and imports."
+description: "Behavioral testing & TDD discipline through public interfaces and pre-agreed seams. Combines Matt Pocock's TDD skill (vertical tracer bullets, anti-horizontal-slicing, SDK-style boundary mocking, non-tautological assertions) with strict repository test-stack discovery."
 ---
 
-# Behavioral Testing & Seams (`sf-test`)
+# Behavioral Testing & Seam Discipline (`sf-test`)
 
-Tests verify observable behavior through public interfaces, not implementation details. Code internals can change; behavioral tests shouldn't.
+## Philosophy
 
-## Repo-Truth Pre-Read (Never Hallucinate Uninstalled Test Libraries)
+**Core principle:** Tests verify observable behavior through **public interfaces / pre-agreed seams**, not internal implementation details. Internal code can be refactored completely; behavioral tests shouldn't break unless user-observable behavior broke.
 
-Before writing any test in an existing repository:
-1. Read 1–2 recent existing test files in the target test directory (`git log --no-merges -n 5 --stat -- <test-dir>`) and inspect the module's dependency manifest (`build.gradle*`, `oh-package.json5`, `package.json`, `Podfile`, `Cargo.toml`, `pyproject.toml`, etc.).
-2. Reuse **only** test runners, base test classes/rules, and assertion/mock imports already installed and compiling in this repository, targeting the architectural layers this repository actually tests.
-3. Always compile and run the test command to confirm exit code `0`.
+**Good tests** are integration-style across in-process logic: they exercise real code paths through public APIs and describe *what* the system does, not *how* it does it.
 
-## What a good test is & the Two-Edit Litmus Test
+**Bad tests** are coupled to implementation: they mock internal collaborators, expose private fields/constructors (`@VisibleForTesting`), assert internal call counts instead of resulting state, or copy production formulas into expected values (tautological fake tests). If you rename an internal helper and tests fail while behavior is unchanged, those tests were testing implementation, not behavior.
 
-A test is a claim about what callers can observe through the module's interface: return values, errors, readable state transitions, and effects on true external system boundaries. See [tests.md](tests.md) and [mocking.md](mocking.md).
+See [tests.md](tests.md) for concrete patterns and [mocking.md](mocking.md) for system-boundary mocking & SDK-style per-operation interfaces.
 
-Judge every test against two imagined edits:
-- **Break the behavior** (a wrong output, a skipped or doubled external effect, an unguarded invalid input). If the test still passes, it proves nothing.
-- **Change the internals** while keeping every observable result identical. If the test fails, it is pinned to implementation details.
+## Mandatory Legacy Repository Test-Stack Rule
 
-Keep tests that catch the first edit and survive the second. Never weaken an assertion to match a broken implementation—derive expected values independently from the requirement, and fix the root cause in production code (staging the failing test commit before the fix commit per `sf-sequence` for bug fixes).
+Before writing a single test import:
+1. Read **1–2 real existing test files** in the repository's test directories (`git log --no-merges -n 10 --format="%h %cs %s" --stat` on `test` / `ohosTest` / `Tests` / `__tests__`) AND inspect the repository's dependency manifests (`build.gradle*`, `oh-package.json5`, `package.json`, `Cargo.toml`, `pyproject.toml`, `Package.swift`).
+2. Copy the **exact installed test runner, assertion library, coroutine/async test harness, and fake/mock conventions** already present in the repository. **Never** import an uninstalled test framework or add unapproved test dependencies.
 
-## Seams — where tests go
+## Anti-Pattern: Horizontal Blind Bulk-Test Slicing
 
-A **seam** is the public boundary where you observe behavior without reaching inside or polluting existing production constructors with internal helpers, clocks, or test-only flags. Test strictly at the pre-agreed seam.
+**DO NOT write a pile of speculative shape-only tests detached from real behavior.** Horizontal bulk-testing tests *imagined* data shapes rather than *actual* behavior, producing insensitive tautological tests that pass when behavior breaks and fail on harmless refactors.
 
-## Anti-patterns (Automatic Review Failures)
+**Correct approach — Vertical behavioral slices:**
+- **For Bug fixes (`sf-debug` + `sf-sequence`):** Write ONE tight RED reproduction test for the exact symptom → verify it fails for the expected reason → write the minimal fix to go GREEN → commit failing-test-first then fix.
+- **For Features (`sf-sequence`):** Exercise real behavioral scenarios one by one through the module's public / pre-agreed seam (`RED -> GREEN -> Refactor` per behavior, or per verifiable `sf-sequence` unit), asserting real state transitions, boundary inputs, and error handling.
 
-- **Implementation-coupled** — mocks your own domain classes/internal collaborators, tests private methods, or asserts internal call counts/order.
-- **Tautological / No-Op** — recomputes the expected value using the same formula as production code, mocks the subject under test itself, or only exercises language built-ins (`String.trim()`, `data class copy()`) without invoking the real production class/ViewModel/function.
+## Workflow
+
+### 1. Align Interface & Seam First
+- Respect the pre-agreed public seam from `sf-design` (`0` test-induced constructor pollution on existing production classes).
+- Prioritize critical behaviors, state transitions, and boundary/error conditions over trivial getter/data-class boilerplate.
+
+### 2. Incremental Behavioral Verification
+For each behavior:
+- Exercise the **real** class / ViewModel / reducer / function under test (never mock the subject itself!).
+- Mock/substitute **only** true external system boundaries per [mocking.md](mocking.md), with one dedicated shape per external operation.
+- Run the repository's real test command and confirm GREEN before advancing.
+
+### 3. Refactor Only While GREEN
+- Never refactor while RED. Get to GREEN first, then clean up duplication or shallow wrappers while keeping the behavioral suite GREEN.
+
+## Checklist Per Test
+- [ ] Imports ONLY test packages already installed in the repository's manifests & existing tests
+- [ ] Instantiates and exercises the real subject under test through its public / pre-agreed seam
+- [ ] Asserts observable behavior / output state, never internal call choreography or tautological copy-pasted formulas
+- [ ] Zero `@VisibleForTesting`, `__testOnly`, or extra constructor parameters added to existing production classes solely for tests
+- [ ] Survives internal refactoring when external behavior is unchanged
