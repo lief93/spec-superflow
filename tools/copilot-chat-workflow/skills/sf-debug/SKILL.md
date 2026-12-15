@@ -54,7 +54,8 @@ Map each probe to a specific prediction, changing one variable at a time. Tag ev
 
 ## Phase 5 — Fix + regression test
 
-Turn the minimised repro into a failing test at the **correct seam** (one exercising the real bug pattern using the repository's existing test framework), watch it fail in RED, apply the smallest root-cause production fix preserving surrounding legacy contracts, watch it turn GREEN, and re-run the original scenario.
+- **When a clear, practical test seam exists** (one that exercises the real bug pattern at a public/module seam using the repository's existing test framework without massive unrelated harness setup): write the focused failing regression test **before** the fix (`sf-sequence`: failing test first, then the smallest root-cause production fix), watch it fail in RED for the expected reason, apply the fix, and watch it turn GREEN.
+- **When a failing unit test is impractical or no proper seam exists** (e.g. pure UI layout/styling defect, animation/device lifecycle, build/ProGuard config, or host-bridge integration where a unit test would only test mocks): **prefer no new test over a bad test**. Apply the smallest root-cause fix, verify directly on the closest executable surface (snapshot, build artifact, CLI/app run), and state explicitly why no unit-test seam applies.
 
 ## Phase 6 — Cleanup + post-mortem
 

@@ -989,29 +989,11 @@ function buildCombinedTicketPayload(tickets) {
   };
 }
 
-function syncBugRedStateForTicket(repoDir, isBug) {
-  try {
-    const dirs = getMemoryLayerDirs(repoDir);
-    fs.mkdirSync(dirs.stateDir, { recursive: true });
-    const redFile = path.join(dirs.stateDir, "bug-red-state.json");
-    if (isBug) {
-      fs.writeFileSync(
-        redFile,
-        JSON.stringify({ required: true, proved: false, createdAt: new Date().toISOString() }, null, 2),
-        "utf8"
-      );
-    } else if (fs.existsSync(redFile)) {
-      fs.unlinkSync(redFile);
-    }
-  } catch {}
-}
-
 /**
  * Advances a `separate` multi-Jira batch queue to the next pending ticket:
  *   1. Marks current active ticket completed in `batch-queue.json`
  *   2. Checks out `baseBranch` (`main`/`master`/`develop`) if working tree has no dirty tracked edits
  *   3. Switches `state.json` `activeIssueKey` & `issueDir` to the next queued ticket
- *   4. Resets `bug-red-state.json` according to the next ticket's type
  */
 export function advanceBatchQueue({ repo = process.cwd(), baseBranch = "" } = {}) {
   const runRoot = computeWorkspaceRunRoot(repo);
@@ -1060,8 +1042,6 @@ export function advanceBatchQueue({ repo = process.cwd(), baseBranch = "" } = {}
       checkedOutBranch = nextBranchName;
     }
   } catch {}
-
-  syncBugRedStateForTicket(repo, /bug/i.test(nextTicket?.issueType || ""));
 
   const resolvedBase = baseBranch || queueObj.baseBranch || "main";
   const nextState = {
@@ -1250,7 +1230,6 @@ async function main() {
     fs.writeFileSync(queueFile, JSON.stringify(queueObj, null, 2), "utf8");
 
     const firstDir = path.join(runRoot, first.issueKey);
-    syncBugRedStateForTicket(args.repo, /bug/i.test(first.issueType || ""));
 
     const state = {
       activeIssueKey: first.issueKey,

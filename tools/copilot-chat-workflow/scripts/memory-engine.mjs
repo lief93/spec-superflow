@@ -669,191 +669,43 @@ export function getRecordedSyncStamps(stateDir) {
 }
 
 /**
- * Deterministic Bug Scientific RED-Loop State (Shared across VS Code Copilot & OpenCode).
- * When a prompt/ticket explicitly declares `Type: Bug` (or `Issue Type: Bug`), production edits
- * are physically blocked until at least one test execution fails at runtime (`RED`).
+ * Legacy Bug RED-State Stubs (retained as harmless no-op exports for hot-upgrade backwards compatibility).
+ * Per original `pstack` (`playbooks/bug-fix.md`, `tdd/SKILL.md`) and Matt Pocock (`diagnosing-bugs`),
+ * Bug diagnosis must allow temporary `[DEBUG-*]` instrumentation in production code and never force
+ * fake unit tests when a bug lacks a practical local test seam (pure UI layout, build config, host bridge).
+ * Any stale `bug-red-state.json` from an older installation is automatically cleaned up.
  */
-export function markBugRedRequiredIfBugPrompt({ repo = process.cwd(), promptText = "" }) {
-  const text = String(promptText || "");
-  const isExplicitBug = /(?:^|\n)\s*(?:Issue\s+)?Type\s*:\s*Bug\b/i.test(text);
-  const isExplicitNonBug =
-    !isExplicitBug &&
-    /(?:^|\n)\s*(?:Issue\s+)?Type\s*:\s*(?:Story|Task|Feature|Enhancement|Epic|Sub-task|Chore|Improvement)\b/i.test(text);
-
-  if (!isExplicitBug && !isExplicitNonBug) {
-    return { bugMode: false };
-  }
-
-  const { dirs } = loadMergedMemories(repo);
-  fs.mkdirSync(dirs.stateDir, { recursive: true });
-  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
-
-  if (isExplicitNonBug) {
-    if (fs.existsSync(redFile)) {
-      try {
-        fs.unlinkSync(redFile);
-      } catch {}
-    }
-    return { bugMode: false, clearedStaleBugState: true };
-  }
-
-  const keyMatch = text.match(/(?:^|\n)\s*Issue\s+Key\s*:\s*([A-Z][A-Z0-9_]+-\d+)\b/i);
-  const incomingKey = keyMatch ? keyMatch[1].toUpperCase() : "";
-  let shouldWriteFresh = !fs.existsSync(redFile);
-  if (!shouldWriteFresh && incomingKey) {
-    try {
-      const prev = JSON.parse(fs.readFileSync(redFile, "utf8"));
-      if (prev.issueKey && prev.issueKey !== incomingKey) {
-        shouldWriteFresh = true;
-      } else if (!prev.issueKey && prev.proved) {
-        shouldWriteFresh = true;
-      }
-    } catch {
-      shouldWriteFresh = true;
-    }
-  }
-
-  if (shouldWriteFresh) {
-    fs.writeFileSync(
-      redFile,
-      JSON.stringify(
-        {
-          required: true,
-          proved: false,
-          ...(incomingKey ? { issueKey: incomingKey } : {}),
-          createdAt: new Date().toISOString(),
-        },
-        null,
-        2
-      ),
-      "utf8"
-    );
-  }
-  return { bugMode: true };
+function cleanupLegacyBugRedState(repo) {
+  try {
+    const { dirs } = loadMergedMemories(repo);
+    const redFile = path.join(dirs.stateDir, "bug-red-state.json");
+    if (fs.existsSync(redFile)) fs.unlinkSync(redFile);
+  } catch {}
 }
 
-export function recordBugRedTestResult({ repo = process.cwd(), commandLine = "", toolOutput = "", isError = false }) {
-  const cmd = String(commandLine || "");
-  if (!/\b(test|tests|pytest|jest|vitest|rspec|ctest|xunit|nunit|dotnet\s+test|go\s+test|cargo\s+test|swift\s+test|flutter\s+test|ohpm\s+.*test|hvigor\S*|xcodebuild\s+.*test|mvn\s+.*test|gradle\S*\s+.*test)\b/i.test(cmd)) {
-    return { provedNow: false };
-  }
-  const { dirs } = loadMergedMemories(repo);
-  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
-  if (!fs.existsSync(redFile)) return { provedNow: false };
+export function markBugRedRequiredIfBugPrompt({ repo = process.cwd() } = {}) {
+  cleanupLegacyBugRedState(repo);
+  return { bugMode: false };
+}
 
-  let st;
-  try {
-    st = JSON.parse(fs.readFileSync(redFile, "utf8"));
-  } catch {
-    return { provedNow: false };
-  }
-  if (!st.required || st.proved) return { provedNow: false };
-
-  const out = String(toolOutput || "");
-  const compileOnlyFailure =
-    /Task :\S*compile\S* FAILED/i.test(out) && !/Task :\S*test\S* FAILED/i.test(out);
-  const hasRuntimeTestFailure =
-    !compileOnlyFailure &&
-    (isError || /\b(FAILED|AssertionError|ComparisonFailure|Tests?\s+failed|FAIL)\b/.test(out));
-
-  if (hasRuntimeTestFailure) {
-    st.proved = true;
-    st.provedAt = new Date().toISOString();
-    st.command = cmd.slice(0, 300);
-    fs.writeFileSync(redFile, JSON.stringify(st, null, 2), "utf8");
-    return { provedNow: true };
-  }
+export function recordBugRedTestResult({ repo = process.cwd() } = {}) {
+  cleanupLegacyBugRedState(repo);
   return { provedNow: false };
 }
 
-export function checkBugRedGateBeforeWrite({ repo = process.cwd(), toolName = "", targetFile = "" }) {
-  if (!WRITE_TOOL_RE.test(toolName)) return { blocked: false };
-  const relFile = toRepoRelative(repo, targetFile);
-  if (!relFile) return { blocked: false };
-  // Test files are ALWAYS allowed so the agent can author the RED reproduction test!
-  if (isTestFile(relFile)) {
-    return { blocked: false };
-  }
-  if (!isSourceFile(relFile)) {
-    return { blocked: false };
-  }
-  const { dirs } = loadMergedMemories(repo);
-  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
-  if (!fs.existsSync(redFile)) return { blocked: false };
-  try {
-    const st = JSON.parse(fs.readFileSync(redFile, "utf8"));
-    if (st.required && !st.proved) {
-      return {
-        blocked: true,
-        reason:
-          `[BUG_SCIENTIFIC_RED_LOOP_REQUIRED] Active ticket is Type: Bug, and no failing RED test has been executed yet.\n` +
-          `Do NOT edit production file '${relFile}' yet. First spawn or use a test subagent to write a deterministic reproduction test and run the project's test command so it fails in RED; only AFTER observing RED failure may a separate subagent edit production code.`,
-      };
-    }
-  } catch {}
+export function checkBugRedGateBeforeWrite({ repo = process.cwd() } = {}) {
+  cleanupLegacyBugRedState(repo);
   return { blocked: false };
 }
 
-/**
- * Rolls back any side-door shell (`python`, `sed`, `perl`, `cat >`) mutations to production source files
- * while Bug RED-first proof has not yet been recorded, and verifies RED proof + test coverage before commit.
- */
-export function enforceBugRedPostBashRollback({ repo = process.cwd() }) {
-  const gitTop = getGitTopOrNull(repo);
-  if (!gitTop) return { rolledBack: [] };
-  const { dirs } = loadMergedMemories(gitTop);
-  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
-  if (!fs.existsSync(redFile)) return { rolledBack: [] };
-  let st;
-  try {
-    st = JSON.parse(fs.readFileSync(redFile, "utf8"));
-  } catch {
-    return { rolledBack: [] };
-  }
-  if (!st.required || st.proved) return { rolledBack: [] };
-
-  const dirty = execSync("git diff --name-only HEAD --", {
-    cwd: gitTop,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  })
-    .split(/\r?\n/)
-    .filter(Boolean);
-
-  const prodModified = dirty.filter((f) => !isTestFile(f) && isSourceFile(f));
-  for (const f of prodModified) {
-    try {
-      execSync(`git checkout -- "${f}"`, { cwd: gitTop, stdio: "ignore" });
-    } catch {}
-  }
-  return { rolledBack: prodModified };
+export function enforceBugRedPostBashRollback({ repo = process.cwd() } = {}) {
+  cleanupLegacyBugRedState(repo);
+  return { rolledBack: [] };
 }
 
-export function verifyBugRedSatisfiedForCommit({ repo = process.cwd(), changedFiles = [], base = "" }) {
-  const { dirs } = loadMergedMemories(repo);
-  const gitTop = getGitTopOrNull(repo);
-  const redFile = path.join(dirs.stateDir, "bug-red-state.json");
-  if (!fs.existsSync(redFile)) return { ok: true, violations: [] };
-  try {
-    const st = JSON.parse(fs.readFileSync(redFile, "utf8"));
-    const violations = [];
-    if (st.required && !st.proved) {
-      violations.push(
-        "[BUG_RED_PROOF_MISSING] Active Bug fix has not demonstrated a failing RED reproduction test run prior to production changes."
-      );
-    }
-    const effectiveBase = base || (gitTop ? readRecordedRunBaseBranch(gitTop) : "") || "main";
-    const branchFiles = gitTop ? getChangedFilesAgainstBase(gitTop, effectiveBase) : [];
-    const allTouchedFiles = [...new Set([...(Array.isArray(changedFiles) ? changedFiles : []), ...branchFiles])];
-    if (st.required && allTouchedFiles.length > 0 && !allTouchedFiles.some((f) => isTestFile(f))) {
-      violations.push(
-        "[BUG_REGRESSION_TEST_MISSING] Bug fix branch/commit must include a regression unit test."
-      );
-    }
-    return { ok: violations.length === 0, violations };
-  } catch {
-    return { ok: true, violations: [] };
-  }
+export function verifyBugRedSatisfiedForCommit({ repo = process.cwd() } = {}) {
+  cleanupLegacyBugRedState(repo);
+  return { ok: true, violations: [] };
 }
 
 /**

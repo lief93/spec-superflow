@@ -170,7 +170,8 @@ test("2. Stateless pre-commit gate (vscode-hook-runner) rejects debug/backdoor m
     assert.equal(prePrBeforeTest.ok, false);
     assert.match(prePrBeforeTest.hardFailures.join("\n"), /MEMORY_COMPANION_REQUIRED: payment-requires-test/);
 
-    // 3. Bug-fix 2-commit `sf-sequence` (Commit 1: RED test -> Commit 2: production fix alone) is supported cleanly!
+    // 3. Bug-fix workflows: supports BOTH 2-commit `sf-sequence` (Commit 1: RED test -> Commit 2: fix)
+    //    AND UI/config Bug fixes without a practical unit-test seam (zero physical write-lock deadlock!)
     execSync("git checkout -- . && git checkout -b fix/pay-bug", { cwd: repo, stdio: "ignore" });
     markBugRedRequiredIfBugPrompt({ repo, promptText: "Type: Bug - fix payment rounding defect" });
     recordBugRedTestResult({
@@ -179,17 +180,8 @@ test("2. Stateless pre-commit gate (vscode-hook-runner) rejects debug/backdoor m
       toolOutput: "LegacyPaymentManagerTest > rounding FAILED\njava.lang.AssertionError",
       isError: true,
     });
-    // Without any test on the branch yet, committing production-only fix is still blocked:
-    fs.writeFileSync(legacyFile, legacyLines.slice(0, -1).concat(cohesiveAddition).join("\n"));
-    const bugNoTestYet = await evaluatePreCommitGates({
-      repoDir: repo,
-      commandLine: 'git commit -m "fix: premature fix without test"',
-    });
-    assert.equal(bugNoTestYet.blocked, true);
-    assert.match(bugNoTestYet.reason, /\[BUG_REGRESSION_TEST_MISSING\]/);
 
     // Commit 1: stage & commit ONLY the RED regression test first
-    execSync("git checkout -- .", { cwd: repo, stdio: "ignore" });
     fs.mkdirSync(path.join(repo, "src/test/payment"), { recursive: true });
     fs.writeFileSync(
       path.join(repo, "src/test/payment/LegacyPaymentManagerTest.kt"),
@@ -209,6 +201,16 @@ test("2. Stateless pre-commit gate (vscode-hook-runner) rejects debug/backdoor m
       commandLine: 'git commit -m "fix(payment): handle rounding defect"',
     });
     assert.equal(bugCommit2ProdOnly.blocked, false);
+
+    // UI/config Bug without a unit-test seam (outside companion-required `payment` path) is NEVER deadlocked at commit!
+    execSync("git checkout -- . && git checkout -b fix/ui-padding-bug main", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "src/ui"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/ui/HeaderBar.kt"), "package com.app.ui\nfun HeaderBar() = Unit\n");
+    const uiBugCommitWithoutFakeTest = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "fix(ui): align HeaderBar top inset"',
+    });
+    assert.equal(uiBugCommitWithoutFakeTest.blocked, false);
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;
@@ -234,7 +236,7 @@ test("4. final-diff-audit is 100% language-agnostic: never false-blocks TypeScri
     );
     commitWithDate(repo, "base commit", "2026-10-01T10:00:00Z");
 
-    // 1. TypeScript data DTO `export interface OrderPayload` used in test object literal MUST NOT be falsely blocked!
+    // 1. TypeScript data DTO `export interface OrderPayload` AND developer's own untracked `notes.md` MUST NOT be falsely blocked!
     fs.writeFileSync(
       path.join(repo, "src/order/types.ts"),
       "export interface OrderPayload { id: string; cents: number; }\n"
@@ -243,8 +245,16 @@ test("4. final-diff-audit is 100% language-agnostic: never false-blocks TypeScri
       path.join(repo, "tests/order.test.ts"),
       "import { OrderPayload } from '../src/order/types';\nconst sample: OrderPayload = { id: '1', cents: 500 };\n"
     );
+    fs.writeFileSync(path.join(repo, "notes.md"), "# Local developer scratch notes\n");
     const cleanDtoAudit = await runFinalDiffAudit({ repo, base: "main" });
     assert.equal(cleanDtoAudit.ok, true);
+
+    // Leaking an AI workflow state file (`feature_list.json`) outside `.audit/` IS still caught!
+    fs.writeFileSync(path.join(repo, "feature_list.json"), "[]\n");
+    const leakedStateAudit = await runFinalDiffAudit({ repo, base: "main" });
+    assert.equal(leakedStateAudit.ok, false);
+    assert.match(leakedStateAudit.hardFailures.join("\n"), /\[Repo Pollution Forbidden\]/);
+    fs.unlinkSync(path.join(repo, "feature_list.json"));
 
     // 2. Deleting Python `if token is not None:` surfaces `legacyDeletionWarnings` + `[DEBUG-*]` & `__testOnly` hard-block!
     fs.writeFileSync(
@@ -2127,7 +2137,7 @@ test("16. End-to-End Multi-Step Lifecycle State Machine & Hostile Enterprise Env
     execSync('git config user.email "peer@corp.internal"', { cwd: teammate, env: hostileEnv, stdio: "ignore" });
     execSync('git config user.name "Peer Dev"', { cwd: teammate, env: hostileEnv, stdio: "ignore" });
 
-    // --- PART A: Bug #1 -> >90KB Hook Stdin Pipe -> 2-Commit RED-then-Fix -> Bug #2 Reset -> Story Reset ---
+    // --- PART A: Bug Diagnosis Instrumentation Allowed (>90KB Hook Stdin Pipe) + Debug Probe Blocked at Commit + 2-Commit Sequence ---
     execSync("git checkout -b fix/bug-401 release/2026.12", { cwd: repo, env: hostileEnv, stdio: "ignore" });
 
     // Submit BUG-401 via VS Code Hook stdin with >90KB padding to prove 0 8192-byte pipe truncation!
@@ -2140,44 +2150,49 @@ test("16. End-to-End Multi-Step Lifecycle State Machine & Hostile Enterprise Env
     });
     assert.equal(promptHook1.status, 0);
 
-    // Premature production edit BEFORE RED test must be denied by PreToolUse hook!
-    const preWriteDenied = runHookStdin({
+    // Phase 4 Bug Diagnosis (`pstack` bug-fix.md / Matt diagnosing-bugs): temporary `[DEBUG-*]` instrumentation in production
+    // files MUST be allowed during investigation (never physically locked or rolled back via `git checkout --`!),
+    // while `git commit` MUST block leaving `[DEBUG-*]` probes behind!
+    const preProbeAllowed = runHookStdin({
       hook_event_name: "PreToolUse",
       cwd: repo,
       session_id: "sess-hostile-1",
       tool_name: "edit_file",
       tool_input: { filePath: path.join(repo, "src/main/OrderService.kt") },
     });
-    assert.match(preWriteDenied.stdout, /"permissionDecision":"deny"/);
-    assert.match(preWriteDenied.stdout, /BUG_SCIENTIFIC_RED_LOOP_REQUIRED/);
+    assert.doesNotMatch(preProbeAllowed.stdout, /"permissionDecision":"deny"/);
 
-    // Side-door shell mutation to production file before RED test must be rolled back by PostToolUse!
-    fs.writeFileSync(path.join(repo, "src/main/OrderService.kt"), "class OrderService { fun total() = 999 }\n");
-    const postSideDoor = runHookStdin({
-      hook_event_name: "PostToolUse",
-      cwd: repo,
-      session_id: "sess-hostile-1",
-      tool_name: "run_in_terminal",
-      tool_input: { command: "python3 -c 'open(\"src/main/OrderService.kt\",\"w\")'" },
-      tool_response: "done",
-    });
-    assert.equal(postSideDoor.status, 0);
-    assert.match(fs.readFileSync(path.join(repo, "src/main/OrderService.kt"), "utf8"), /total\(\) = 100/);
-
-    // PostToolUse with a >90KB failing Gradle test log must parse cleanly & flip `proved: true`!
-    const bigFailLog = `${"Compiling module...\n".repeat(4800)}OrderServiceTest > rounding FAILED\njava.lang.AssertionError: expected 105`;
-    assert.ok(Buffer.byteLength(bigFailLog, "utf8") > 90_000);
-    const postRedRun = runHookStdin({
+    fs.writeFileSync(
+      path.join(repo, "src/main/OrderService.kt"),
+      'class OrderService { fun total(): Int { println("[DEBUG-401] probing total"); return 100 } }\n'
+    );
+    const bigDiagLog = `${"Compiling module...\n".repeat(4800)}[DEBUG-401] probing total\nOrderServiceTest > rounding FAILED\njava.lang.AssertionError: expected 105`;
+    assert.ok(Buffer.byteLength(bigDiagLog, "utf8") > 90_000);
+    const postDiagRun = runHookStdin({
       hook_event_name: "PostToolUse",
       cwd: repo,
       session_id: "sess-hostile-1",
       tool_name: "run_in_terminal",
       tool_input: { command: "./gradlew :app:testDebugUnitTest" },
-      tool_response: bigFailLog,
+      tool_response: bigDiagLog,
     });
-    assert.equal(postRedRun.status, 0);
+    assert.equal(postDiagRun.status, 0);
+    // Production diagnostic probe was NOT silently wiped by PostToolUse:
+    assert.match(fs.readFileSync(path.join(repo, "src/main/OrderService.kt"), "utf8"), /\[DEBUG-401\]/);
 
-    // Commit 1 (RED test only) + Commit 2 (production fix only) both pass PreToolUse `git commit`!
+    // Attempting to `git commit` while `[DEBUG-401]` probe is still in OrderService.kt MUST be denied!
+    const commitWithProbeBlocked = runHookStdin({
+      hook_event_name: "PreToolUse",
+      cwd: repo,
+      session_id: "sess-hostile-1",
+      tool_name: "run_in_terminal",
+      tool_input: { command: 'git commit -m "fix: accidental debug probe commit"' },
+    });
+    assert.match(commitWithProbeBlocked.stdout, /"permissionDecision":"deny"/);
+    assert.match(commitWithProbeBlocked.stdout, /Debug Probe Leftover/);
+
+    // Clean up probe, then Commit 1 (RED test only) + Commit 2 (production fix only) both pass PreToolUse `git commit`!
+    execSync("git checkout -- src/main/OrderService.kt", { cwd: repo, env: hostileEnv, stdio: "ignore" });
     fs.mkdirSync(path.join(repo, "src/test"), { recursive: true });
     fs.writeFileSync(path.join(repo, "src/test/OrderServiceTest.kt"), "class OrderServiceTest {}\n");
     const commit1Hook = runHookStdin({
@@ -2200,38 +2215,6 @@ test("16. End-to-End Multi-Step Lifecycle State Machine & Hostile Enterprise Env
     });
     assert.doesNotMatch(commit2Hook.stdout, /"permissionDecision":"deny"/);
     commitWithDate(repo, "fix: round OrderService total", "2026-11-02T11:05:00Z");
-
-    // Submitting BUG-402 (a SECOND Bug ticket!) MUST reset `proved: false` instead of leaking BUG-401's `proved: true`!
-    runHookStdin({
-      hook_event_name: "UserPromptSubmit",
-      cwd: repo,
-      session_id: "sess-hostile-2",
-      prompt: "Issue Key: BUG-402\nType: Bug\nSummary: Fix negative discount crash",
-    });
-    const bug2WriteDenied = runHookStdin({
-      hook_event_name: "PreToolUse",
-      cwd: repo,
-      session_id: "sess-hostile-2",
-      tool_name: "edit_file",
-      tool_input: { filePath: path.join(repo, "src/main/OrderService.kt") },
-    });
-    assert.match(bug2WriteDenied.stdout, /"permissionDecision":"deny"/);
-
-    // Switching to STORY-501 (`Type: Story`) via prompt MUST clear stale `bug-red-state.json`!
-    runHookStdin({
-      hook_event_name: "UserPromptSubmit",
-      cwd: repo,
-      session_id: "sess-hostile-3",
-      prompt: "Issue Key: STORY-501\nType: Story\nSummary: Add order receipt summary banner",
-    });
-    const storyWriteAllowed = runHookStdin({
-      hook_event_name: "PreToolUse",
-      cwd: repo,
-      session_id: "sess-hostile-3",
-      tool_name: "edit_file",
-      tool_input: { filePath: path.join(repo, "src/main/OrderService.kt") },
-    });
-    assert.doesNotMatch(storyWriteAllowed.stdout, /"permissionDecision":"deny"/);
 
     // --- PART B: Full Pre-Created Branch Feature Lifecycle -> Upstream Sync -> Mandatory Dual-Axis Review -> Stale Invalidation -> PR ---
     execSync("git checkout -b feat/story-501 release/2026.12", { cwd: repo, env: hostileEnv, stdio: "ignore" });

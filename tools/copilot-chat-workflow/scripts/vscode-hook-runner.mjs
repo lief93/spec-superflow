@@ -9,8 +9,8 @@
  *   1. All 5 Claude-style Layered Project Memory timings (`SessionStart`, `UserPromptSubmit`,
  *      `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`).
  *   2. Destructive Git Command & `feature_list.lock.json` immutability guard.
- *   3. Bug Scientific RED-first check & Pre-Commit `final-diff-audit` (`0` debug probes,
- *      `0` test backdoors, `0` untracked repo clutter, and `sf-memory` companion rules).
+ *   3. Pre-Commit `final-diff-audit` (`0` leftover debug probes, `0` test backdoors,
+ *      `0` leaked workflow scratch directories, and `sf-memory` companion rules).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -25,13 +25,8 @@ import {
   auditDiffAgainstMemory,
   extractToolTarget,
   getMemoryLayerDirs,
-  markBugRedRequiredIfBugPrompt,
   checkDestructiveCommandOrLock,
   runSingleFileRepoLinter,
-  recordBugRedTestResult,
-  checkBugRedGateBeforeWrite,
-  enforceBugRedPostBashRollback,
-  verifyBugRedSatisfiedForCommit,
 } from "./memory-engine.mjs";
 
 const BUILD_CACHE_PATH_RE =
@@ -83,24 +78,17 @@ export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
   const gitTop = getGitTop(repoDir);
   const effectiveBase = getRecordedBaseBranch(gitTop) || "main";
   const diffCheck = await runFinalDiffAudit({ repo: gitTop, base: effectiveBase });
-  const dirty = getWorkingTreeDirtyFiles(gitTop);
-  const bugRedCommit = verifyBugRedSatisfiedForCommit({
-    repo: gitTop,
-    changedFiles: dirty,
-    base: effectiveBase,
-  });
   // During intermediate `sf-sequence` commits (e.g. Commit 1 scaffold before Commit 2 companion test),
   // skip `MEMORY_COMPANION_REQUIRED` on intermediate commits (final-diff-audit & open-pr enforce it at PR time!)
   const commitHardFailures = diffCheck.hardFailures.filter(
     (f) => !/^\[?MEMORY_COMPANION_REQUIRED:/.test(f)
   );
-  const allViolations = [...commitHardFailures, ...bugRedCommit.violations];
-  if (allViolations.length > 0) {
+  if (commitHardFailures.length > 0) {
     return {
       blocked: true,
       reason:
         `[PRE_COMMIT_GATE_FAILED] Fix the following violations before running git commit:\n` +
-        allViolations.map((v) => `- ${v}`).join("\n"),
+        commitHardFailures.map((v) => `- ${v}`).join("\n"),
     };
   }
   return { blocked: false };
@@ -169,10 +157,9 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 2: UserPromptSubmit -> attach <=5 matched memory cards & detect Bug tickets
+  // Timing 2: UserPromptSubmit -> attach <=5 matched memory cards
   if (/^userPromptSubmit$/i.test(eventName)) {
     const prompt = String(payload.prompt || payload.user_prompt || payload.message || "");
-    markBugRedRequiredIfBugPrompt({ repo: gitTop, promptText: prompt });
     const rec = recallForPrompt({ repo: gitTop, prompt, sessionId });
     if (rec.reminder) {
       await writeOutAndSetExit({
@@ -199,7 +186,7 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 3a: PreToolUse -> Destructive Git Guard + Project Memory `block-write` + Bug RED Gate + Pre-Commit Hygiene
+  // Timing 3a: PreToolUse -> Destructive Git Guard + Project Memory `block-write` + Pre-Commit Hygiene
   if (/^preToolUse$/i.test(eventName)) {
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
     const resolvedTarget = targetFile || input.filePath || input.path || input.file || "";
@@ -239,18 +226,6 @@ async function handleVsCodeHook() {
       return;
     }
 
-    const redPre = checkBugRedGateBeforeWrite({ repo: gitTop, toolName, targetFile: resolvedTarget });
-    if (redPre.blocked) {
-      await writeOutAndSetExit({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
-          permissionDecisionReason: redPre.reason,
-        },
-      });
-      return;
-    }
-
     if (/terminal|bash|shell|command/i.test(toolName) && commandLine) {
       const preCommit = await evaluatePreCommitGates({ repoDir: gitTop, commandLine });
       if (preCommit.blocked) {
@@ -267,14 +242,9 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 3b: PostToolUse -> 0-token-distance rule injection + Advisory Repo Linter + Bug RED stamp
+  // Timing 3b: PostToolUse -> 0-token-distance rule injection + Advisory Repo Linter
   if (/^postToolUse$/i.test(eventName)) {
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
-    if (/terminal|bash|shell|command/i.test(toolName) && commandLine) {
-      const toolResp = String(payload.tool_response || payload.toolResponse || "");
-      recordBugRedTestResult({ repo: gitTop, commandLine, toolOutput: toolResp });
-      enforceBugRedPostBashRollback({ repo: gitTop });
-    }
     const resolvedPostTarget = targetFile || input.filePath || input.path || input.file || "";
     const memPost = checkFileAccess({
       repo: gitTop,

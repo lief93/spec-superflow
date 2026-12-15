@@ -5,12 +5,11 @@ description: "Clarify ambiguous requirements, missing acceptance criteria, unsta
 
 # Clarify (`sf-clarify`)
 
-Interview the user relentlessly about every unresolved requirement or design decision until you reach a shared understanding. Walk down each branch of the decision tree, resolving dependencies between decisions step by step. For each question, provide your recommended answer (`(Recommended)`).
+Resolve genuine external or product ambiguity before writing code, while **never blocking the user on codebase facts or reversible internal choices**:
 
-Ask one focused question at a time (or a tightly coupled small set when gating a ticket at Step 1 before work starts) and wait for feedback before continuing. Dumping unrelated questions at once is bewildering.
-
-**Separate codebase facts from external/design decisions:**
-- If a *fact* can be found by exploring the environment (existing codebase, git history, existing mock/config pipelines, build scripts, tools), look it up yourself rather than asking the user.
-- The *decisions*, though, belong to the user — including ambiguous product behavior, target merge branch when multiple integration branches exist (`baseBranchDecisionRequired`), concrete Figma screen `node-id` when given a whole-repo file link (`figmaScreenResolutionRequired`), and **cross-seam interface / external API or schema contract choices that do not exist in the codebase** (never silently alter or stuff fields into an existing external API contract by guessing). Put each genuine decision to the user clearly with a `(Recommended)` option and wait for their answer.
-
-Do not write or modify code until shared understanding is confirmed.
+1. **Separate codebase facts & reversible internal choices from genuine external decisions:**
+   - **Codebase facts & reversible internal choices (`Never Block on the Human`):** If a fact can be found in the codebase, git history, existing mock/config pipelines, sibling screens, or build scripts—or if an internal implementation/test-seam choice is reversible and guided by repository precedent—look it up and decide yourself rather than pausing to ask the user (state what you chose and why in your report).
+   - **External, one-way, or product decisions (`Stop & Ask`):** Pause with `0` edits and ask the user when facing contradictory acceptance criteria, ambiguous product/environment flag scope, unknown target merge branch (`baseBranchDecisionRequired`), whole-repo Figma links missing a concrete screen `node-id` (`figmaScreenResolutionRequired`), or **unstated external API/schema contracts absent from the codebase** (never silently fabricate fields onto an external contract or invent unrequested override pipelines by guessing).
+2. **Focused decision-tree questions with recommendations:**
+   - When invoked **standalone** for interactive design grilling (e.g. *"clarify this plan"*, *"grill me"*), walk down the decision tree one focused question at a time, providing your `(Recommended)` answer and waiting for feedback before continuing.
+   - When gating an automated ticket run at Step 1, ask only the concrete blocking external decision(s) concisely with a `(Recommended)` option and wait for confirmation before editing code.

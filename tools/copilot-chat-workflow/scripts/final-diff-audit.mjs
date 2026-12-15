@@ -4,7 +4,9 @@
  * 100% Language-Agnostic Pre-Review & Pre-PR Static Diff Audit against base branch.
  *
  * Keeps ONLY strictly universal, zero-false-positive invariants:
- *   1. Untracked scratch/doc clutter left inside the repository (`.md`, `.log`, `.tmp`, `.bak`, `.scratch/`).
+ *   1. Leaked AI workflow scratch/state files placed outside `.audit/` (`.scratch/`, `.out-of-scope/`,
+ *      or root-level `feature_list.json` / `review_signoff.json` / `jira-context.json` — never blocking
+ *      a developer's own untracked `.md` notes or legitimate documentation tasks).
  *   2. Newly added test-only backdoor markers (`@VisibleForTesting`, `__testOnly`) and `[DEBUG-*]` probes on `+` diff lines.
  *   3. Non-blocking `legacyDeletionWarnings` when existing null-checks or exception handlers are deleted on `-` lines
  *      (surfaced to `Spec-Reviewer` for Chesterton's Fence verification—never hard-blocked blindly).
@@ -95,11 +97,15 @@ export async function runFinalDiffAudit({ repo, base = "" }) {
   const hardFailures = [];
   const legacyDeletionWarnings = [];
 
-  // 1. Check untracked repo scratch / debug clutter
+  // 1. Check leaked AI workflow state/scratch artifacts placed outside `.audit/`
+  //    (never block a developer's own untracked `.md` notes or legitimate documentation changes)
   for (const u of untracked) {
-    if (/\.(md|log|tmp|bak|orig|tsv)$/i.test(u) || /^\.scratch\/|^\.out-of-scope\/|^CONTEXT\.md$/i.test(u)) {
+    if (
+      /^(\.scratch|\.out-of-scope)\//i.test(u) ||
+      /(^|\/)(feature_list(\.lock)?\.json|review_signoff(\.(spec|standards))?\.json|jira-context\.json|batch-queue\.json)$/i.test(u)
+    ) {
       hardFailures.push(
-        `[Repo Pollution Forbidden] Untracked file '${u}' inside repository. Workflow state and docs must stay outside the repo.`
+        `[Repo Pollution Forbidden] Workflow state/scratch file '${u}' leaked outside '.audit/'. Keep workflow artifacts inside '.audit/'.`
       );
     }
   }

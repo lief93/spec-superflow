@@ -2,13 +2,13 @@
  * enterprise-workflow.js
  * Zero-Dependency OpenCode Global Plugin (~/.config/opencode/plugins/enterprise-workflow.js).
  *
- * Implements all 5 Claude-Code-style Anti-Forgetting Memory Timings + Coordinator Context Guard
+ * Implements all 5 Claude-Code-style Anti-Forgetting Memory Timings + Pre-Commit Hygiene
  * (zero stateful file locks — pairs cleanly with pstack-style `sf-sequence` verifiable commit units):
  *
  *   1. `experimental.chat.system.transform`  : Injects <=200-line `MEMORY.md` index into main & subagents.
  *   2. `experimental.chat.messages.transform`: Attaches <=5 matched memory cards to the latest user turn.
  *   3. `tool.execute.before`                 : Hard-blocks `block-write` paths, destructive git commands,
- *                                              Bug edits before RED repro, and root Coordinator bloat.
+ *                                              and pre-commit debug/backdoor leftovers.
  *   4. `tool.execute.after`                  : Appends `<system-reminder>` path rules directly to `read`/`edit`
  *                                              tool output (distance = 0 tokens) + compacts heavy build logs.
  *   5. `experimental.session.compacting`     : Preserves active project rules across `/compact`.
@@ -23,13 +23,9 @@ const registeredContexts = new WeakSet();
 const callArgsCache = new Map();
 const sessionsEditedInTurn = new Set();
 const sessionIdleBounces = new Map();
-const coordinatorReadCounts = new Map();
-let rootCoordinatorSessionId = "";
 
 const WRITE_TOOL_RE =
   /^(write|edit|multiedit|apply_patch|patch|write_file|edit_file|create_file)$/i;
-const READ_TOOL_RE =
-  /^(read|view|read_file|readfile)$/i;
 const BASH_TOOL_RE =
   /^(bash|sh|zsh|shell|run_command|run_in_terminal)$/i;
 
@@ -150,14 +146,9 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
 
         const { mem } = await loadWorkflowModules();
         const repoDir = getRepoDir();
-        const bugInfo = mem.markBugRedRequiredIfBugPrompt({ repo: repoDir, promptText });
         const rec = mem.recallForPrompt({ repo: repoDir, prompt: promptText, sessionId: "" });
-        const bugBanner = bugInfo.bugMode
-          ? "<system-reminder>\n[ACTIVE BUG SCIENTIFIC RED-LOOP GATE]: Because this ticket is Type: Bug, production source edits are blocked until a failing RED reproduction test runs (`sf-debug` / `sf-sequence`: failing test first, then the fix)!\n</system-reminder>"
-          : "";
-        const combinedReminder = [rec?.reminder || "", bugBanner].filter(Boolean).join("\n\n");
+        const combinedReminder = rec?.reminder || "";
         if (!combinedReminder) return;
-        if (promptText.includes("[ACTIVE BUG SCIENTIFIC RED-LOOP GATE]")) return;
 
         const clonedParts = parts.slice();
         clonedParts[textIdx] = {
@@ -171,7 +162,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
       } catch {}
     },
 
-    // Timing 3a: Pre-Tool Hard Blocking (`block-write` paths, Destructive Git, Bug RED-first, Coordinator Guard)
+    // Timing 3a: Pre-Tool Hard Blocking (`block-write` paths, Destructive Git, Pre-Commit Hygiene)
     "tool.execute.before": async (input, output) => {
       const toolName = String(input?.tool || "");
       const sessionID = String(input?.sessionID || "");
@@ -200,7 +191,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         throw new Error(destructiveCheck.reason);
       }
 
-      // 0a. Check Project Memory `block-write` rules
+      // 1. Check Project Memory `block-write` rules
       const memCheck = mem.checkFileAccess({
         repo: repoDir,
         event: "before",
@@ -213,63 +204,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         throw new Error(memCheck.reason);
       }
 
-      // 0b. Check Bug Scientific RED-Loop before production writes
-      const redCheck = mem.checkBugRedGateBeforeWrite({
-        repo: repoDir,
-        toolName,
-        targetFile,
-      });
-      if (redCheck.blocked) {
-        throw new Error(redCheck.reason);
-      }
-
-      // 1. Coordinator Context-Window Guard: once root session activates `spec-superflow`, route edits & heavy builds to subagents!
-      if (
-        /^skill$/i.test(toolName) &&
-        /^spec-superflow$/i.test(String(args.name || "")) &&
-        sessionID &&
-        !rootCoordinatorSessionId
-      ) {
-        rootCoordinatorSessionId = sessionID;
-      }
-      if (rootCoordinatorSessionId && sessionID === rootCoordinatorSessionId) {
-        const isLocalAuditOrWorkflowArtifact =
-          targetFile && /(?:^|[\\/])(?:\.audit|\.agent-workflow)(?:[\\/]|$)/.test(targetFile);
-        if (
-          READ_TOOL_RE.test(toolName) &&
-          targetFile &&
-          !isLocalAuditOrWorkflowArtifact &&
-          !targetFile.includes("/skills/")
-        ) {
-          const prevReads = coordinatorReadCounts.get(sessionID) || 0;
-          if (prevReads >= 3) {
-            throw new Error(
-              `[COORDINATOR_CONTEXT_GUARD] Root Coordinator has already read ${prevReads} repository files directly. ` +
-                `To guard the context window, delegate exploration or blind review to a read-only subagent via 'task' (subagent_type: "explore").`
-            );
-          }
-          coordinatorReadCounts.set(sessionID, prevReads + 1);
-        }
-        if (WRITE_TOOL_RE.test(toolName) && !isLocalAuditOrWorkflowArtifact) {
-          throw new Error(
-            `[COORDINATOR_SUBAGENT_REQUIRED] This root Spec Superflow session is strictly the Coordinator (Guard the Context Window). ` +
-              `Delegate implementation and testing to a fresh 'task' subagent (subagent_type: "general").`
-          );
-        }
-        if (
-          BASH_TOOL_RE.test(toolName) &&
-          /\b(gradlew|gradle|mvn|mvnw|hvigorw|xcodebuild|cargo\s+(?:build|test)|go\s+test|pytest|dotnet\s+(?:build|test)|(?:npm|pnpm|yarn)\s+test)\b/.test(
-            String(commandLine || "")
-          )
-        ) {
-          throw new Error(
-            `[COORDINATOR_SUBAGENT_REQUIRED] Do NOT run heavy build/test suites directly in the root Coordinator session. ` +
-              `Delegate build/test verification to a fresh child subagent via the 'task' tool (subagent_type: "general").`
-          );
-        }
-      }
-
-      // 2. Pre-Commit Diff Hygiene Check (`0` debug probes, `0` test backdoors, `0` untracked scratch clutter)
+      // 2. Pre-Commit Diff Hygiene Check (`0` debug probes, `0` test backdoors, `0` leaked workflow scratch dirs)
       if (BASH_TOOL_RE.test(toolName) && commandLine) {
         const preCommit = await hook.evaluatePreCommitGates({ repoDir, commandLine });
         if (preCommit.blocked) {
@@ -295,18 +230,6 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const repoDir = getRepoDir(targetFile, commandLine);
 
         if (output && typeof output.output === "string" && BASH_TOOL_RE.test(toolName)) {
-          mem.recordBugRedTestResult({
-            repo: repoDir,
-            commandLine,
-            toolOutput: output.output,
-          });
-          const rb = mem.enforceBugRedPostBashRollback({ repo: repoDir });
-          if (rb.rolledBack?.length > 0) {
-            output.output =
-              `${output.output}\n\n<system-reminder>\n` +
-              `[BUG_SCIENTIFIC_RED_LOOP_ROLLBACK] Rolled back premature production modification on [${rb.rolledBack.join(", ")}] ` +
-              `because no failing RED reproduction test has been executed yet. First write & run a failing RED test!\n</system-reminder>`;
-          }
           output.output = mem.compactBuildOutput(commandLine, output.output);
         }
 
