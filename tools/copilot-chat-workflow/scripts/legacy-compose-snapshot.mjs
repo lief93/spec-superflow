@@ -71,9 +71,21 @@ function parseArgs(argv) {
 function findGradle813Binary() {
   const distsRoot = path.join(os.homedir(), ".gradle", "wrapper", "dists");
   if (fs.existsSync(distsRoot)) {
-    for (const d of fs.readdirSync(distsRoot)) {
-      if (!d.startsWith("gradle-8.1")) continue;
+    const dirs = fs
+      .readdirSync(distsRoot)
+      .filter((d) => /^gradle-(8\.|9\.)/.test(d))
+      .sort((a, b) => {
+        const rank = (name) => {
+          if (name.startsWith("gradle-8.1")) return 0;
+          if (name.startsWith("gradle-8.")) return 1;
+          if (name.startsWith("gradle-9.0")) return 2;
+          return 3;
+        };
+        return rank(a) - rank(b) || a.localeCompare(b);
+      });
+    for (const d of dirs) {
       const sub = path.join(distsRoot, d);
+      if (!fs.statSync(sub).isDirectory()) continue;
       for (const h of fs.readdirSync(sub)) {
         const bin = path.join(sub, h, d.replace(/-bin$|-all$/, ""), "bin", "gradle");
         if (fs.existsSync(bin)) return bin;

@@ -1,13 +1,15 @@
 {
   "description": "External Per-Project Component Registry (~/.agent-workflow/memory/projects/<project-slug>/component_registry.json) for deterministic Figma-to-Code reuse across page_shell, business_composite, and atomic tiers.",
   "component_thresholds": {
-    "px": 65.0,
-    "ssim": 0.55,
-    "page_shell_px": 0.0,
-    "page_shell_ssim": 0.0,
+    "px": 80.0,
+    "ssim": 0.72,
+    "page_shell_px": 80.0,
+    "page_shell_ssim": 0.72,
+    "small_component_min_dim_dp": 48,
+    "small_component_ssim": 0.2,
     "min_ink_ratio_factor": 0.25,
     "max_text_dy_dp": 10.0,
-    "relax_text_color": true
+    "relax_text_color": false
   },
   "components": [
     {
@@ -38,8 +40,8 @@
       "figma_name_fallback": ["button/primary", "primary button"],
       "figma_name_contains": ["primary button"],
       "thresholds": {
-        "px": 60.0,
-        "ssim": 0.50
+        "px": 80.0,
+        "ssim": 0.72
       }
     }
   ]

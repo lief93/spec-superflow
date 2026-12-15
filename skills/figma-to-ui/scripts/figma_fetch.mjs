@@ -23,13 +23,15 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 
 const DEFAULT_COMPONENT_THRESHOLDS = {
-  px: 65.0,
-  ssim: 0.55,
-  page_shell_px: 0.0,
-  page_shell_ssim: 0.0,
+  px: 80.0,
+  ssim: 0.72,
+  page_shell_px: 80.0,
+  page_shell_ssim: 0.72,
+  small_component_min_dim_dp: 48,
+  small_component_ssim: 0.2,
   min_ink_ratio_factor: 0.25,
   max_text_dy_dp: 10.0,
-  relax_text_color: true,
+  relax_text_color: false,
 };
 
 function realPathSafe(p) {
@@ -397,6 +399,7 @@ function evaluateComponentRegistry(root, rb, figmaCompMeta, figmaCompSets, regis
         import: hit.import,
         signature: hit.signature,
         notes: hit.notes || undefined,
+        explicit_thresholds: hit.thresholds || undefined,
         thresholds: { ...defaultTierThresholds, ...(hit.thresholds || {}) },
         match_by: matchBy,
         box_dp: effectiveBox,

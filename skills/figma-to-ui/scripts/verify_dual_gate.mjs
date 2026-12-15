@@ -606,13 +606,15 @@ async function main() {
   const chromeBoxes = detectSystemChromeBoxes(manifest, rawIndex, vpW, vpH);
 
   const compThresholds = {
-    px: 65.0,
-    ssim: 0.55,
-    page_shell_px: 0.0,
-    page_shell_ssim: 0.0,
+    px: 80.0,
+    ssim: 0.72,
+    page_shell_px: 80.0,
+    page_shell_ssim: 0.72,
+    small_component_min_dim_dp: 48,
+    small_component_ssim: 0.2,
     min_ink_ratio_factor: 0.25,
     max_text_dy_dp: 10.0,
-    relax_text_color: true,
+    relax_text_color: false,
     ...(manifest?.component_thresholds || {}),
   };
   if (Number.isFinite(cliCompPx)) {
@@ -721,9 +723,15 @@ async function main() {
       const minPx = Number.isFinite(cliCompPx)
         ? cliCompPx
         : (mcItem.thresholds?.px ?? (isShell ? compThresholds.page_shell_px : compThresholds.px));
-      const minSsim = Number.isFinite(cliCompSsim)
+      const rawMinSsim = Number.isFinite(cliCompSsim)
         ? cliCompSsim
         : (mcItem.thresholds?.ssim ?? (isShell ? compThresholds.page_shell_ssim : compThresholds.ssim));
+      const isSmallControl = Math.min(box[2] || 0, box[3] || 0) < (compThresholds.small_component_min_dim_dp ?? 48);
+      const hasExplicitSsim = Number.isFinite(cliCompSsim) || Number.isFinite(mcItem.explicit_thresholds?.ssim);
+      const minSsim =
+        isSmallControl && !hasExplicitSsim
+          ? Math.min(rawMinSsim, compThresholds.small_component_ssim ?? 0.2)
+          : rawMinSsim;
 
       // For `page_shell` top-bars when OS status bar was omitted in headless snapshot (`contentShiftYDp < 0`),
       // inspect the shell's actual rendered header band `[box[0], Math.max(0, box[1] + contentShiftYDp), box[2], box[3]]` on `cpRaw`!
@@ -740,14 +748,27 @@ async function main() {
       const presenceMissing =
         saRaw.inkRatio > 0.025 && sbRaw.inkRatio < Math.min(0.012, saRaw.inkRatio * compThresholds.min_ink_ratio_factor);
 
-      // Compare non-text visual box for atomic/composite components; for `page_shell` chrome, presence + title text (Gate 2) + shell threshold apply
-      const ntA = safeCrop(fgNT, box, vpW, vpH);
-      const ntB = isShell
-        ? safeCrop(buildNonTextPair(cpRaw, cpRaw, [], vpW, vpH, []).fgNT, cpTargetBox, vpW, vpH)
-        : safeCrop(cpNT, box, vpW, vpH);
-      const ntMask = isShell ? null : safeCrop(mask, box, vpW, vpH);
-      const r = ntA && ntB && ntA.bitmap.width === ntB.bitmap.width && ntA.bitmap.height === ntB.bitmap.height
-        ? evalPair(ntA, ntB, scaleDp, ntMask)
+      // Build clean local non-text + status-bar-masked pair for this component box so unrendered OS Status Bar
+      // or font-family differences inside a colored `page_shell` TopBar never contaminate `px` / `SSIM`!
+      const localShiftY = isShell ? cpTargetBox[1] - box[1] : 0;
+      const toLocalBoxes = (arr, applyShift = false) =>
+        (arr || [])
+          .map((item) => item.box_dp || item.box)
+          .filter(Boolean)
+          .map(([bx, by, bw, bh]) => [bx - box[0], by - (applyShift ? cpTargetBox[1] : box[1]), bw, bh])
+          .filter(([lx, ly, lw, lh]) => lx + lw > 0 && ly + lh > 0 && lx < box[2] && ly < box[3]);
+      // Mask union of Figma-side and (if shifted) Rendered-side text & OS-chrome boxes identically on BOTH crops!
+      const localMasks = [
+        ...toLocalBoxes(chromeBoxes, false).map((b) => ({ box_dp: b })),
+        ...toLocalBoxes(textBoxes, false).map((b) => ({ box_dp: b })),
+        ...(localShiftY !== 0 ? toLocalBoxes(textBoxes, true).map((b) => ({ box_dp: b })) : []),
+      ];
+      const localPair =
+        rawFgCrop.bitmap.width === rawCpCrop.bitmap.width && rawFgCrop.bitmap.height === rawCpCrop.bitmap.height
+          ? buildNonTextPair(rawFgCrop, rawCpCrop, [], box[2], box[3], localMasks)
+          : null;
+      const r = localPair
+        ? evalPair(localPair.fgNT, localPair.cpNT, scaleDp, localPair.mask)
         : { px: 100, ssim: 1, diagnostics: [] };
 
       const ok = !presenceMissing && r.px >= minPx && r.ssim >= minSsim;

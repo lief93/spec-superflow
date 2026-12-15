@@ -1786,13 +1786,12 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
     // 0 files created inside `repo`!
     assert.equal(fs.existsSync(path.join(repo, "component_registry.json")), false);
 
-    // Write external `component_registry.json` (`page_shell` + `atomic`) and run `--reapply-registry`
+    // Write external `component_registry.json` using strict DEFAULT 80% / 0.72 micro-diff thresholds (NO custom relaxation!)
     fs.mkdirSync(path.dirname(coldJson.component_registry_path), { recursive: true });
     fs.writeFileSync(
       coldJson.component_registry_path,
       JSON.stringify(
         {
-          component_thresholds: { px: 60.0, ssim: 0.45, page_shell_px: 0.0, page_shell_ssim: 0.0 },
           components: [
             {
               name: "StatefulPageScaffold",
@@ -1840,27 +1839,29 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
         }
       };
 
-      // Build 1x (200x400) Figma GT vs Rendered PNG where `StatefulPageScaffold` renders a 36dp dark header at y=0..36
-      // (omitting the 20dp OS StatusBar, so `content` shifts vertically by dy = -16dp!) AND `AppPrimaryButton` is 30dp tall instead of 36dp!
+      // Build 1x (200x400) Figma GT:
       const gtImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
-      fillRect(gtImg, 0, 20, 200, 32, 0xf2f4f8ff); // Figma mock header y=20..52
+      fillRect(gtImg, 0, 20, 200, 32, 0xf2f4f8ff); // Figma mock light header y=20..52 (32dp)
       fillRect(gtImg, 24, 30, 80, 10, 0x222222ff); // Figma header title ink
       fillRect(gtImg, 16, 80, 168, 90, 0x1a80e6ff); // Custom Reminder Card y=80..170
-      fillRect(gtImg, 16, 340, 168, 36, 0xe95322ff); // Figma button y=340..376 (36dp)
+      fillRect(gtImg, 16, 340, 168, 36, 0xe95322ff); // Figma button y=340..376 (36dp, #E95322)
 
-      const renderedGood = new Jimp({ width: 200, height: 400, color: 0xffffffff });
-      fillRect(renderedGood, 0, 0, 200, 36, 0x263238ff); // Repo `StatefulPageScaffold` dark TopBar y=0..36 (diff color & height, no 20dp status bar -> -16dp shift!)
-      fillRect(renderedGood, 24, 12, 80, 10, 0xffffffff); // Scaffold header title ink
-      fillRect(renderedGood, 16, 64, 168, 90, 0x1a80e6ff); // Exact Custom Reminder Card shifted by -16dp (y=64..154)!
-      fillRect(renderedGood, 16, 324, 168, 30, 0xd84315ff); // Repo `AppPrimaryButton` shifted by -16dp (y=324..354, 30dp tall instead of 36dp!)
+      // 3a. POSITIVE MICRO-DIFF: `StatefulPageScaffold` renders a 36dp light `#F7F8FA` TopBar at y=0..36 (+4dp taller, omitting 20dp OS StatusBar -> dy=-16dp shift!)
+      // and `AppPrimaryButton` renders 32dp tall (`-4dp` token diff, `#DF4B1C` brand token) -> MUST PASS default 80% / 0.72!
+      const renderedMicroDiff = new Jimp({ width: 200, height: 400, color: 0xffffffff });
+      fillRect(renderedMicroDiff, 0, 0, 200, 36, 0xf7f8faff);
+      fillRect(renderedMicroDiff, 24, 12, 80, 10, 0x1f2937ff);
+      fillRect(renderedMicroDiff, 16, 64, 168, 90, 0x1a80e6ff); // Shifted by -16dp (y=64..154)
+      fillRect(renderedMicroDiff, 16, 324, 168, 32, 0xdf4b1cff); // Shifted by -16dp, 32dp vs 36dp, #DF4B1C vs #E95322
 
       const gtPng = path.join(figmaOut, "gt.png");
       const goodPng = path.join(figmaOut, "good.png");
+      const wrongThemeHeaderPng = path.join(figmaOut, "wrong_header.png");
       const badContentPng = path.join(figmaOut, "bad_content.png");
       await gtImg.write(gtPng);
-      await renderedGood.write(goodPng);
+      await renderedMicroDiff.write(goodPng);
 
-      // Without `matched_components` (unregistered), `verify_dual_gate.mjs` FAILS due to header diff & -16dp content shift!
+      // Without `matched_components` (unregistered), `verify_dual_gate.mjs` FAILS due to -16dp content shift!
       const noRegManifest = path.join(figmaOut, "no_reg_manifest.json");
       const mfWithReg = JSON.parse(fs.readFileSync(path.join(figmaOut, "assets_manifest.json"), "utf8"));
       fs.writeFileSync(noRegManifest, JSON.stringify({ ...mfWithReg, matched_components: [] }, null, 2));
@@ -1871,18 +1872,31 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
       });
       assert.equal(gateWithoutReg.status, 1);
 
-      // With `component_registry.json` applied, `verify_dual_gate.mjs` auto-aligns `dy=-16dp` below `page_shell` and PASSES (`exit 0`)!
+      // With `component_registry.json` at strict default `80% / 0.72`, micro-diff TopBar + Button PASSES (`exit 0`)!
       const gateWithReg = spawnSync(
         process.execPath,
         [verifyGateScript, gtPng, goodPng, path.join(figmaOut, "assets_manifest.json")],
         { env: { ...process.env, NODE_PATH: nodePathCandidate }, encoding: "utf8" }
       );
-      assert.equal(gateWithReg.status, 0, `Expected PASS but got:\n${gateWithReg.stdout}\n${gateWithReg.stderr}`);
+      assert.equal(gateWithReg.status, 0, `Expected PASS at 80%/0.72 but got:\n${gateWithReg.stdout}\n${gateWithReg.stderr}`);
       assert.match(gateWithReg.stdout, /PAGE SHELL CONTENT SYNC: dy=-16dp/);
 
-      // Anti-rubber-stamp negative control: breaking the custom `Custom Reminder Card` inside `content` MUST STILL FAIL!
-      const renderedBad = renderedGood.clone();
-      fillRect(renderedBad, 16, 64, 168, 90, 0xccccccff); // Wrong color on custom content card!
+      // 3b. NEGATIVE WRONG-THEME BUG: Dark `#263238` TopBar against Light `#F2F4F8` Figma Header MUST FAIL default `80% / 0.72`!
+      const renderedWrongHeader = renderedMicroDiff.clone();
+      fillRect(renderedWrongHeader, 0, 0, 200, 36, 0x263238ff);
+      fillRect(renderedWrongHeader, 24, 12, 80, 10, 0xffffffff);
+      await renderedWrongHeader.write(wrongThemeHeaderPng);
+      const gateWrongHeader = spawnSync(
+        process.execPath,
+        [verifyGateScript, gtPng, wrongThemeHeaderPng, path.join(figmaOut, "assets_manifest.json")],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate }, encoding: "utf8" }
+      );
+      assert.equal(gateWrongHeader.status, 1);
+      assert.match(gateWrongHeader.stdout, /\[FAIL\]\[RepoComponent\] StatefulPageScaffold/);
+
+      // 3c. NEGATIVE CUSTOM-CONTENT BUG: Breaking `Custom Reminder Card` inside `content` MUST ALSO FAIL!
+      const renderedBad = renderedMicroDiff.clone();
+      fillRect(renderedBad, 16, 64, 168, 90, 0xccccccff);
       await renderedBad.write(badContentPng);
       const gateBadContent = spawnSync(
         process.execPath,
