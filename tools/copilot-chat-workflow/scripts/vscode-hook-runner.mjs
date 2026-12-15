@@ -84,7 +84,11 @@ export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
   const effectiveBase = getRecordedBaseBranch(gitTop) || "main";
   const diffCheck = await runFinalDiffAudit({ repo: gitTop, base: effectiveBase });
   const dirty = getWorkingTreeDirtyFiles(gitTop);
-  const bugRedCommit = verifyBugRedSatisfiedForCommit({ repo: gitTop, changedFiles: dirty });
+  const bugRedCommit = verifyBugRedSatisfiedForCommit({
+    repo: gitTop,
+    changedFiles: dirty,
+    base: effectiveBase,
+  });
   // During intermediate `sf-sequence` commits (e.g. Commit 1 scaffold before Commit 2 companion test),
   // skip `MEMORY_COMPANION_REQUIRED` on intermediate commits (final-diff-audit & open-pr enforce it at PR time!)
   const commitHardFailures = diffCheck.hardFailures.filter(

@@ -788,8 +788,9 @@ export function enforceBugRedPostBashRollback({ repo = process.cwd() }) {
   return { rolledBack: prodModified };
 }
 
-export function verifyBugRedSatisfiedForCommit({ repo = process.cwd(), changedFiles = [] }) {
+export function verifyBugRedSatisfiedForCommit({ repo = process.cwd(), changedFiles = [], base = "" }) {
   const { dirs } = loadMergedMemories(repo);
+  const gitTop = getGitTopOrNull(repo);
   const redFile = path.join(dirs.stateDir, "bug-red-state.json");
   if (!fs.existsSync(redFile)) return { ok: true, violations: [] };
   try {
@@ -800,9 +801,12 @@ export function verifyBugRedSatisfiedForCommit({ repo = process.cwd(), changedFi
         "[BUG_RED_PROOF_MISSING] Active Bug fix has not demonstrated a failing RED reproduction test run prior to production changes."
       );
     }
-    if (st.required && Array.isArray(changedFiles) && changedFiles.length > 0 && !changedFiles.some((f) => isTestFile(f))) {
+    const effectiveBase = base || (gitTop ? readRecordedRunBaseBranch(gitTop) : "") || "main";
+    const branchFiles = gitTop ? getChangedFilesAgainstBase(gitTop, effectiveBase) : [];
+    const allTouchedFiles = [...new Set([...(Array.isArray(changedFiles) ? changedFiles : []), ...branchFiles])];
+    if (st.required && allTouchedFiles.length > 0 && !allTouchedFiles.some((f) => isTestFile(f))) {
       violations.push(
-        "[BUG_REGRESSION_TEST_MISSING] Bug fix commit must include the regression unit test."
+        "[BUG_REGRESSION_TEST_MISSING] Bug fix branch/commit must include a regression unit test."
       );
     }
     return { ok: violations.length === 0, violations };

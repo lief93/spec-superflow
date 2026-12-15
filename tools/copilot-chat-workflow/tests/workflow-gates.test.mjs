@@ -39,6 +39,8 @@ import {
   checkDestructiveCommandOrLock,
   compactBuildOutput,
   runSingleFileRepoLinter,
+  markBugRedRequiredIfBugPrompt,
+  recordBugRedTestResult,
 } from "../scripts/memory-engine.mjs";
 import {
   initFeatureList,
@@ -167,6 +169,46 @@ test("2. Stateless pre-commit gate (vscode-hook-runner) rejects debug/backdoor m
     const prePrBeforeTest = await runFinalDiffAudit({ repo, base: "main" });
     assert.equal(prePrBeforeTest.ok, false);
     assert.match(prePrBeforeTest.hardFailures.join("\n"), /MEMORY_COMPANION_REQUIRED: payment-requires-test/);
+
+    // 3. Bug-fix 2-commit `sf-sequence` (Commit 1: RED test -> Commit 2: production fix alone) is supported cleanly!
+    execSync("git checkout -- . && git checkout -b fix/pay-bug", { cwd: repo, stdio: "ignore" });
+    markBugRedRequiredIfBugPrompt({ repo, promptText: "Type: Bug - fix payment rounding defect" });
+    recordBugRedTestResult({
+      repo,
+      commandLine: "./gradlew testDebugUnitTest",
+      toolOutput: "LegacyPaymentManagerTest > rounding FAILED\njava.lang.AssertionError",
+      isError: true,
+    });
+    // Without any test on the branch yet, committing production-only fix is still blocked:
+    fs.writeFileSync(legacyFile, legacyLines.slice(0, -1).concat(cohesiveAddition).join("\n"));
+    const bugNoTestYet = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "fix: premature fix without test"',
+    });
+    assert.equal(bugNoTestYet.blocked, true);
+    assert.match(bugNoTestYet.reason, /\[BUG_REGRESSION_TEST_MISSING\]/);
+
+    // Commit 1: stage & commit ONLY the RED regression test first
+    execSync("git checkout -- .", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "src/test/payment"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, "src/test/payment/LegacyPaymentManagerTest.kt"),
+      "package com.app.payment\nclass LegacyPaymentManagerTest {}\n"
+    );
+    const bugCommit1TestOnly = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "test(payment): add failing reproduction test"',
+    });
+    assert.equal(bugCommit1TestOnly.blocked, false);
+    commitWithDate(repo, "test(payment): add failing reproduction test", "2026-01-10T10:05:00Z");
+
+    // Commit 2: stage & commit ONLY the production fix (test already committed in Commit 1 on fix/pay-bug!)
+    fs.writeFileSync(legacyFile, legacyLines.slice(0, -1).concat(cohesiveAddition).join("\n"));
+    const bugCommit2ProdOnly = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "fix(payment): handle rounding defect"',
+    });
+    assert.equal(bugCommit2ProdOnly.blocked, false);
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;
