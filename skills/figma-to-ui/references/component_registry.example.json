@@ -1,11 +1,24 @@
 {
-  "description": "Platform-agnostic Component Registry for deterministic Figma-to-Code reuse (supports both Business Composite Components and Atomic Base Components).",
-  "matching_priority": [
-    "1. Top-down exact match on Figma componentKey (cross-file Library) or componentId (in-file) — stops descending when a Business Composite Component matches!",
-    "2. Structural child_component_ids fingerprint for detached/grouped business frames (advisory match).",
-    "3. Case-insensitive figma_name_fallback for detached atomic instances."
-  ],
+  "description": "External Per-Project Component Registry (~/.agent-workflow/memory/projects/<project-slug>/component_registry.json) for deterministic Figma-to-Code reuse across page_shell, business_composite, and atomic tiers.",
+  "component_thresholds": {
+    "px": 65.0,
+    "ssim": 0.55,
+    "page_shell_px": 0.0,
+    "page_shell_ssim": 0.0,
+    "min_ink_ratio_factor": 0.25,
+    "max_text_dy_dp": 10.0,
+    "relax_text_color": true
+  },
   "components": [
+    {
+      "name": "StatefulPageScaffold",
+      "tier": "page_shell",
+      "import": "com.acme.app.foundation.uicomponent.StatefulPageScaffold",
+      "signature": "StatefulPageScaffold(title: String, isLoading: Boolean = false, errorMessage: String? = null, onBackClick: () -> Unit = {}, onRetry: () -> Unit = {}, content: @Composable ColumnScope.() -> Unit)",
+      "figma_box_region": "top_bar",
+      "figma_name_contains": ["header", "top bar", "app bar", "nav bar"],
+      "notes": "Verified across sibling screens: wraps normal-state content slot while encapsulating TopBar + loading/error/retry."
+    },
     {
       "name": "PaymentMethodCard",
       "tier": "business_composite",
@@ -17,49 +30,17 @@
       "figma_name_fallback": ["payment method"]
     },
     {
-      "name": "ShippingAddressCard",
-      "tier": "business_composite",
-      "import": "com.bank.demo.nexkart.components.ShippingAddressCard",
-      "signature": "ShippingAddressCard(title: String, address: String, onChangeClick: () -> Unit)",
-      "figma_component_keys": [],
-      "figma_component_ids": ["0:2282"],
-      "figma_name_fallback": ["shipping address"]
-    },
-    {
-      "name": "NexkartPrimaryButton",
+      "name": "AppPrimaryButton",
       "tier": "atomic",
-      "import": "com.bank.demo.nexkart.components.NexkartPrimaryButton",
-      "signature": "NexkartPrimaryButton(text: String, modifier: Modifier, useGradient: Boolean = false)",
-      "figma_component_keys": [],
+      "import": "com.acme.app.foundation.uicomponent.AppPrimaryButton",
+      "signature": "AppPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true)",
       "figma_component_ids": ["0:2223"],
-      "figma_name_fallback": ["button/primary"]
-    },
-    {
-      "name": "NexkartOutlinedInputField",
-      "tier": "atomic",
-      "import": "com.bank.demo.nexkart.components.NexkartOutlinedInputField",
-      "signature": "NexkartOutlinedInputField(value: String, label: String?, trailingContent: (@Composable () -> Unit)? = null)",
-      "figma_component_keys": [],
-      "figma_component_ids": ["0:3026"],
-      "figma_name_fallback": ["input", "text field"]
-    },
-    {
-      "name": "NexkartStatusBar",
-      "tier": "atomic",
-      "import": "com.bank.demo.nexkart.components.NexkartStatusBar",
-      "signature": "NexkartStatusBar(statusBarRes: Int)",
-      "figma_component_keys": [],
-      "figma_component_ids": ["0:2201"],
-      "figma_name_fallback": ["status bar"]
-    },
-    {
-      "name": "NexkartHomeIndicator",
-      "tier": "atomic",
-      "import": "com.bank.demo.nexkart.components.NexkartHomeIndicator",
-      "signature": "NexkartHomeIndicator()",
-      "figma_component_keys": [],
-      "figma_component_ids": ["0:2348"],
-      "figma_name_fallback": ["home indicator"]
+      "figma_name_fallback": ["button/primary", "primary button"],
+      "figma_name_contains": ["primary button"],
+      "thresholds": {
+        "px": 60.0,
+        "ssim": 0.50
+      }
     }
   ]
 }

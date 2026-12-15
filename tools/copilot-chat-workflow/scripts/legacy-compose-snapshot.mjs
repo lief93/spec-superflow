@@ -123,9 +123,10 @@ function isPureUiSafeKotlinFile(absFile) {
 
 function resolveVerifyDualGateScript() {
   const candidates = [
+    path.join(getWorkflowHome(), "skills", "sf-figma", "scripts", "verify_dual_gate.mjs"),
     path.join(getWorkflowHome(), "skills", "figma-to-ui", "scripts", "verify_dual_gate.mjs"),
     path.resolve(__dirname, "../../../skills/figma-to-ui/scripts/verify_dual_gate.mjs"),
-    path.join(os.homedir(), ".agents/skills/figma-to-ui/scripts/verify_dual_gate.mjs"),
+    path.join(os.homedir(), ".agents/skills/sf-figma/scripts/verify_dual_gate.mjs"),
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
@@ -135,6 +136,7 @@ function resolveVerifyDualGateScript() {
 
 function resolveNodePathForGate() {
   const candidates = [
+    path.join(getWorkflowHome(), "skills", "sf-figma", "node_modules"),
     path.join(getWorkflowHome(), "skills", "figma-to-ui", "node_modules"),
     path.resolve(__dirname, "../../../skills/figma-to-ui/node_modules"),
     path.join(os.homedir(), ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"),
@@ -362,7 +364,7 @@ export function runLegacyComposeSnapshot(opts) {
   // Auto-stage rendered UI screenshot(s) into active external run's `screenshots/` folder for `open-pr.mjs`!
   let stagedScreenshots = [];
   try {
-    const runRoot = computeWorkspaceRunRoot(repoRoot);
+    const runRoot = computeWorkspaceRunRoot(gitTop);
     const stateFile = path.join(runRoot, "state.json");
     if (fs.existsSync(stateFile)) {
       const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));

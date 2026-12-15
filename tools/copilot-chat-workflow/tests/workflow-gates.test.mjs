@@ -1605,3 +1605,297 @@ test("14. 3-Tier Enterprise Base-Branch Resolution (zero sf-memory) & Pre-PR Ups
     fs.rmSync(wfHome, { recursive: true, force: true });
   }
 });
+
+test("15. External Component Registry auto-resolution, sibling Figma precedent check, offline --reapply-registry, and Dual-Threshold page_shell visual gate", async () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-comp-reg-"));
+  const figmaOut = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-figma-out-"));
+  const figmaFetchScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/figma_fetch.mjs");
+  const verifyGateScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/verify_dual_gate.mjs");
+  const nodePathCandidate = path.join(
+    os.homedir(),
+    ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"
+  );
+
+  // Mock Figma file with TWO sibling screens sharing the same mock TopBar (`comp:topbar`) & PrimaryButton (`comp:btn`)
+  const mockDoc = {
+    name: "Enterprise App Figma",
+    document: {
+      id: "0:0",
+      name: "Document",
+      type: "DOCUMENT",
+      children: [
+        {
+          id: "1:1",
+          name: "Settings Flow",
+          type: "CANVAS",
+          children: [
+            {
+              id: "100:1",
+              name: "Account Settings (Existing Sibling)",
+              type: "FRAME",
+              absoluteBoundingBox: { x: 0, y: 0, width: 200, height: 400 },
+              children: [
+                {
+                  id: "100:2",
+                  name: "Common Header",
+                  type: "INSTANCE",
+                  componentId: "comp:topbar",
+                  absoluteBoundingBox: { x: 0, y: 20, width: 200, height: 32 },
+                },
+                {
+                  id: "100:3",
+                  name: "Primary CTA",
+                  type: "INSTANCE",
+                  componentId: "comp:btn",
+                  absoluteBoundingBox: { x: 16, y: 340, width: 168, height: 36 },
+                },
+              ],
+            },
+            {
+              id: "200:1",
+              name: "Notification Settings (New Page)",
+              type: "FRAME",
+              absoluteBoundingBox: { x: 300, y: 0, width: 200, height: 400 },
+              children: [
+                {
+                  id: "200:2",
+                  name: "Status Bar",
+                  type: "FRAME",
+                  absoluteBoundingBox: { x: 300, y: 0, width: 200, height: 20 },
+                },
+                {
+                  id: "200:3",
+                  name: "Common Header",
+                  type: "INSTANCE",
+                  componentId: "comp:topbar",
+                  absoluteBoundingBox: { x: 300, y: 20, width: 200, height: 32 },
+                },
+                {
+                  id: "200:4",
+                  name: "Custom Reminder Card",
+                  type: "FRAME",
+                  fills: [{ type: "SOLID", color: { r: 0.1, g: 0.5, b: 0.9 } }],
+                  absoluteBoundingBox: { x: 316, y: 80, width: 168, height: 90 },
+                },
+                {
+                  id: "200:5",
+                  name: "Primary CTA",
+                  type: "INSTANCE",
+                  componentId: "comp:btn",
+                  absoluteBoundingBox: { x: 316, y: 340, width: 168, height: 36 },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    res.setHeader("Content-Type", "application/json");
+    if (u.pathname === "/v1/files/AppFileKey") {
+      res.end(JSON.stringify(mockDoc));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const apiBase = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    execSync("git remote add origin https://ghe.corp.internal/mobile/unified-shell-app.git", {
+      cwd: repo,
+      stdio: "ignore",
+    });
+
+    // 1. `--check-siblings` finds that existing sibling screen `Account Settings` uses the exact same `comp:topbar`!
+    // (Use async `spawn` so the in-process mock HTTP `server` event loop is not blocked!)
+    const sibRes = await new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [
+          figmaFetchScript,
+          "--check-siblings",
+          "AppFileKey",
+          "--component-id",
+          "comp:topbar",
+          "--exclude-node",
+          "200:1",
+        ],
+        {
+          env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome, FIGMA_TOKEN: "figd_mock", FIGMA_API_BASE: apiBase },
+          stdio: ["ignore", "pipe", "pipe"],
+        }
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d.toString()));
+      child.stderr.on("data", (d) => (stderr += d.toString()));
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    assert.equal(sibRes.status, 0);
+    const sibJson = JSON.parse(sibRes.stdout.trim());
+    assert.equal(sibJson.matchingSiblingScreens.length, 1);
+    assert.equal(sibJson.matchingSiblingScreens[0].screenName, "Account Settings (Existing Sibling)");
+
+    // 2. Prepare `raw_v1.json`, `math_hints.json`, and `assets_manifest.json` for `200:1`, then bootstrap external `component_registry.json` + `--reapply-registry`
+    const targetScreen = mockDoc.document.children[0].children[1];
+    fs.writeFileSync(
+      path.join(figmaOut, "raw_v1.json"),
+      JSON.stringify({
+        document: targetScreen,
+        components: {
+          "comp:topbar": { key: "k_topbar", name: "Common Header" },
+          "comp:btn": { key: "k_btn", name: "Primary CTA" },
+        },
+        componentSets: {},
+      })
+    );
+    fs.writeFileSync(path.join(figmaOut, "math_hints.json"), JSON.stringify({ viewport_dp: [200, 400] }));
+    fs.writeFileSync(
+      path.join(figmaOut, "assets_manifest.json"),
+      JSON.stringify({
+        screen_id: "200:1",
+        name: "Notification Settings",
+        viewport_dp: [200, 400],
+        assets: [],
+        components: [
+          { node_id: "200:3", name: "Common Header", type: "INSTANCE", box_dp: [0, 20, 200, 32] },
+          { node_id: "200:4", name: "Custom Reminder Card", type: "FRAME", box_dp: [16, 80, 168, 90] },
+          { node_id: "200:5", name: "Primary CTA", type: "INSTANCE", box_dp: [16, 340, 168, 36] },
+        ],
+        text_boxes: [],
+        system_chrome_boxes: [{ node_id: "200:2", name: "Status Bar", kind: "status_bar", box_dp: [0, 0, 200, 20] }],
+      })
+    );
+
+    // First run `--reapply-registry` BEFORE registry exists -> discovers expected external path with `component_registry_exists: false`
+    const coldReapply = spawnSync(
+      process.execPath,
+      [figmaFetchScript, "--reapply-registry", figmaOut, "--repo", repo],
+      { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+    );
+    assert.equal(coldReapply.status, 0);
+    const coldJson = JSON.parse(coldReapply.stdout.trim());
+    assert.equal(coldJson.component_registry_exists, false);
+    assert.match(coldJson.component_registry_path, /mobile__unified-shell-app\/component_registry\.json$/);
+    // 0 files created inside `repo`!
+    assert.equal(fs.existsSync(path.join(repo, "component_registry.json")), false);
+
+    // Write external `component_registry.json` (`page_shell` + `atomic`) and run `--reapply-registry`
+    fs.mkdirSync(path.dirname(coldJson.component_registry_path), { recursive: true });
+    fs.writeFileSync(
+      coldJson.component_registry_path,
+      JSON.stringify(
+        {
+          component_thresholds: { px: 60.0, ssim: 0.45, page_shell_px: 0.0, page_shell_ssim: 0.0 },
+          components: [
+            {
+              name: "StatefulPageScaffold",
+              tier: "page_shell",
+              import: "com.acme.ui.StatefulPageScaffold",
+              signature: "StatefulPageScaffold(title, state, onRetry) { content() }",
+              figma_component_ids: ["comp:topbar"],
+              figma_box_region: "top_bar",
+            },
+            {
+              name: "AppPrimaryButton",
+              tier: "atomic",
+              import: "com.acme.ui.AppPrimaryButton",
+              signature: "AppPrimaryButton(text, onClick)",
+              figma_component_ids: ["comp:btn"],
+            },
+          ],
+        },
+        null,
+        2
+      )
+    );
+
+    const warmReapply = spawnSync(
+      process.execPath,
+      [figmaFetchScript, "--reapply-registry", figmaOut, "--repo", repo],
+      { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+    );
+    assert.equal(warmReapply.status, 0);
+    const warmJson = JSON.parse(warmReapply.stdout.trim());
+    assert.equal(warmJson.component_registry_exists, true);
+    assert.equal(warmJson.matched_count, 2);
+
+    // 3. Real pixel Dual-Threshold verification via `verify_dual_gate.mjs` (when jimp/pixelmatch/ssim.js node_modules are cached locally)
+    if (fs.existsSync(path.join(nodePathCandidate, "jimp"))) {
+      const { createRequire } = await import("node:module");
+      const reqOss = createRequire(path.join(nodePathCandidate, "jimp", "package.json"));
+      const { Jimp } = reqOss("jimp");
+
+      const fillRect = (img, x, y, w, h, rgba) => {
+        for (let py = Math.max(0, y); py < Math.min(img.bitmap.height, y + h); py++) {
+          for (let px = Math.max(0, x); px < Math.min(img.bitmap.width, x + w); px++) {
+            img.setPixelColor(rgba, px, py);
+          }
+        }
+      };
+
+      // Build 1x (200x400) Figma GT vs Rendered PNG where `StatefulPageScaffold` renders a 36dp dark header at y=0..36
+      // (omitting the 20dp OS StatusBar, so `content` shifts vertically by dy = -16dp!) AND `AppPrimaryButton` is 30dp tall instead of 36dp!
+      const gtImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
+      fillRect(gtImg, 0, 20, 200, 32, 0xf2f4f8ff); // Figma mock header y=20..52
+      fillRect(gtImg, 24, 30, 80, 10, 0x222222ff); // Figma header title ink
+      fillRect(gtImg, 16, 80, 168, 90, 0x1a80e6ff); // Custom Reminder Card y=80..170
+      fillRect(gtImg, 16, 340, 168, 36, 0xe95322ff); // Figma button y=340..376 (36dp)
+
+      const renderedGood = new Jimp({ width: 200, height: 400, color: 0xffffffff });
+      fillRect(renderedGood, 0, 0, 200, 36, 0x263238ff); // Repo `StatefulPageScaffold` dark TopBar y=0..36 (diff color & height, no 20dp status bar -> -16dp shift!)
+      fillRect(renderedGood, 24, 12, 80, 10, 0xffffffff); // Scaffold header title ink
+      fillRect(renderedGood, 16, 64, 168, 90, 0x1a80e6ff); // Exact Custom Reminder Card shifted by -16dp (y=64..154)!
+      fillRect(renderedGood, 16, 324, 168, 30, 0xd84315ff); // Repo `AppPrimaryButton` shifted by -16dp (y=324..354, 30dp tall instead of 36dp!)
+
+      const gtPng = path.join(figmaOut, "gt.png");
+      const goodPng = path.join(figmaOut, "good.png");
+      const badContentPng = path.join(figmaOut, "bad_content.png");
+      await gtImg.write(gtPng);
+      await renderedGood.write(goodPng);
+
+      // Without `matched_components` (unregistered), `verify_dual_gate.mjs` FAILS due to header diff & -16dp content shift!
+      const noRegManifest = path.join(figmaOut, "no_reg_manifest.json");
+      const mfWithReg = JSON.parse(fs.readFileSync(path.join(figmaOut, "assets_manifest.json"), "utf8"));
+      fs.writeFileSync(noRegManifest, JSON.stringify({ ...mfWithReg, matched_components: [] }, null, 2));
+
+      const gateWithoutReg = spawnSync(process.execPath, [verifyGateScript, gtPng, goodPng, noRegManifest], {
+        env: { ...process.env, NODE_PATH: nodePathCandidate },
+        encoding: "utf8",
+      });
+      assert.equal(gateWithoutReg.status, 1);
+
+      // With `component_registry.json` applied, `verify_dual_gate.mjs` auto-aligns `dy=-16dp` below `page_shell` and PASSES (`exit 0`)!
+      const gateWithReg = spawnSync(
+        process.execPath,
+        [verifyGateScript, gtPng, goodPng, path.join(figmaOut, "assets_manifest.json")],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate }, encoding: "utf8" }
+      );
+      assert.equal(gateWithReg.status, 0, `Expected PASS but got:\n${gateWithReg.stdout}\n${gateWithReg.stderr}`);
+      assert.match(gateWithReg.stdout, /PAGE SHELL CONTENT SYNC: dy=-16dp/);
+
+      // Anti-rubber-stamp negative control: breaking the custom `Custom Reminder Card` inside `content` MUST STILL FAIL!
+      const renderedBad = renderedGood.clone();
+      fillRect(renderedBad, 16, 64, 168, 90, 0xccccccff); // Wrong color on custom content card!
+      await renderedBad.write(badContentPng);
+      const gateBadContent = spawnSync(
+        process.execPath,
+        [verifyGateScript, gtPng, badContentPng, path.join(figmaOut, "assets_manifest.json")],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate }, encoding: "utf8" }
+      );
+      assert.equal(gateBadContent.status, 1);
+      assert.match(gateBadContent.stdout, /\[FAIL\]\[NonText\] Custom Reminder Card/);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
+    fs.rmSync(figmaOut, { recursive: true, force: true });
+  }
+});
