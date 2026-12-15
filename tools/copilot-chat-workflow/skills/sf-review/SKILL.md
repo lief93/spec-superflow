@@ -27,24 +27,29 @@ Look for the originating spec in this order:
 2. A ticket/spec path or text passed by the user, or issue references in commit messages.
 3. Any spec document referenced by the user. If none exists in a standalone ad-hoc review, ask the user or skip the Spec axis and note "no spec available".
 
-### 3. Identify the Standards sources
+### 3. Identify the Standards sources (Two Strict Tiers: Hard Violations vs. Smell Judgment Notes)
 
-1. Recorded external project memory: `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo .` plus any documented standards file in the repository (`CONTRIBUTING.md`, `CODING_STANDARDS.md` if present).
-2. **Recent `HEAD`-relative repository commits (zero-doc local convention truth):** For every directory touched by `git diff` (UI, state/domain, data/mock/config, dependency manifests, and test suites), inspect `git log --no-merges -n 10 --format="%h %cs %s" --stat -- <touched-dir>` and read 1–2 real existing files on `<fixed-point>` in each touched layer. Local team conventions observed in recent `<fixed-point>` commits always override generic outside preferences (e.g. if recent repo screens extract strings to i18n resources, hardcoded user-facing literals fail; if the repo uses inline literals directly, inline literals pass; if the repo already has a mock/environment/data-loader mechanism, inventing a parallel ad-hoc mock fails).
-3. **Fowler Code Smells & Test Authenticity Baseline** (applies everywhere unless an explicit repository standard overrides a stylistic heuristic):
-   - **Zero Constructor & Test-Seam Pollution (Hard Gate):** Any failure from `final-diff-audit.mjs`, or exposing an internal helper, mapper, clock, dispatcher, lambda, or flag on an existing production constructor solely for unit-test mocking (even if callers pass a default/hardcoded instance) → hard `FAIL`.
-   - **Boundary & External Schema Discipline (Hard Gate):** Leaking raw transport/framework wire DTOs across a module's public domain surface, or silently fabricating unrequested fields onto an existing production endpoint's authoritative wire DTO / mock fixture to piggyback unrelated feature data instead of isolating behind a dedicated port/operation seam → hard `FAIL`.
-   - **Tautological / No-Op Fake Tests & Uninstalled Test Stack (Hard Gate):** Unit tests that never instantiate or exercise the real class/ViewModel/function under test (e.g. only testing `String.trim()` / `data class copy()`, mocking the subject itself, or copying the production formula into the expected value), or importing test libraries/runners absent from the repository's existing tests and dependency manifests → hard `FAIL`.
-   - **Mysterious Name** — a function, variable, or type whose name hides what it does or holds → rename it.
-   - **Duplicated Code** — the same logic shape repeated across hunks/files → extract the shared shape.
-   - **Feature Envy** — a method reaching repeatedly into another object's getters more than its own state → move behavior onto the domain type.
-   - **Data Clumps / Boolean Soup** — `>= 3` synchronized boolean status flags (`isLoading`, `isError`, `isSuccess`...) permitting illegal combined states, or fields travelling together → model as an explicit discriminated union / sealed state machine or value object (hard `FAIL` when illegal states can occur).
-   - **Primitive Obsession** — raw primitives/strings standing in for a domain concept or adding a dependency without actually using its typed model → use the domain type or remove the dead dependency.
-   - **Repeated Switches** — the same `switch`/`if`-cascade recurring across sites → replace with polymorphism or one shared dispatch table.
-   - **Shotgun Surgery** — one logical change forcing scattered edits across unrelated files → co-locate what changes together.
-   - **Divergent Change (God Class)** — stuffing an unrelated new domain responsibility directly into an already overloaded class → extract a cohesive collaborator (do not fail cohesive additions that naturally belong to the class).
-   - **Speculative Generality & Middle Man** — single-implementation interfaces, unused dependencies, or pass-through wrappers that hide zero complexity (unless recent commits in this repo mandate that exact DI layer) → delete/inline.
-   - **Message Chains & Refused Bequest** — deep `a.b().c().d()` chains or subclasses ignoring inherited contracts → encapsulate or prefer composition.
+#### Tier A — Hard Violations (Any Breach = `## Standards Verdict: FAIL`)
+1. **Recorded Project Memory & Documented Repo Standards:** `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo .` plus any documented standards file in the repository (`CONTRIBUTING.md`, `CODING_STANDARDS.md` if present).
+2. **Established Local Repository Conventions (`HEAD`-relative sibling truth):** For every directory/layer touched by `git diff` (UI, state/domain, data/mock/config, dependency manifests, and test suites), inspect `git log --no-merges -n 10 --format="%h %cs %s" --stat -- <touched-dir>` and read 1–2 real existing sibling files on `<fixed-point>`. Established conventions consistently followed by existing sibling files in this repository are **binding standards, never optional suggestions**—bypassing, wrapping around, or introducing a parallel mechanism alongside the repository's unified mechanisms (whether for resources, styling/design system, state, DI, data/mock loading, or tests) is a **Hard Violation (`FAIL`)**, regardless of whether runtime or visual checks pass. Conversely, where local repo precedent endorses a pattern, it always overrides generic outside preferences.
+3. **Seam, Boundary & Test Authenticity Invariants:**
+   - **Zero Constructor & Test-Seam Pollution:** Any failure from `final-diff-audit.mjs`, or exposing an internal helper, mapper, clock, dispatcher, lambda, or flag on an existing production constructor solely for unit-test mocking → `FAIL`.
+   - **Boundary & External Schema Discipline:** Leaking raw transport/framework wire DTOs across a module's public domain surface, or silently fabricating unrequested fields onto an existing production endpoint's authoritative wire DTO / mock fixture to piggyback unrelated feature data instead of isolating behind a dedicated port/operation seam → `FAIL`.
+   - **Tautological / No-Op Fake Tests & Uninstalled Test Stack:** Unit tests that never instantiate or exercise the real class/ViewModel/function under test, copy production formulas into expected values, or import test libraries/runners absent from the repository's existing tests and dependency manifests → `FAIL`.
+   - **Illegal Combined States (`Boolean Soup`):** `>= 3` synchronized boolean status flags (`isLoading`, `isError`, `isSuccess`...) permitting impossible combined states instead of an explicit discriminated union / sealed state machine → `FAIL`.
+
+#### Tier B — Baseline Fowler Code Smells (Non-Blocking `Judgment Notes` — Repo Overrides)
+On top of Tier A, carry the Fowler smell baseline (_Refactoring_, ch.3) below. **Two rules bind Tier B:** (1) **The repo overrides** — wherever an established Tier A repo convention endorses something Tier B would flag, suppress the smell; (2) **Always a judgment call** — Tier B smells are labelled heuristics (`Judgment Notes`), whereas Tier A breaches above are **always `Hard Violations` (`FAIL`) and must never be downgraded into `Judgment Notes`**:
+- **Mysterious Name** — a function, variable, or type whose name hides what it does or holds → rename it.
+- **Duplicated Code** — the same logic shape repeated across hunks/files → extract the shared shape.
+- **Feature Envy** — a method reaching repeatedly into another object's getters more than its own state → move behavior onto the domain type.
+- **Data Clumps** — the same few fields or parameters travelling together repeatedly → bundle into a domain type.
+- **Primitive Obsession** — raw primitives/strings standing in for a domain concept or adding a dependency without using its typed model → use the domain type or remove the dead dependency.
+- **Repeated Switches** — the same `switch`/`if`-cascade recurring across sites → replace with polymorphism or one shared dispatch table.
+- **Shotgun Surgery** — one logical change forcing scattered edits across unrelated files → co-locate what changes together.
+- **Divergent Change (God Class)** — stuffing an unrelated new domain responsibility directly into an already overloaded class → extract a cohesive collaborator (do not flag cohesive additions that naturally belong to the class).
+- **Speculative Generality & Middle Man** — single-implementation interfaces, unused dependencies, or pass-through wrappers that hide zero complexity (unless Tier A repo conventions mandate that layer) → delete/inline.
+- **Message Chains & Refused Bequest** — deep `a.b().c().d()` chains or subclasses ignoring inherited contracts → encapsulate or prefer composition.
 
 ### 4. Spawn both read-only sub-agents in parallel
 
@@ -64,12 +69,12 @@ Send a single turn spawning **two parallel read-only sub-agents**:
 
 #### Standards Sub-Agent Brief
 - Inspect `git diff <fixed-point>...HEAD`, `final-diff-audit.mjs`, `memory-engine.mjs --mode=recall-session`, and **read 1–2 real existing files from recent `<fixed-point>` commits (`git log --no-merges -n 10 --format="%h %cs %s" --stat -- <dir>`) in every touched layer** (production, config/dependencies, and test directories).
-- Audit against **Step 3** above: (a) Zero constructor & test-seam pollution; (b) Local team idiom & existing infrastructure/mock reuse alignment (respecting repo conventions over outside preferences); and (c) Fowler code smells & behavioral unit-test authenticity.
+- Audit against **Step 3** above: any **Tier A** breach (recorded memory/standards, established sibling-file repository conventions & mechanisms, or seam/boundary/test authenticity) is a **Hard Violation** requiring `verdict: FAIL`; **Tier B** Fowler smells are reported only as non-blocking **Judgment Notes** (suppressed whenever Tier A repo precedent endorses the pattern).
 - If an active `feature_list.json` run exists, execute the binding signoff command before returning:
   ```bash
   node ~/.agent-workflow/scripts/feature-list.mjs --mode=review --repo . --reviewer standards --verdict PASS|FAIL --summary "<1-line reason>"
   ```
-- Output (`<= 350` words) starting with `## Standards Verdict: PASS` or `## Standards Verdict: FAIL`, separating **Hard Violations** (must fix before PR, citing `file:line` + repo precedent) from non-blocking **Judgment Notes**.
+- Output (`<= 350` words) starting with `## Standards Verdict: PASS` or `## Standards Verdict: FAIL`, separating **Hard Violations** (Tier A — must fix before PR, citing `file:line` + repo precedent) from non-blocking **Judgment Notes** (Tier B baseline smells only).
 
 ### 5. Aggregate side by side
 

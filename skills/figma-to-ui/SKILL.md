@@ -9,7 +9,10 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
 
 ## Core Engineering Rules
 1. **ZERO VISION**: Never read or inspect PNG/JPG screenshots. Work strictly from `framelink.json`, `math_hints.json`, `assets_manifest.json`, `raw_v1.json`, and `verify_dual_gate.mjs` text diagnostics.
-2. **AUTO-BOOTSTRAPPED EXTERNAL COMPONENT REGISTRY + SIBLING PRECEDENT**:
+2. **REPOSITORY CONVENTIONS OVER RAW FIGMA LITERALS**:
+   - Figma defines **what** the screen shows (hierarchy, layout intent, visual semantics); the host repository's existing sibling screens define **how** code expresses it (shared components, theme/design-system tokens, resource/localization access, and state wiring).
+   - Map Figma values onto the repository's established conventions and design system whenever the codebase already defines them; use raw Figma numeric/style literals only in greenfield repos or dimensions where the repository has no established convention. Never bypass or wrap-override repository conventions just to chase raw Figma numbers.
+3. **AUTO-BOOTSTRAPPED EXTERNAL COMPONENT REGISTRY + SIBLING PRECEDENT**:
    - External per-project registry lives at `~/.agent-workflow/memory/projects/<project-slug>/component_registry.json` (`math_hints.json` exposes its exact `component_registry_path` and `component_registry_exists`). Never write `component_registry.json` inside the target Git repository.
    - **First-run bootstrap (or new unmatched Figma instances)**: When `component_registry_exists` is `false` (or `figma_component_candidates` contains unmatched components), scan the repository's shared UI component directory and 2–3 existing sibling screens (`git log`) to map existing code components across 3 tiers:
      - `"page_shell"`: unified page container/scaffold used by sibling screens (e.g. encapsulating page chrome/top-bar and state slots; use `"figma_box_region": "top_bar"` or `"figma_name_contains"` to bind its top-bar chrome while keeping the `content` body under strict pixel verification);
@@ -19,16 +22,16 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
      - By default, all registered components (including `page_shell` top-bars) must satisfy **`px >= 80.0%, SSIM >= 0.72`**, which tolerates genuine Design-System micro-diffs (standard icon strokes, corner radii, subtle token shifts, `<= 12dp` bar/button height differences) while **failing** on wrong theme colors, wrong button variants, disabled state bugs, or `2x` height mismatches.
      - If a reused component fails `80% / 0.72`, **first check whether you missed a supported component prop/variant** (e.g. `backgroundColor`, `immersive`, `showTopBar`, `variant`).
      - **NEVER lower `component_thresholds` or per-component `thresholds` below `80% / 0.72` without proven sibling precedent**: only if you verify via existing sibling screens in the repository (`git log` / sibling screen imports, or `figma_fetch.mjs --check-siblings` when sibling frames share the same Figma file) that the codebase already uses that exact component with its built-in styling/icons may you record a precedent-backed `thresholds` override (citing the sibling file/commit in `"notes"`) or let Stage 2 adjudicate `PASS_WITH_NOTES` once all configurable props match. Otherwise treat an unresolvable `> 20%` diff as a real mismatch and clarify with the user rather than forcing a mismatched component or silently lowering thresholds.
-3. **RESPONSIVE FLOW LAYOUT**:
+4. **RESPONSIVE FLOW LAYOUT**:
    - Build custom `content` with responsive containers (`Column`/`Row`/`Box`/`LazyColumn` on Compose; `VStack`/`HStack`/`ZStack`/`List` on SwiftUI; `Column`/`Row`/`Stack`/`List` on ArkUI).
-   - Target **`0` `.offset()` calls** (derive exact `padding` and `spacedBy` gaps from `math_hints.json` / `raw_v1.json`; reserve `.offset()` strictly for genuinely bleeding/overlapping decorations).
+   - Target **`0` `.offset()` calls** (use flow padding and spacing; reserve `.offset()` strictly for genuinely bleeding/overlapping decorations).
    - Respect `raw_v1.json` bottom-to-top z-order (`children` array order).
-4. **DATA-DRIVEN MODELS**:
+5. **DATA-DRIVEN MODELS**:
    - Define typed UI state & item models (`data class` / `struct` / `interface`) for repeated cards/rows and pass a default-populated `uiState` into the screen.
-5. **USE EXPORTED ASSETS AS-IS**:
+6. **USE EXPORTED ASSETS AS-IS**:
    - Copy needed non-text graphic PNGs from `assets_manifest.json` (excluding icons already owned inside reused repository components) into the platform resource folder and render at their `box_dp` dimensions.
-6. **NO FONT-WIDTH HACKS**:
-   - Never tweak `letterSpacing` to chase cross-font glyph width differences. On Compose, set `PlatformTextStyle(includeFontPadding = false)` and `LineHeightStyle(Alignment.Center, Trim.None)` on custom text styles.
+7. **NO FONT-WIDTH HACKS**:
+   - Never tweak `letterSpacing` to chase cross-font glyph width differences.
 
 ## Mandatory 2-Stage Workflow
 
@@ -75,10 +78,10 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - **Custom `content` & exported assets** outside `matched_components` are audited at strict **`px >= 94.0% / SSIM >= 0.88`** (with automatic vertical content-origin alignment when a registered `page_shell` header has a different height from Figma's mock header).
    - **Registered `matched_components`** (`page_shell` / `business_composite` / `atomic`) are audited under **component-level thresholds** (`component_thresholds` in `component_registry.json` or `--component-px` / `--component-ssim`), verifying component presence & text while tolerating the repo component's own Design System token/height/icon differences.
    - **Exit code `0`**: **`PASS`** — Done!
-   - **Exit code `1`**: Inspect every `[FAIL]` item + its attached `ASSET_SPEC` / `RAW_NODE_SPEC`, fix the root cause cleanly (never dropping registered repo components to chase Figma drift), and repeat Steps 4–5 (up to 3 rounds).
+   - **Exit code `1`**: Inspect every `[FAIL]` item + its attached `ASSET_SPEC` / `RAW_NODE_SPEC`, fix genuine layout/mapping defects cleanly (**never** dropping registered repo components or breaking established repository conventions to chase raw Figma pixel drift), and repeat Steps 4–5 (up to 3 rounds).
 
 ### Stage 2: Independent Review Adjudication (Only if Residual `[FAIL]` Remains)
 - The builder **cannot** self-waive residual failures. List each residual `[FAIL]` with its exact source file/line and `raw_v1.json` reference.
-- Invoke an independent, read-only, zero-vision Review Agent to inspect the code against `raw_v1.json` and `component_registry.json`:
-  - **Custom `content` disagrees with `raw_v1.json`, or builder omitted/misconfigured a registered repository component** → **`FAIL`** (cite exact code line mismatch and bounce back to builder).
-  - **Code is faithful to `raw_v1.json` / `component_registry.json` and residual diff comes solely from font/platform rendering or verified sibling-precedent Design System behavior** → **`PASS_WITH_NOTES`**.
+- Invoke an independent, read-only, zero-vision Review Agent to inspect the code against `raw_v1.json`, `component_registry.json`, and sibling repository conventions:
+  - **Code missed a layout/semantic intent in `raw_v1.json`, omitted/misconfigured a repository component, or violated sibling repository conventions** → **`FAIL`** (cite exact code line mismatch and bounce back to builder).
+  - **Code faithfully implements the screen's semantic intent using the repository's established components & conventions, and residual pixel diff comes solely from font/platform rendering or the repository's own design-system values** → **`PASS_WITH_NOTES`**.
