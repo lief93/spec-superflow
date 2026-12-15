@@ -100,7 +100,7 @@ function createIsolatedTrialEnv({ root, baseClone, baseCommit, caseSpec, trialNu
 
   fs.mkdirSync(path.dirname(bareOrigin), { recursive: true });
   execSync(`git init --bare --quiet "${bareOrigin}"`, { stdio: "ignore" });
-  execSync(`git -C "${bareOrigin}" config receive.shallowUpdate true`, { stdio: "ignore" });
+  execSync(`git --git-dir="${bareOrigin}" config receive.shallowUpdate true`, { stdio: "ignore" });
   execSync(`git clone --quiet "${baseClone}" "${wtDir}"`, { stdio: "ignore" });
   execSync(`git checkout --force -B main ${baseCommit}`, { cwd: wtDir, stdio: "ignore" });
   execSync('git config user.email "dev@mobile.internal"', { cwd: wtDir, stdio: "ignore" });

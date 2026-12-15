@@ -325,7 +325,7 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
     const prevWf = process.env.AGENT_WORKFLOW_HOME;
     try {
       process.env.AGENT_WORKFLOW_HOME = wfHome;
-      execSync("git init --bare", { cwd: bareRemote, stdio: "ignore" });
+      execSync(`git init --bare "${bareRemote}"`, { stdio: "ignore" });
       execSync(`git remote add localbare "${bareRemote}"`, { cwd: repo, stdio: "ignore" });
 
       const jiraScript = path.resolve(__dirname, "../scripts/jira-fetch.mjs");
@@ -381,10 +381,10 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       });
       assert.equal(uploadRes.pushed, true);
       assert.equal(uploadRes.assetBranch, "pr-assets/feat-proj-909");
-      const bareFiles = execSync("git ls-tree --name-only refs/heads/pr-assets/feat-proj-909", {
-        cwd: bareRemote,
-        encoding: "utf8",
-      }).trim();
+      const bareFiles = execSync(
+        `git --git-dir="${bareRemote}" ls-tree --name-only refs/heads/pr-assets/feat-proj-909`,
+        { encoding: "utf8" }
+      ).trim();
       assert.match(bareFiles, /01-01-figma-reference\.png/);
       assert.match(bareFiles, /02-02-ui-rendered\.png/);
       // Feature branch & working tree remain 100% free of `.png` pollution!
@@ -1417,7 +1417,7 @@ test("14. 3-Tier Enterprise Base-Branch Resolution (zero sf-memory) & Pre-PR Ups
 
   try {
     process.env.AGENT_WORKFLOW_HOME = wfHome;
-    execSync("git init --bare", { cwd: bareOrigin, stdio: "ignore" });
+    execSync(`git init --bare "${bareOrigin}"`, { stdio: "ignore" });
     execSync("git remote add origin https://ghe.corp.internal/payments/release-app.git", {
       cwd: repo,
       stdio: "ignore",

@@ -70,7 +70,7 @@ function setupCaseEnvironment({ root, baseClone, baseCommit, caseSpec }) {
 
   fs.mkdirSync(path.dirname(bareOrigin), { recursive: true });
   execSync(`git init --bare --quiet "${bareOrigin}"`, { stdio: "ignore" });
-  execSync(`git -C "${bareOrigin}" config receive.shallowUpdate true`, { stdio: "ignore" });
+  execSync(`git --git-dir="${bareOrigin}" config receive.shallowUpdate true`, { stdio: "ignore" });
 
   if (caseSpec.repoKind === "compose-todo") {
     execSync(`git clone --quiet "${baseClone}" "${wtDir}"`, { stdio: "ignore" });
