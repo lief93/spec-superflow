@@ -1150,6 +1150,8 @@ test("11. Official Anthropic Harness Additions: feature_list.json immutability, 
     assert.match(compactedPass, /\[Build output compacted: 123 lines ->/);
     assert.match(compactedPass, /BUILD SUCCESSFUL in 4s/);
     assert.ok(compactedPass.split("\n").length <= 15);
+    const compactedHvigor = compactBuildOutput("./hvigorw assembleHap", noisyPassLog);
+    assert.match(compactedHvigor, /\[Build output compacted:/);
 
     const noisyFailLog = [
       ...Array.from({ length: 100 }, (_, i) => `> Task :app:prep${i} UP-TO-DATE`),
@@ -2243,6 +2245,20 @@ test("16. End-to-End Multi-Step Lifecycle State Machine & Hostile Enterprise Env
     const jfJson = JSON.parse(jfRes.stdout.trim());
     assert.equal(jfJson.baseBranch, "release/2026.12");
     assert.equal(jfJson.baseBranchDecisionRequired, false);
+
+    // Direct push to or force-deletion of recorded `state.baseBranch` (`release/2026.12`) MUST be blocked just like `main`!
+    assert.equal(
+      checkDestructiveCommandOrLock({ repo, commandLine: "git push origin release/2026.12" }).blocked,
+      true
+    );
+    assert.equal(
+      checkDestructiveCommandOrLock({ repo, commandLine: "git branch -D release/2026.12" }).blocked,
+      true
+    );
+    assert.equal(
+      checkDestructiveCommandOrLock({ repo, commandLine: "git push -u origin feat/story-501" }).blocked,
+      false
+    );
 
     initFeatureList({
       repo,

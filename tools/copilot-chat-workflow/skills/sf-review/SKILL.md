@@ -53,7 +53,7 @@ Send a single turn spawning **two parallel read-only sub-agents**:
 #### Spec Sub-Agent Brief
 - Inspect `git diff <fixed-point>...HEAD` (and working tree diff), `final-diff-audit.mjs` output (`legacyDeletionWarnings`), and `feature-list.mjs --mode=show --repo .` (or user spec).
 - Audit:
-  1. **Every requirement / `feature_list.json` item (`#1..#N`) and its `steps`** line-by-line against real execution paths, async/lifecycle ordering, and boundary/empty/error handling (never trust self-reported `"passes": true`!).
+  1. **Every requirement / `feature_list.json` item (`#1..#N`) and its `steps`** line-by-line against real execution paths, async/lifecycle ordering, and boundary/empty/error handling (never trust self-reported `"passes": true`!). Whenever a touched module has a runnable local unit-test path in the repository, verify that **all key requirement branches, boundary conditions, and error/guard paths**—not just a single happy-path case—are exercised by behavioral tests against the real code.
   2. **Raw Jira & chronological comments** to ensure no late comment override or requirement was omitted.
   3. **Legacy Sanctity & Scope Creep:** Every `-` deleted line in legacy files must earn its place—unrequested deletion of legacy null checks, `try/catch`, fallback guards, or legacy comments, reformatting untouched code, breaking callers unnecessarily, or unrequested scope creep is an automatic `FAIL`.
 - If an active `feature_list.json` run exists (`feature-list.mjs --mode=show` returned `ok: true`), execute the binding signoff command before returning (which automatically revokes `"passes": false` on any `--failed-indices`):

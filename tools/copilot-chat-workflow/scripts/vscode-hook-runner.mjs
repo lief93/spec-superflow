@@ -204,7 +204,11 @@ async function handleVsCodeHook() {
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
     const resolvedTarget = targetFile || input.filePath || input.path || input.file || "";
 
-    const destructivePre = checkDestructiveCommandOrLock({ targetFile: resolvedTarget, commandLine });
+    const destructivePre = checkDestructiveCommandOrLock({
+      repo: gitTop,
+      targetFile: resolvedTarget,
+      commandLine,
+    });
     if (destructivePre.blocked) {
       await writeOutAndSetExit({
         hookSpecificOutput: {

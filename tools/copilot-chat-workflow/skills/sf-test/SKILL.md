@@ -35,10 +35,14 @@ Before writing a single test import:
 - Respect the pre-agreed public seam from `sf-design` (`0` test-induced constructor pollution on existing production classes).
 - Prioritize critical behaviors, state transitions, and boundary/error conditions over trivial getter/data-class boilerplate.
 
-### 2. Incremental Behavioral Verification
-For each behavior:
-- Exercise the **real** class / ViewModel / reducer / function under test (never mock the subject itself!).
-- Mock/substitute **only** true external system boundaries per [mocking.md](mocking.md), with one dedicated shape per external operation.
+### 2. Incremental Behavioral Verification & Two Imagined Edits
+For each behavior and branch:
+- Exercise the **real** class / ViewModel / reducer / function under test through its public / pre-agreed seam (never mock the subject itself, and never re-implement business formulas inside the test file).
+- Mock/substitute **only** true external system boundaries per [mocking.md](mocking.md), with one dedicated shape per external operation, and derive expected values from concrete independent literals in the requirement.
+- **Cover distinct branches in pairs:** Pair `"this never happens"` (guard/error/invalid/disabled/boundary branch) with `"a case where it does happen"` (valid/active branch) rather than testing only a single happy-path branch.
+- **Judge each test against two imagined edits:**
+  1. **Break the behavior** (return a wrong value, skip or double an effect, flip a branch condition): if the test still passes, it proves nothing—rewrite or delete it.
+  2. **Change the internals** while keeping every observable result identical: if the test fails, it is coupled to implementation—re-anchor it to the public seam.
 - Run the repository's real test command and confirm GREEN before advancing.
 
 ### 3. Refactor Only While GREEN

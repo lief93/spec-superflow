@@ -13,18 +13,15 @@ A discipline for bugs and regressions. Skip phases only when explicitly justifie
 
 Spend disproportionate effort here. **Be aggressive. Be creative. Refuse to give up.**
 
-### Ways to construct one — try them in roughly this order
+### Ways to construct one — pick the fastest one matching the project's real runtime
 
-1. **Failing test** at whatever seam reaches the bug — unit, integration, e2e.
-2. **Curl / HTTP script** against a running dev server.
-3. **CLI invocation** with a fixture input, diffing stdout against a known-good snapshot.
-4. **Headless browser / UI runner** — drives the UI, asserts on rendered state/logs.
-5. **Replay a captured trace.** Replay a real payload or event sequence through the code path in isolation.
-6. **Throwaway harness** (placed in `$TMPDIR` or `~/.agent-workflow/runs/`, never committed to the repo).
-7. **Property / fuzz loop.** Run 1000 inputs to trigger "sometimes wrong" output.
-8. **Bisection harness** (`git bisect run`).
-9. **Differential loop.** Run the same input through old vs new state and diff outputs.
-10. **Structured HITL repro** (last resort when hardware/human action is strictly required).
+1. **Failing test in the repository's native test runner** at whatever seam reaches the bug — unit, component/ViewModel, integration, or e2e (`gradlew test`, `hvigorw` local test, `xcodebuild test`, `pytest`, `go test`, `cargo test`, `vitest`/`jest`).
+2. **UI snapshot / component harness** — headless component/snapshot test (e.g. Paparazzi, SnapshotTesting, Hypium/ArkUI preview or UI test runner, headless browser).
+3. **Replay a captured payload / event sequence** through the real compiled/imported module in a focused test.
+4. **CLI / HTTP invocation** against the real binary or running local service with a fixture input.
+5. **Property / stress loop** inside the test runner (e.g. 1000 inputs or concurrent coroutine/async interleavings to trigger intermittent bugs).
+6. **Bisection / differential run** (`git bisect run` executing the native test command, or comparing old vs new branch output on the same input).
+7. **Structured HITL repro** (when real device hardware, OS permission UI, or unavailable external environment is strictly required — state why CLI reproduction cannot reach it).
 
 ### Tighten the loop
 

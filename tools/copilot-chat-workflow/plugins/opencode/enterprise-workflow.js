@@ -195,7 +195,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
       }
 
       // 0. Destructive Git Command & Immutable Feature-List Lock Guard
-      const destructiveCheck = mem.checkDestructiveCommandOrLock({ targetFile, commandLine });
+      const destructiveCheck = mem.checkDestructiveCommandOrLock({ repo: repoDir, targetFile, commandLine });
       if (destructiveCheck.blocked) {
         throw new Error(destructiveCheck.reason);
       }

@@ -734,7 +734,7 @@ export function markBugRedRequiredIfBugPrompt({ repo = process.cwd(), promptText
 
 export function recordBugRedTestResult({ repo = process.cwd(), commandLine = "", toolOutput = "", isError = false }) {
   const cmd = String(commandLine || "");
-  if (!/\b(test|tests|pytest|jest|vitest|rspec|ctest|xunit|nunit|dotnet\s+test|go\s+test|cargo\s+test|swift\s+test|xcodebuild\s+.*test|mvn\s+.*test|gradle\S*\s+.*test)\b/i.test(cmd)) {
+  if (!/\b(test|tests|pytest|jest|vitest|rspec|ctest|xunit|nunit|dotnet\s+test|go\s+test|cargo\s+test|swift\s+test|flutter\s+test|ohpm\s+.*test|hvigor\S*|xcodebuild\s+.*test|mvn\s+.*test|gradle\S*\s+.*test)\b/i.test(cmd)) {
     return { provedNow: false };
   }
   const { dirs } = loadMergedMemories(repo);
@@ -1168,7 +1168,7 @@ export function detectMissingActionScript(gitTop, actionCommand = "") {
     .map((s) => s.replace(/^["']|["']$/g, ""));
   for (const tok of tokens) {
     if (!tok || tok.startsWith("-") || /^https?:\/\//i.test(tok)) continue;
-    if (/^\.\/(gradlew|mvnw)(\.bat)?$/i.test(tok)) continue;
+    if (/^\.\/(gradlew|mvnw|hvigorw)(\.bat)?$/i.test(tok)) continue;
     if ((tok.startsWith("./") || (tok.includes("/") && !path.isAbsolute(tok))) && /\.[a-z0-9]{1,5}$|\/scripts\/|^scripts\//i.test(tok)) {
       const cleanRel = tok.replace(/^\.\//, "");
       if (!fs.existsSync(path.join(gitTop, cleanRel))) {
@@ -1183,7 +1183,7 @@ export function detectMissingActionScript(gitTop, actionCommand = "") {
  * PreToolUse Guard: Blocks high-risk destructive Git commands that wipe uncommitted work
  * or force-push / push directly to `main` or `master`, plus direct edits to `feature_list.lock.json`.
  */
-export function checkDestructiveCommandOrLock({ targetFile = "", commandLine = "" } = {}) {
+export function checkDestructiveCommandOrLock({ repo = "", targetFile = "", commandLine = "" } = {}) {
   if (targetFile && /(feature_list\.lock\.json|review_signoff\.json)$/.test(String(targetFile))) {
     return {
       blocked: true,
@@ -1201,6 +1201,17 @@ export function checkDestructiveCommandOrLock({ targetFile = "", commandLine = "
         "[IMMUTABLE_HARNESS_LOCK] Modifying or deleting 'feature_list.lock.json' / 'review_signoff.json' directly via shell is forbidden.",
     };
   }
+
+  const protectedBranches = new Set(["main", "master"]);
+  if (repo) {
+    const gitTop = getGitTopOrNull(repo);
+    const recordedBase = gitTop ? readRecordedRunBaseBranch(gitTop).replace(/^origin\//, "") : "";
+    if (recordedBase) protectedBranches.add(recordedBase);
+  }
+  const branchAlt = [...protectedBranches]
+    .map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const branchLabel = [...protectedBranches].map((b) => `'${b}'`).join("/");
 
   const destructivePatterns = [
     {
@@ -1220,12 +1231,14 @@ export function checkDestructiveCommandOrLock({ targetFile = "", commandLine = "
       msg: "Force-pushing ('git push --force' / '-f') is blocked by safety guardrails.",
     },
     {
-      re: /\bgit\s+push\s+(?:-[a-zA-Z0-9-]+\s+)*(?:origin|upstream)\s+(?:HEAD:)?(?:main|master)\b/,
-      msg: "Direct push to 'main'/'master' is blocked. Push a feature/fix branch and open a Pull Request.",
+      re: new RegExp(
+        `\\bgit\\s+push\\s+(?:-[a-zA-Z0-9-]+\\s+)*(?:origin|upstream)\\s+["']?(?:HEAD:)?(?:${branchAlt})(?:["']|\\s|$|[;&|])`
+      ),
+      msg: `Direct push to protected trunk/base branch (${branchLabel}) is blocked. Push a feature/fix branch and open a Pull Request.`,
     },
     {
-      re: /\bgit\s+branch\s+-D\s+(?:main|master)\b/,
-      msg: "Deleting 'main'/'master' branch is blocked.",
+      re: new RegExp(`\\bgit\\s+branch\\s+-D\\s+["']?(?:${branchAlt})(?:["']|\\s|$|[;&|])`),
+      msg: `Deleting protected trunk/base branch (${branchLabel}) is blocked.`,
     },
   ];
 
@@ -1247,7 +1260,7 @@ export function checkDestructiveCommandOrLock({ targetFile = "", commandLine = "
  */
 export function compactBuildOutput(commandLine, rawOutput) {
   if (typeof rawOutput !== "string" || rawOutput.length < 2500) return rawOutput;
-  if (!/\b(gradlew|gradle|mvn|mvnw|xcodebuild|pytest|cargo\s+test|npm\s+test|pnpm\s+test|yarn\s+test|flutter\s+test)\b/.test(String(commandLine || ""))) {
+  if (!/\b(gradlew|gradle|mvn|mvnw|hvigorw|hvigor|ohpm\s+test|xcodebuild|pytest|cargo\s+test|go\s+test|npm\s+test|pnpm\s+test|yarn\s+test|flutter\s+test)\b/.test(String(commandLine || ""))) {
     return rawOutput;
   }
 
@@ -1330,7 +1343,11 @@ export function runSingleFileRepoLinter({ repo = process.cwd(), targetFile = "" 
   let cmd = "";
   let args = [];
 
-  if ([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"].includes(ext)) {
+  if ([".js", ".jsx", ".ts", ".tsx", ".ets", ".mjs", ".cjs"].includes(ext)) {
+    const codeLinterBin = path.join(gitTop, "node_modules", ".bin", "codelinter");
+    const hasCodeLinterCfg = ["code-linter.json5", "codelinter.json5"].some((f) =>
+      fs.existsSync(path.join(gitTop, f))
+    );
     const eslintBin = path.join(gitTop, "node_modules", ".bin", "eslint");
     const hasEslintCfg = [
       "eslint.config.js",
@@ -1343,10 +1360,13 @@ export function runSingleFileRepoLinter({ repo = process.cwd(), targetFile = "" 
       ".eslintrc.yml",
     ].some((f) => fs.existsSync(path.join(gitTop, f)));
     const biomeBin = path.join(gitTop, "node_modules", ".bin", "biome");
-    if (hasEslintCfg && fs.existsSync(eslintBin)) {
+    if (ext === ".ets" && hasCodeLinterCfg && fs.existsSync(codeLinterBin)) {
+      cmd = codeLinterBin;
+      args = [relFile];
+    } else if (hasEslintCfg && fs.existsSync(eslintBin)) {
       cmd = eslintBin;
       args = ["--no-warn-ignored", relFile];
-    } else if (fs.existsSync(path.join(gitTop, "biome.json")) && fs.existsSync(biomeBin)) {
+    } else if (ext !== ".ets" && fs.existsSync(path.join(gitTop, "biome.json")) && fs.existsSync(biomeBin)) {
       cmd = biomeBin;
       args = ["check", relFile];
     }
