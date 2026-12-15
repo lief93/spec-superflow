@@ -17,10 +17,9 @@ Convert a Figma frame into clean, responsive, data-driven UI code verified again
 
 ## Core Engineering Rules
 1. **ZERO VISION**: Never read or inspect PNG/JPG screenshots. Work strictly from `framelink.json`, `math_hints.json`, `assets_manifest.json`, `raw_v1.json`, and `verify_dual_gate.mjs` text diagnostics.
-2. **DETERMINISTIC COMPONENT REUSE + SAFE FALLBACK**:
-   - Check `math_hints.json`'s `matched_components` first and reuse every registered shared component (mapping `component_properties` to props).
-   - If a reused shared component fails the visual gate after fixing parameters, **do NOT modify the shared component** — fall back to a page-local `private` function implementing `RAW_NODE_SPEC` 1:1 and mark it with:
-     `// TODO(design-system): fallback from <ComponentName> due to visual diff`
+2. **REPOSITORY PAGE SCAFFOLD & DESIGN-SYSTEM PRECEDENCE (CODEBASE ARCHITECTURE > FIGMA DRIFT)**:
+   - In an existing repository, inspect 1–2 recent sibling screens (`git log`) first and **always use the repository's standard page container / scaffold** (wrapping navigation bar, `loading`, `error`, `retry`, status-bar/safe-area insets, lifecycle) and **existing shared Design System components** (plus any `matched_components` in `math_hints.json`), implementing the Figma normal-state layout inside the scaffold's `content` slot.
+   - **Do NOT modify shared components** unless the ticket explicitly asks to change them, and **NEVER abandon, unwrap, or replace the repository's standard page scaffold or shared Design System components with raw 1:1 `private` drawings because of a visual/metric diff against Figma** (designers frequently draw approximate headers/shells in Figma; production architecture and shared components always win). Configure the scaffold/component's supported public props/slots as closely to Figma as its API allows, and write page-local `private` functions only for genuinely screen-specific UI inside the `content` slot that no existing component covers.
 3. **RESPONSIVE FLOW LAYOUT**:
    - Build screens with responsive containers (`Column`/`Row`/`Box`/`LazyColumn` on Compose; `VStack`/`HStack`/`ZStack`/`List` on SwiftUI; `Column`/`Row`/`Stack`/`List` on ArkUI).
    - Target **`0` `.offset()` calls** (derive exact `padding` and `spacedBy` gaps from `math_hints.json` / `raw_v1.json`; reserve `.offset()` strictly for genuinely bleeding/overlapping decorations).
@@ -51,10 +50,10 @@ Convert a Figma frame into clean, responsive, data-driven UI code verified again
    - `./figma_out/<screen>/math_hints.json` (`viewport_bg_color`, CSS-proportional `clamped_radii`, `scaled_texts`, `matched_components`, `boxes`)
    - `./figma_out/<screen>/assets_manifest.json` (exported PNGs, `components`, `text_boxes`, `system_chrome_boxes`)
    - `./figma_out/<screen>/raw_v1.json` (exact lossless Figma subtree & z-order)
-3. **Implement UI**: Write clean, modular, responsive screen code with private helpers/colors to avoid symbol clashes.
+3. **Implement UI**: Place the screen inside the repository's standard page scaffold/container (reusing its built-in `loading` / `error` / `retry` / header handling when the repo provides one), and write clean, modular, responsive `content` UI with private helpers to avoid symbol clashes.
 4. **Render Real Screenshot**:
    - **Greenfield Android (repo already has Paparazzi)**: `./gradlew :app:recordPaparazziDebug --tests <TestClass>`
-   - **Existing Android Repo without Paparazzi**: Split the pure visual screen into stateless `<Feature>Content.kt` (matching the repository's own string/resource/theme conventions, with no ViewModel/DI/Navigation coupling inside `<Feature>Content.kt`), and run the external snapshot & dual-gate bridge:
+   - **Existing Android Repo without Paparazzi**: Keep the production screen wrapped in the repository's standard page scaffold, extract or pass the normal-state visual body `<Feature>Content.kt` (matching the repository's own string/resource/theme/component conventions, with no ViewModel/DI/Navigation coupling), and run the external snapshot & dual-gate bridge:
      ```bash
      node ~/.agent-workflow/scripts/legacy-compose-snapshot.mjs \
        --repo <repoRoot> \
@@ -75,6 +74,6 @@ Convert a Figma frame into clean, responsive, data-driven UI code verified again
 ### Stage 2: Independent Review Adjudication (Only if Residual `[FAIL]` Remains)
 - The builder **cannot** self-waive residual failures. Instead, list each residual `[FAIL]` with its exact source file/line and `raw_v1.json` reference.
 - Invoke an independent, read-only, zero-vision Review Agent to inspect the actual code against `raw_v1.json` and answer **one single question** per residual `[FAIL]`:
-  > **Is this diff caused by code disagreeing with `raw_v1.json`, or is the code already faithful to `raw_v1.json` with the diff caused solely by font/platform rendering differences?**
-  - **Code disagrees with `raw_v1.json`** → **`FAIL`** (cite exact code line vs `raw_v1.json` mismatch and bounce back to builder to fix).
-  - **Code is faithful to `raw_v1.json`** → **`PASS_WITH_NOTES`** (pass with a 1-sentence note for developer awareness).
+  > **Is this diff caused by screen-specific `content` code disagreeing with `raw_v1.json`, OR is the screen-specific code already faithful to `raw_v1.json` with the diff caused solely by (a) font/platform rendering differences or (b) built-in chrome/tokens/spacing owned by the repository's standard Page Scaffold or shared Design System components?**
+  - **Screen-specific code disagrees with `raw_v1.json`** (or bypassed a repository Page Scaffold / shared component) → **`FAIL`** (cite exact code line vs `raw_v1.json` / repo component mismatch and bounce back to builder to fix).
+  - **Screen-specific code is faithful to `raw_v1.json` and diff comes solely from font/platform rendering or reused repository Page Scaffold / Design System components** → **`PASS_WITH_NOTES`** (keep the repository's standard scaffold/component and pass with a 1-sentence note).
