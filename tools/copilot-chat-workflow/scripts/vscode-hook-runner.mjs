@@ -35,7 +35,7 @@ import {
 } from "./memory-engine.mjs";
 
 const BUILD_CACHE_PATH_RE =
-  /^(\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|out|coverage|DerivedData|Pods|oh_modules)\/|\/(build|node_modules|oh_modules)\//;
+  /^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|out|coverage|DerivedData|Pods|oh_modules)\/|\/(build|node_modules|oh_modules)\//;
 
 function getGitTop(repoDir) {
   const top = execSync("git rev-parse --show-toplevel", {

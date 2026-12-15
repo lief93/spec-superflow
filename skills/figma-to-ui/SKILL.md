@@ -41,9 +41,9 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
      ```
      Then **STOP immediately** and ask the user to confirm the exact target screen Frame `node-id` / URL.
 1. **Fetch & Auto-Match External Registry (or Reuse Step 1 Grounding Output)**:
-   If `<externalFigmaOutDir>/raw_v1.json` was already fetched during Step 1 Grounding, reuse it directly (run `--reapply-registry` if `component_registry.json` changed); otherwise fetch now:
+   Store per-task Figma output inside `<repoRoot>/.audit/<issue-key>/figma-<nodeId>` (automatically excluded via `.git/info/exclude`). If `raw_v1.json` was already fetched there during Step 1 Grounding, reuse it directly (run `--reapply-registry` if `component_registry.json` changed); otherwise fetch now:
    ```bash
-   FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs <fileKey> <nodeId> <externalFigmaOutDir> --repo <repoRoot>
+   FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs <fileKey> <nodeId> <repoRoot>/.audit/<issue-key>/figma-<nodeId> --repo <repoRoot>
    ```
 2. **Read Structured Truth & Bootstrap/Update Component Registry if Needed**:
    - Read `<externalFigmaOutDir>/math_hints.json` (`component_registry_path`, `component_registry_exists`, `matched_components`, `figma_component_candidates`, `viewport_bg_color`, `clamped_radii`, `scaled_texts`, `boxes`), `framelink.json`, `assets_manifest.json`, and `raw_v1.json`.

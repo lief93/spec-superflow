@@ -37,7 +37,6 @@ function writeJiraContext(wfHome, repoDir, issueKey, payload) {
     env: {
       ...process.env,
       AGENT_WORKFLOW_HOME: wfHome,
-      AGENT_WORKFLOW_RUNS_DIR: path.join(wfHome, "runs"),
     },
     stdio: "ignore",
   });

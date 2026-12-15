@@ -143,7 +143,6 @@ function runOpenCodeAsync({ opencodeBin, wtDir, wfHome, model, prompt, timeoutSe
         ...process.env,
         AGENT_EVAL_NONINTERACTIVE: "1",
         AGENT_WORKFLOW_HOME: wfHome,
-        AGENT_WORKFLOW_RUNS_DIR: path.join(wfHome, "runs"),
         OPENCODE_CONFIG_CONTENT: JSON.stringify({
           permission: { external_directory: "allow", doom_loop: "allow", question: "deny" },
         }),

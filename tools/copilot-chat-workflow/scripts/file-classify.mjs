@@ -89,6 +89,7 @@ const IGNORED_DIRS = new Set([
 
 export function isTestFile(relPath) {
   const norm = String(relPath || "").replace(/\\/g, "/");
+  if (/(^|\/)(\.audit|\.agents|\.agent-workflow)(\/|$)/.test(norm)) return false;
   if (/(^|\/)(test|tests|__tests__|spec|specs|androidTest|iosTest|ohosTest|screenshotTest|testing)(\/|$)/i.test(norm)) {
     return true;
   }

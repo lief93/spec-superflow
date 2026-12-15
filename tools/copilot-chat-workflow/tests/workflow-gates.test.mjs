@@ -2246,6 +2246,20 @@ test("16. End-to-End Multi-Step Lifecycle State Machine & Hostile Enterprise Env
     assert.equal(jfJson.baseBranch, "release/2026.12");
     assert.equal(jfJson.baseBranchDecisionRequired, false);
 
+    // Per-task run artifacts MUST live inside `<repo>/.audit` AND automatically register `.audit/` in `.git/info/exclude`
+    // (0 edits to `.gitignore`, 0 untracked clutter in `git status`, 0 files staged by `git add -A`!)
+    const expectedAuditRoot = path.join(fs.realpathSync(repo), ".audit");
+    assert.equal(computeWorkspaceRunRoot(repo), expectedAuditRoot);
+    assert.equal(fs.existsSync(path.join(expectedAuditRoot, "state.json")), true);
+    assert.equal(fs.existsSync(path.join(expectedAuditRoot, "STORY-501", "jira-context.json")), true);
+    const excludeText = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
+    assert.match(excludeText, /(?:^|\n)\.audit\/\r?\n/);
+    assert.equal(fs.existsSync(path.join(repo, ".gitignore")), false);
+    assert.equal(
+      execSync("git status --porcelain", { cwd: repo, env: hostileEnv, encoding: "utf8" }).trim(),
+      ""
+    );
+
     // Direct push to or force-deletion of recorded `state.baseBranch` (`release/2026.12`) MUST be blocked just like `main`!
     assert.equal(
       checkDestructiveCommandOrLock({ repo, commandLine: "git push origin release/2026.12" }).blocked,

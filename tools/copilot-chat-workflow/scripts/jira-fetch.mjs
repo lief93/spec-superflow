@@ -45,24 +45,55 @@ function parseArgs(argv) {
   return args;
 }
 
+export function ensureLocalGitExclude(gitTop, pattern = ".audit/") {
+  try {
+    const commonDirRaw = execSync("git rev-parse --git-common-dir", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!commonDirRaw) return;
+    const commonDir = path.isAbsolute(commonDirRaw) ? commonDirRaw : path.resolve(gitTop, commonDirRaw);
+    if (!fs.existsSync(commonDir)) return;
+    const infoDir = path.join(commonDir, "info");
+    fs.mkdirSync(infoDir, { recursive: true });
+    const excludeFile = path.join(infoDir, "exclude");
+    const existing = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, "utf8") : "";
+    const lines = existing.split(/\r?\n/).map((l) => l.trim());
+    const bare = pattern.replace(/\/+$/, "");
+    if (!lines.includes(pattern) && !lines.includes(bare) && !lines.includes(`/${bare}`) && !lines.includes(`/${bare}/`)) {
+      const prefix = existing && !existing.endsWith("\n") ? "\n" : "";
+      fs.appendFileSync(excludeFile, `${prefix}${pattern}\n`, "utf8");
+    }
+  } catch {}
+}
+
 export function computeWorkspaceRunRoot(repoDir) {
   let gitTop = repoDir;
+  let isGitRepo = false;
   try {
-    gitTop = execSync("git rev-parse --show-toplevel", {
+    const detected = execSync("git rev-parse --show-toplevel", {
       cwd: repoDir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
+    if (detected) {
+      gitTop = detected;
+      isGitRepo = true;
+    }
   } catch {}
   if (fs.existsSync(gitTop)) gitTop = fs.realpathSync(gitTop);
-  const hash = crypto.createHash("sha1").update(gitTop).digest("hex").slice(0, 10);
-  const slug = path.basename(gitTop).replace(/[^a-zA-Z0-9._-]/g, "_");
-  const baseRuns =
-    process.env.AGENT_WORKFLOW_RUNS_DIR ||
-    (process.env.AGENT_WORKFLOW_HOME
-      ? path.join(path.resolve(process.env.AGENT_WORKFLOW_HOME), "runs")
-      : path.join(os.homedir(), ".agent-workflow", "runs"));
-  return path.join(baseRuns, `${slug}-${hash}`);
+
+  if (process.env.AGENT_WORKFLOW_RUNS_DIR) {
+    const hash = crypto.createHash("sha1").update(gitTop).digest("hex").slice(0, 10);
+    const slug = path.basename(gitTop).replace(/[^a-zA-Z0-9._-]/g, "_");
+    return path.join(path.resolve(process.env.AGENT_WORKFLOW_RUNS_DIR), `${slug}-${hash}`);
+  }
+
+  if (isGitRepo) {
+    ensureLocalGitExclude(gitTop, ".audit/");
+  }
+  return path.join(gitTop, ".audit");
 }
 
 /**

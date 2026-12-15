@@ -233,10 +233,12 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         rootCoordinatorSessionId = sessionID;
       }
       if (rootCoordinatorSessionId && sessionID === rootCoordinatorSessionId) {
+        const isLocalAuditOrWorkflowArtifact =
+          targetFile && /(?:^|[\\/])(?:\.audit|\.agent-workflow)(?:[\\/]|$)/.test(targetFile);
         if (
           READ_TOOL_RE.test(toolName) &&
           targetFile &&
-          !targetFile.includes(".agent-workflow") &&
+          !isLocalAuditOrWorkflowArtifact &&
           !targetFile.includes("/skills/")
         ) {
           const prevReads = coordinatorReadCounts.get(sessionID) || 0;
@@ -248,7 +250,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
           }
           coordinatorReadCounts.set(sessionID, prevReads + 1);
         }
-        if (WRITE_TOOL_RE.test(toolName)) {
+        if (WRITE_TOOL_RE.test(toolName) && !isLocalAuditOrWorkflowArtifact) {
           throw new Error(
             `[COORDINATOR_SUBAGENT_REQUIRED] This root Spec Superflow session is strictly the Coordinator (Guard the Context Window). ` +
               `Delegate implementation and testing to a fresh 'task' subagent (subagent_type: "general").`

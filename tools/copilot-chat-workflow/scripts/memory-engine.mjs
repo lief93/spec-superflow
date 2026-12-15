@@ -979,18 +979,21 @@ export function recallForCompaction({ repo = process.cwd() } = {}) {
 function readRecordedRunBaseBranch(gitTop) {
   try {
     const resolvedTop = fs.existsSync(gitTop) ? fs.realpathSync(gitTop) : gitTop;
-    const hash = crypto.createHash("sha1").update(resolvedTop).digest("hex").slice(0, 10);
-    const slug = path.basename(resolvedTop).replace(/[^a-zA-Z0-9._-]/g, "_");
-    const baseRuns =
-      process.env.AGENT_WORKFLOW_RUNS_DIR ||
-      (process.env.AGENT_WORKFLOW_HOME
-        ? path.join(path.resolve(process.env.AGENT_WORKFLOW_HOME), "runs")
-        : path.join(os.homedir(), ".agent-workflow", "runs"));
-    const stateFile = path.join(baseRuns, `${slug}-${hash}`, "state.json");
-    if (fs.existsSync(stateFile)) {
-      const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-      if (st?.baseBranch && String(st.baseBranch).trim()) {
-        return String(st.baseBranch).trim();
+    const candidateStateFiles = [];
+    if (process.env.AGENT_WORKFLOW_RUNS_DIR) {
+      const hash = crypto.createHash("sha1").update(resolvedTop).digest("hex").slice(0, 10);
+      const slug = path.basename(resolvedTop).replace(/[^a-zA-Z0-9._-]/g, "_");
+      candidateStateFiles.push(
+        path.join(path.resolve(process.env.AGENT_WORKFLOW_RUNS_DIR), `${slug}-${hash}`, "state.json")
+      );
+    }
+    candidateStateFiles.push(path.join(resolvedTop, ".audit", "state.json"));
+    for (const stateFile of candidateStateFiles) {
+      if (fs.existsSync(stateFile)) {
+        const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+        if (st?.baseBranch && String(st.baseBranch).trim()) {
+          return String(st.baseBranch).trim();
+        }
       }
     }
   } catch {}
