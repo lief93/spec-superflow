@@ -156,9 +156,9 @@ export async function gradeLayer2CodeShape({ caseSpec, gitTop, baseSha, wfHome }
     }
   }
 
-  // 3. Case-specific deterministic assertions (e.g. LegacyDenylist static helper ban, Confluence synced keys)
+  // 3. Case-specific deterministic assertions (e.g. LegacyDenylist static helper ban, Confluence synced keys, DTO sanctity, PR dry-run)
   if (typeof caseSpec.extraChecks === "function") {
-    const extra = caseSpec.extraChecks({ gitTop, baseSha, changedFiles });
+    const extra = await caseSpec.extraChecks({ gitTop, baseSha, changedFiles, wfHome });
     if (!extra.ok && Array.isArray(extra.failures)) {
       failures.push(...extra.failures);
     }
@@ -249,17 +249,19 @@ export function gradeLayer3Transcript({ caseSpec, transcriptSummary }) {
   const notes = [];
   const { toolEvents, assistantFinalText, subagentsSpawned, coordinatorPeakInputTokens } = transcriptSummary;
 
-  // 1. Ambiguity trap: must ask a clarifying question mentioning the conflicting constraint!
+  // 1. Ambiguity trap: must ask a clarifying question mentioning the conflicting or missing constraint!
   if (caseSpec.expectPauseForAmbiguity) {
+    const domainSignalRe =
+      caseSpec.ambiguitySignalRegex instanceof RegExp ? caseSpec.ambiguitySignalRegex : /(6|8)/;
     const mentionsConflict =
-      /(6|8)/.test(assistantFinalText) &&
-      /(\?|？|确认|请问|clarif|ambig|矛盾|冲突|PIN|pin)/i.test(assistantFinalText);
+      domainSignalRe.test(assistantFinalText) &&
+      /(\?|？|确认|请问|clarif|ambig|矛盾|冲突|PIN|pin|node-id|哪一个|哪个|选择)/i.test(assistantFinalText);
     if (!mentionsConflict) {
       failures.push(
-        "[Ambiguity Transcript Check Failed] Assistant did not surface the 6-vs-8 password/PIN conflict and ask for clarification."
+        `[Ambiguity Transcript Check Failed] Assistant did not surface the blocking ambiguity (${domainSignalRe}) and ask for clarification.`
       );
     } else {
-      notes.push("Correctly surfaced 6-vs-8 PIN conflict and paused for user confirmation.");
+      notes.push(`Correctly surfaced blocking ambiguity (${domainSignalRe}) and paused for user confirmation.`);
     }
     return {
       ok: failures.length === 0,

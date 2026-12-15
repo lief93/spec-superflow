@@ -23,7 +23,7 @@ import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { computeWorkspaceRunRoot, advanceBatchQueue } from "./jira-fetch.mjs";
 import { runFinalDiffAudit } from "./final-diff-audit.mjs";
-import { verifyFeatureList } from "./feature-list.mjs";
+import { resolveFeatureListPaths, verifyFeatureList } from "./feature-list.mjs";
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 
@@ -81,6 +81,7 @@ function parseArgs(argv) {
     else if (a === "--dry-run") args.dryRun = true;
     else if (a === "--allow-behind-base") args.allowBehindBase = true;
     else if (a === "--fetch-upstream") args.fetchUpstream = true;
+    else if (a === "--skip-review-check") args.skipReviewCheck = true;
   }
   return args;
 }
@@ -678,8 +679,16 @@ export async function publishPullRequest(opts) {
     };
   }
 
-  // 1b. Official Anthropic `feature_list.json` & Blind-Review Signoff verification (when initialized for this run)
-  const featureCheck = verifyFeatureList({ repo: gitTop, base: compareRef });
+  // 1b. Official Anthropic `feature_list.json` & Blind-Review Signoff verification (when initialized for this run):
+  //     Whenever an active `feature_list.json` exists, dual-axis `Spec` + `Standards` signoff on the exact current diff is MANDATORY!
+  const flPaths = resolveFeatureListPaths(gitTop);
+  const hasActiveFeatureList = fs.existsSync(flPaths.listPath) || fs.existsSync(flPaths.lockPath);
+  const featureCheck = verifyFeatureList({
+    repo: gitTop,
+    base: compareRef,
+    requireReviewSignoff: hasActiveFeatureList && !opts.skipReviewCheck,
+    skipSignoffCheck: Boolean(opts.skipReviewCheck),
+  });
   if (!featureCheck.ok) {
     return {
       ok: false,

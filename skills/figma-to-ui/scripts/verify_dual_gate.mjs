@@ -725,14 +725,20 @@ async function main() {
         ? cliCompSsim
         : (mcItem.thresholds?.ssim ?? (isShell ? compThresholds.page_shell_ssim : compThresholds.ssim));
 
-      // For `page_shell` top-bars when OS status bar was omitted in headless snapshot (`contentShiftYDp < 0`),
-      // inspect the shell's actual rendered header band `[box[0], Math.max(0, box[1] + contentShiftYDp), box[2], box[3]]` on `cpRaw`!
-      const cpTargetBox =
-        isShell && contentShiftYDp !== 0
-          ? [box[0], Math.max(0, box[1] + contentShiftYDp), box[2], box[3]]
-          : box;
-      const rawFgCrop = safeCrop(fg, box, vpW, vpH);
-      const rawCpCrop = safeCrop(isShell ? cpRaw : cp, cpTargetBox, vpW, vpH);
+      // For `page_shell` top-bars when OS status bar was omitted or header height differs (`contentShiftYDp !== 0`),
+      // bottom-align the crop boxes to each side's header-to-content boundary so page body pixels never bleed into the header crop!
+      let fgCropBox = box;
+      let cpCropBox = box;
+      if (isShell && box[1] <= 8 && contentShiftYDp !== 0) {
+        const renderedShellBottom = Math.max(16, +(box[1] + box[3] + contentShiftYDp).toFixed(1));
+        const overlapH = Math.max(16, +Math.min(box[3], renderedShellBottom - box[1]).toFixed(1));
+        fgCropBox = [box[0], +(box[1] + box[3] - overlapH).toFixed(1), box[2], overlapH];
+        cpCropBox = [box[0], +(renderedShellBottom - overlapH).toFixed(1), box[2], overlapH];
+      } else if (isShell && contentShiftYDp !== 0) {
+        cpCropBox = [box[0], Math.max(0, box[1] + contentShiftYDp), box[2], box[3]];
+      }
+      const rawFgCrop = safeCrop(fg, fgCropBox, vpW, vpH);
+      const rawCpCrop = safeCrop(isShell ? cpRaw : cp, cpCropBox, vpW, vpH);
       if (!rawFgCrop || !rawCpCrop) continue;
 
       const saRaw = analyzeBox(rawFgCrop);
@@ -742,22 +748,27 @@ async function main() {
 
       // Build clean local non-text + status-bar-masked pair for this component box so unrendered OS Status Bar
       // or font-family differences inside a colored `page_shell` TopBar never contaminate `px` / `SSIM`!
-      const localShiftY = isShell ? cpTargetBox[1] - box[1] : 0;
-      const toLocalBoxes = (arr, applyShift = false) =>
+      const toFgLocalBoxes = (arr, padY = 0) =>
         (arr || [])
           .map((item) => item.box_dp || item.box)
           .filter(Boolean)
-          .map(([bx, by, bw, bh]) => [bx - box[0], by - (applyShift ? cpTargetBox[1] : box[1]), bw, bh])
-          .filter(([lx, ly, lw, lh]) => lx + lw > 0 && ly + lh > 0 && lx < box[2] && ly < box[3]);
-      // Mask union of Figma-side and (if shifted) Rendered-side text & OS-chrome boxes identically on BOTH crops!
+          .map(([bx, by, bw, bh]) => [bx - fgCropBox[0], by - fgCropBox[1] - padY, bw, bh + padY * 2])
+          .filter(([lx, ly, lw, lh]) => lx + lw > 0 && ly + lh > 0 && lx < fgCropBox[2] && ly < fgCropBox[3]);
+      const toCpLocalBoxes = (arr, shiftOnCp = 0, padY = 0) =>
+        (arr || [])
+          .map((item) => item.box_dp || item.box)
+          .filter(Boolean)
+          .map(([bx, by, bw, bh]) => [bx - cpCropBox[0], by + shiftOnCp - cpCropBox[1] - padY, bw, bh + padY * 2])
+          .filter(([lx, ly, lw, lh]) => lx + lw > 0 && ly + lh > 0 && lx < cpCropBox[2] && ly < cpCropBox[3]);
+      const textPadY = isShell ? 6 : 0;
       const localMasks = [
-        ...toLocalBoxes(chromeBoxes, false).map((b) => ({ box_dp: b })),
-        ...toLocalBoxes(textBoxes, false).map((b) => ({ box_dp: b })),
-        ...(localShiftY !== 0 ? toLocalBoxes(textBoxes, true).map((b) => ({ box_dp: b })) : []),
+        ...toFgLocalBoxes(chromeBoxes, 0).map((b) => ({ box_dp: b })),
+        ...toFgLocalBoxes(textBoxes, textPadY).map((b) => ({ box_dp: b })),
+        ...(isShell ? toCpLocalBoxes(textBoxes, contentShiftYDp, textPadY).map((b) => ({ box_dp: b })) : []),
       ];
       const localPair =
         rawFgCrop.bitmap.width === rawCpCrop.bitmap.width && rawFgCrop.bitmap.height === rawCpCrop.bitmap.height
-          ? buildNonTextPair(rawFgCrop, rawCpCrop, [], box[2], box[3], localMasks)
+          ? buildNonTextPair(rawFgCrop, rawCpCrop, [], fgCropBox[2], fgCropBox[3], localMasks)
           : null;
       const r = localPair
         ? evalPair(localPair.fgNT, localPair.cpNT, scaleDp, localPair.mask)

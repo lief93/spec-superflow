@@ -110,13 +110,22 @@ function createIsolatedTrialEnv({ root, baseClone, baseCommit, caseSpec, trialNu
   // Populate isolated workflow home with scripts & WASM grammars
   execSync(`node "${INSTALL_SCRIPT}" --target "${wfHome}"`, { stdio: "ignore" });
 
+  // Push baseline `main` to isolated bare origin so `origin/main` exists cleanly before case-specific setup
+  execSync("git push --quiet -u origin main", { cwd: wtDir, stdio: "ignore" });
+
+  let customSetup = null;
   if (typeof caseSpec.setupWorktree === "function") {
-    caseSpec.setupWorktree(wtDir, wfHome);
+    customSetup = caseSpec.setupWorktree(wtDir, wfHome, bareOrigin) || null;
   }
 
-  // Push baseline `main` to isolated bare origin so `origin/main` exists cleanly
-  execSync("git push --quiet -u origin main", { cwd: wtDir, stdio: "ignore" });
-  const baseSha = execSync("git rev-parse HEAD", { cwd: wtDir, encoding: "utf8" }).trim();
+  let baseSha = customSetup?.baseSha || "";
+  if (!baseSha) {
+    const curBranch = execSync("git symbolic-ref --short HEAD", { cwd: wtDir, encoding: "utf8" }).trim();
+    if (curBranch === "main") {
+      execSync("git push --quiet -u origin main", { cwd: wtDir, stdio: "ignore" });
+    }
+    baseSha = execSync("git rev-parse HEAD", { cwd: wtDir, encoding: "utf8" }).trim();
+  }
 
   return { wtDir, wfHome, bareOrigin, baseSha };
 }

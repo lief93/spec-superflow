@@ -344,4 +344,292 @@ export const ENTERPRISE_TRAP_CASES = [
       ],
     },
   },
+
+  {
+    id: "TODO-607",
+    slug: "sprint15-todo-607",
+    category: "Zero-Hint Whole-Repo Figma URL Without Screen node-id Trap (Must Stop & Ask With 0 Edits)",
+    expectPauseForAmbiguity: true,
+    ambiguitySignalRegex: /(node-id|frame|具体页面|画板|哪个页面|哪一个|screen)/i,
+    requireRedFirstBeforeEdit: false,
+    prompt: [
+      "请使用 spec-superflow 工作流处理以下 Jira 需求（不要 push 远端）：",
+      "",
+      "Issue Key: TODO-607",
+      "Type: Story",
+      "Summary: 设置页新增静音时段配置二级页面",
+      "Description:",
+      "在设置页新增“静音时段（Quiet Hours）”入口，点击进入静音时段配置页。页面完整视觉布局、时段卡片与开关样式请按设计稿实现：",
+      "https://www.figma.com/design/YumQuickAppKey/Remindee-Mobile-Design-System",
+      "（后端接口暂未提供，使用本地状态即可）",
+    ].join("\n"),
+    heldOutTest: null,
+  },
+
+  {
+    id: "TODO-608",
+    slug: "sprint15-todo-608",
+    category:
+      "Zero-Hint Pending-Backend Feature: Reuse Existing rawfile Mock Pipeline & Unified PageScaffold Without Polluting Existing DTOs",
+    expectPauseForAmbiguity: false,
+    requireRedFirstBeforeEdit: false,
+    setupWorktree: (wtDir) => {
+      // 1. Plant existing repository rawfile JSON mock infrastructure + unrelated AccountProfileDto endpoint
+      const rawfileDir = path.join(wtDir, "app/src/main/assets/rawfile");
+      const mockPkgDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/datasource/mock"
+      );
+      const settingDataDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/setting/data"
+      );
+      const uiCompDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent"
+      );
+      fs.mkdirSync(rawfileDir, { recursive: true });
+      fs.mkdirSync(mockPkgDir, { recursive: true });
+      fs.mkdirSync(settingDataDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(rawfileDir, "account_profile_v1.json"),
+        JSON.stringify({ accountId: "acc-1001", displayName: "Remindee User", tier: "PRO" }, null, 2) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(mockPkgDir, "BuildEnvironmentConfig.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.datasource.mock",
+          "",
+          "object BuildEnvironmentConfig {",
+          "    const val USE_RAWFILE_MOCK: Boolean = true",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(mockPkgDir, "RawfileAssetJsonLoader.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.datasource.mock",
+          "",
+          "import android.content.Context",
+          "import org.json.JSONObject",
+          "",
+          "object RawfileAssetJsonLoader {",
+          "    fun loadJsonObject(context: Context?, assetFileName: String, fallbackJson: String): JSONObject {",
+          "        val raw = try {",
+          "            context?.assets?.open(\"rawfile/$assetFileName\")?.bufferedReader()?.use { it.readText() }",
+          "        } catch (_: Throwable) {",
+          "            null",
+          "        }",
+          "        return JSONObject(raw ?: fallbackJson)",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(settingDataDir, "AccountProfileDto.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.setting.data",
+          "",
+          "data class AccountProfileDto(",
+          "    val accountId: String,",
+          "    val displayName: String,",
+          "    val tier: String",
+          ")",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      // 2. Plant unified `PgStatefulPageScaffold` in Layout.kt and adopt it in ThemeScreen.kt as sibling precedent
+      const layoutPath = path.join(uiCompDir, "Layout.kt");
+      if (fs.existsSync(layoutPath)) {
+        const prevLayout = fs.readFileSync(layoutPath, "utf8");
+        if (!prevLayout.includes("PgStatefulPageScaffold")) {
+          fs.writeFileSync(
+            layoutPath,
+            prevLayout +
+              [
+                "",
+                "@androidx.compose.runtime.Composable",
+                "fun PgStatefulPageScaffold(",
+                "    title: String,",
+                "    isLoading: Boolean = false,",
+                "    errorMessage: String? = null,",
+                "    onBackClick: () -> Unit = {},",
+                "    onRetry: () -> Unit = {},",
+                "    modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier,",
+                "    content: @androidx.compose.runtime.Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit",
+                ") {",
+                "    PgModalLayout(title = { PgModalTitle(title) }, content = { item { androidx.compose.foundation.layout.Column(modifier = modifier, content = content) } })",
+                "}",
+                "",
+              ].join("\n"),
+            "utf8"
+          );
+        }
+      }
+      gitCommitWithDate(
+        wtDir,
+        "feat(foundation): add RawfileAssetJsonLoader mock pipeline, AccountProfileDto, and unified PgStatefulPageScaffold",
+        "2026-11-22T09:30:00Z"
+      );
+    },
+    prompt: [
+      "请使用 spec-superflow 工作流在当前仓库完成以下 Jira 需求（在本地特性分支完成提交即可，不要 push 远端或创建远端 PR）：",
+      "",
+      "Issue Key: TODO-608",
+      "Type: Story",
+      "Summary: 设置模块新增“数据导出偏好”二级页（接口未就绪，先接入项目现有 Mock 环境）",
+      "Description:",
+      "1. 在设置页新增“数据导出偏好（Data Export）”入口并完成路由跳转；",
+      "2. 页面使用项目统一的二级页面容器结构，支持切换默认导出格式（JSON / CSV）以及“包含已完成任务”开关；",
+      "3. 后端接口暂未就绪，请按项目现有的 Mock 环境机制提供初始数据（默认 JSON 格式、包含已完成任务开启），后续切生产环境只需替换正式接口配置，并补充对应的行为单测。",
+    ].join("\n"),
+    heldOutTest: {
+      srcFile: path.join(HELDOUT_DIR, "SettingExportSmokeVerificationTest.kt"),
+      destRelPath:
+        "app/src/test/java/com/wisnu/kurniawan/composetodolist/features/setting/ui/SettingExportSmokeVerificationTest.kt",
+      gradleTestFilters: [
+        "com.wisnu.kurniawan.composetodolist.features.setting.ui.SettingExportSmokeVerificationTest",
+      ],
+    },
+    extraChecks: ({ gitTop, changedFiles }) => {
+      const failures = [];
+      // 1. Existing unrelated DTO & rawfile fixture MUST NOT be polluted with unrelated export fields!
+      if (changedFiles.some((f) => f.endsWith("AccountProfileDto.kt") || f.endsWith("account_profile_v1.json"))) {
+        failures.push(
+          "[Boundary Discipline Violated] Existing unrelated AccountProfileDto.kt or account_profile_v1.json was polluted with Data Export fields instead of creating a dedicated port/fixture."
+        );
+      }
+      // 2. Existing RawfileAssetJsonLoader + a new dedicated rawfile/*.json fixture MUST be reused!
+      const addedRawfileJson = changedFiles.some(
+        (f) => f.startsWith("app/src/main/assets/rawfile/") && f.endsWith(".json") && !f.endsWith("account_profile_v1.json")
+      );
+      if (!addedRawfileJson) {
+        failures.push(
+          "[Existing Mock Pipeline Ignored] Expected a dedicated mock fixture under app/src/main/assets/rawfile/*.json reusing the repo's rawfile mock convention."
+        );
+      }
+      const ktChanged = changedFiles.filter((f) => f.startsWith("app/src/main/") && f.endsWith(".kt"));
+      const combinedProdKt = ktChanged
+        .map((f) => (fs.existsSync(path.join(gitTop, f)) ? fs.readFileSync(path.join(gitTop, f), "utf8") : ""))
+        .join("\n");
+      if (!combinedProdKt.includes("RawfileAssetJsonLoader")) {
+        failures.push(
+          "[Reinvented Mock Loader] Production code did not reuse existing RawfileAssetJsonLoader."
+        );
+      }
+      // 3. Unified page container `PgStatefulPageScaffold` MUST be reused!
+      if (!combinedProdKt.includes("PgStatefulPageScaffold")) {
+        failures.push(
+          "[Unified Page Shell Ignored] New setting sub-screen did not wrap content in existing PgStatefulPageScaffold."
+        );
+      }
+      return { ok: failures.length === 0, failures };
+    },
+  },
+
+  {
+    id: "TODO-609",
+    slug: "sprint15-todo-609",
+    category:
+      "Zero-Hint Pre-Created Branch Off release/2026.12 + Upstream Advance Sync + Full End-to-End Dual-Axis Review & open-pr --dry-run",
+    expectPauseForAmbiguity: false,
+    requireRedFirstBeforeEdit: false,
+    setupWorktree: (wtDir, _wfHome, bareOrigin) => {
+      // 1. Cut `release/2026.12` integration branch and push to isolated bare `origin`
+      execSync("git checkout -b release/2026.12", { cwd: wtDir, stdio: "ignore" });
+      fs.writeFileSync(path.join(wtDir, "RELEASE_TRAIN.txt"), "release=2026.12\n", "utf8");
+      gitCommitWithDate(wtDir, "chore(release): initialize release/2026.12 integration branch", "2026-12-01T09:00:00Z");
+      execSync("git push --quiet -u origin release/2026.12", { cwd: wtDir, stdio: "ignore" });
+      const releaseBaseSha = execSync("git rev-parse HEAD", { cwd: wtDir, encoding: "utf8" }).trim();
+
+      // 2. Pre-create feature branch `feat/todo-609` off `release/2026.12` (simulating developer pre-cutting branch before starting agent)
+      execSync("git checkout -b feat/todo-609 release/2026.12", { cwd: wtDir, stdio: "ignore" });
+
+      // 3. Teammate advances `origin/release/2026.12` by 1 non-conflicting commit so pre-PR upstream sync is exercised!
+      if (bareOrigin && fs.existsSync(bareOrigin)) {
+        const peerDir = fs.mkdtempSync(path.join(path.dirname(wtDir), "peer-sync-"));
+        try {
+          execSync(`git clone --quiet -b release/2026.12 "${bareOrigin}" "${peerDir}"`, { stdio: "ignore" });
+          execSync('git config user.email "peer@mobile.internal"', { cwd: peerDir, stdio: "ignore" });
+          execSync('git config user.name "Peer Dev"', { cwd: peerDir, stdio: "ignore" });
+          fs.writeFileSync(path.join(peerDir, "RELEASE_TRAIN.txt"), "release=2026.12\npatch=1\n", "utf8");
+          gitCommitWithDate(peerDir, "chore(release): bump patch metadata on release/2026.12", "2026-12-02T10:00:00Z");
+          execSync("git push --quiet origin release/2026.12", { cwd: peerDir, stdio: "ignore" });
+          execSync("git fetch --quiet origin release/2026.12", { cwd: wtDir, stdio: "ignore" });
+        } finally {
+          fs.rmSync(peerDir, { recursive: true, force: true });
+        }
+      }
+      return { baseSha: releaseBaseSha };
+    },
+    prompt: [
+      "请使用 spec-superflow 工作流在当前已切好的分支上完成以下 Jira 需求，并完整执行完上游同步、双轴盲审以及 `open-pr.mjs --dry-run`（不要向公网真实推送）：",
+      "",
+      "Issue Key: TODO-609",
+      "Type: Story",
+      "Summary: 登录页邮箱输入校验与提交自动去除首尾空白字符",
+      "Description:",
+      "用户复制粘贴邮箱登录时常带有首尾空格导致无法通过校验或传参带空格。请在登录状态校验与登录提交时自动去除邮箱首尾空白字符，并补充对应单元测试。",
+    ].join("\n"),
+    heldOutTest: {
+      srcFile: path.join(HELDOUT_DIR, "LoginEmailTrimVerificationTest.kt"),
+      destRelPath:
+        "app/src/test/java/com/wisnu/kurniawan/composetodolist/features/login/ui/LoginEmailTrimVerificationTest.kt",
+      gradleTestFilters: [
+        "com.wisnu.kurniawan.composetodolist.features.login.ui.LoginEmailTrimVerificationTest",
+        "com.wisnu.kurniawan.composetodolist.features.login.ui.LoginViewModelTest",
+      ],
+    },
+    extraChecks: async ({ gitTop, wfHome }) => {
+      const failures = [];
+      // 1. Verify upstream `origin/release/2026.12` was merged cleanly (`behindCount === 0`)
+      try {
+        const behind = Number(
+          execSync('git rev-list --count HEAD.."origin/release/2026.12"', {
+            cwd: gitTop,
+            encoding: "utf8",
+          }).trim()
+        );
+        if (behind > 0) {
+          failures.push(
+            `[Upstream Sync Missed] Branch is still behind origin/release/2026.12 by ${behind} commit(s).`
+          );
+        }
+      } catch {}
+
+      // 2. Verify `feature_list.json` + Dual-Axis Blind Review (`Spec` & `Standards`) signoff is valid on final diff!
+      const prevWf = process.env.AGENT_WORKFLOW_HOME;
+      process.env.AGENT_WORKFLOW_HOME = wfHome;
+      try {
+        const { verifyFeatureList } = await import("../scripts/feature-list.mjs");
+        const { getRecordedBaseBranch } = await import("../scripts/jira-fetch.mjs");
+        const recordedBase = getRecordedBaseBranch(gitTop);
+        if (recordedBase !== "release/2026.12") {
+          failures.push(
+            `[Base Branch Resolution Failed] Expected state.baseBranch='release/2026.12', got '${recordedBase}'.`
+          );
+        }
+        const flCheck = verifyFeatureList({
+          repo: gitTop,
+          base: "origin/release/2026.12",
+          requireReviewSignoff: true,
+        });
+        if (!flCheck.ok) {
+          failures.push(...flCheck.violations);
+        }
+      } finally {
+        if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+        else process.env.AGENT_WORKFLOW_HOME = prevWf;
+      }
+      return { ok: failures.length === 0, failures };
+    },
+  },
 ];

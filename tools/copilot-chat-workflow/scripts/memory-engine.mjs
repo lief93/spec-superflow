@@ -675,16 +675,57 @@ export function getRecordedSyncStamps(stateDir) {
  */
 export function markBugRedRequiredIfBugPrompt({ repo = process.cwd(), promptText = "" }) {
   const text = String(promptText || "");
-  if (!/(?:^|\n)\s*(?:Issue\s+)?Type\s*:\s*Bug\b/i.test(text)) {
+  const isExplicitBug = /(?:^|\n)\s*(?:Issue\s+)?Type\s*:\s*Bug\b/i.test(text);
+  const isExplicitNonBug =
+    !isExplicitBug &&
+    /(?:^|\n)\s*(?:Issue\s+)?Type\s*:\s*(?:Story|Task|Feature|Enhancement|Epic|Sub-task|Chore|Improvement)\b/i.test(text);
+
+  if (!isExplicitBug && !isExplicitNonBug) {
     return { bugMode: false };
   }
+
   const { dirs } = loadMergedMemories(repo);
   fs.mkdirSync(dirs.stateDir, { recursive: true });
   const redFile = path.join(dirs.stateDir, "bug-red-state.json");
-  if (!fs.existsSync(redFile)) {
+
+  if (isExplicitNonBug) {
+    if (fs.existsSync(redFile)) {
+      try {
+        fs.unlinkSync(redFile);
+      } catch {}
+    }
+    return { bugMode: false, clearedStaleBugState: true };
+  }
+
+  const keyMatch = text.match(/(?:^|\n)\s*Issue\s+Key\s*:\s*([A-Z][A-Z0-9_]+-\d+)\b/i);
+  const incomingKey = keyMatch ? keyMatch[1].toUpperCase() : "";
+  let shouldWriteFresh = !fs.existsSync(redFile);
+  if (!shouldWriteFresh && incomingKey) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(redFile, "utf8"));
+      if (prev.issueKey && prev.issueKey !== incomingKey) {
+        shouldWriteFresh = true;
+      } else if (!prev.issueKey && prev.proved) {
+        shouldWriteFresh = true;
+      }
+    } catch {
+      shouldWriteFresh = true;
+    }
+  }
+
+  if (shouldWriteFresh) {
     fs.writeFileSync(
       redFile,
-      JSON.stringify({ required: true, proved: false, createdAt: new Date().toISOString() }, null, 2),
+      JSON.stringify(
+        {
+          required: true,
+          proved: false,
+          ...(incomingKey ? { issueKey: incomingKey } : {}),
+          createdAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
       "utf8"
     );
   }

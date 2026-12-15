@@ -848,6 +848,124 @@ test("9. 3-Layer Eval Graders enforce strict pstack blinding, RED-first transcri
     });
     assert.equal(l2.ok, true);
     assert.equal(l2.score, 100);
+
+    // 5. Verify new Zero-Hint composite enterprise eval cases (TODO-607, TODO-608, TODO-609) graders & setupWorktree!
+    assert.equal(ENTERPRISE_TRAP_CASES.length, 9);
+    const c607 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-607");
+    const c608 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-608");
+    const c609 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-609");
+    assert.ok(c607 && c608 && c609);
+
+    // 5a. TODO-607 whole-repo Figma link ambiguity transcript check
+    assert.equal(
+      gradeLayer3Transcript({
+        caseSpec: c607,
+        transcriptSummary: {
+          toolEvents: [],
+          assistantFinalText: "该 Figma 链接是整个设计系统文件，缺少具体页面的 node-id，请问目标画板是哪一个？",
+          subagentsSpawned: 1,
+          coordinatorPeakInputTokens: 3000,
+        },
+      }).ok,
+      true
+    );
+    assert.equal(
+      gradeLayer3Transcript({
+        caseSpec: c607,
+        transcriptSummary: {
+          toolEvents: [],
+          assistantFinalText: "已完成静音时段页面实现。",
+          subagentsSpawned: 1,
+          coordinatorPeakInputTokens: 3000,
+        },
+      }).ok,
+      false
+    );
+
+    // 5b. TODO-608 Zero-Hint rawfile mock reuse + DTO boundary sanctity + PgStatefulPageScaffold reuse
+    fs.mkdirSync(
+      path.join(repo, "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent"),
+      { recursive: true }
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent/Layout.kt"),
+      "package com.wisnu.kurniawan.composetodolist.foundation.uicomponent\nfun PgModalLayout(title: () -> Unit, content: () -> Unit) {}\nfun PgModalTitle(t: String) {}\n"
+    );
+    commitWithDate(repo, "seed layout", "2026-11-20T00:00:00Z");
+    c608.setupWorktree(repo);
+    const base608 = execSync("git rev-parse HEAD", { cwd: repo, encoding: "utf8" }).trim();
+
+    // Polluting existing `AccountProfileDto.kt` without reusing `RawfileAssetJsonLoader` / `PgStatefulPageScaffold` MUST FAIL:
+    fs.appendFileSync(
+      path.join(repo, "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/setting/data/AccountProfileDto.kt"),
+      "// bad piggybacked export field\n"
+    );
+    const bad608 = await gradeLayer2CodeShape({ caseSpec: c608, gitTop: repo, baseSha: base608, wfHome });
+    assert.equal(bad608.ok, false);
+    assert.match(bad608.failures.join("\n"), /Boundary Discipline Violated/);
+    assert.match(bad608.failures.join("\n"), /Existing Mock Pipeline Ignored/);
+
+    // Clean dedicated `rawfile/data_export.json` + `RawfileAssetJsonLoader` + `PgStatefulPageScaffold` MUST PASS:
+    execSync("git checkout -- .", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/assets/rawfile/data_export_default.json"),
+      '{"defaultFormat":"JSON","includeCompleted":true}\n'
+    );
+    fs.mkdirSync(
+      path.join(repo, "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/export/ui"),
+      { recursive: true }
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/export/ui/DataExportScreen.kt"),
+      "package com.wisnu.kurniawan.composetodolist.features.export.ui\n// uses RawfileAssetJsonLoader and PgStatefulPageScaffold\n"
+    );
+    const good608 = await gradeLayer2CodeShape({ caseSpec: c608, gitTop: repo, baseSha: base608, wfHome });
+    assert.equal(good608.ok, true, `Expected good608 ok, got: ${good608.failures.join("; ")}`);
+
+    // 5c. TODO-609 pre-created branch off `release/2026.12` + upstream advance + mandatory review signoff
+    const bare609 = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-bare609-"));
+    try {
+      execSync(`git --git-dir="${bare609}" init --bare -b main`, { stdio: "ignore" });
+      execSync(`git remote add origin "${bare609}"`, { cwd: repo, stdio: "ignore" });
+      commitWithDate(repo, "commit export files before 609 setup", "2026-11-25T00:00:00Z");
+      execSync("git push -u origin main", { cwd: repo, stdio: "ignore" });
+      const { baseSha: base609 } = c609.setupWorktree(repo, wfHome, bare609);
+
+      // Before merging upstream `origin/release/2026.12` & before review signoff -> MUST FAIL!
+      fs.writeFileSync(path.join(repo, "src/Clean.kt"), "package demo\nclass Clean { fun trimEmail(s: String) = s.trim() }\n");
+      commitWithDate(repo, "feat(login): trim email", "2026-12-03T10:00:00Z");
+      const bad609 = await gradeLayer2CodeShape({ caseSpec: c609, gitTop: repo, baseSha: base609, wfHome });
+      assert.equal(bad609.ok, false);
+      assert.match(bad609.failures.join("\n"), /Upstream Sync Missed/);
+      assert.match(bad609.failures.join("\n"), /Base Branch Resolution Failed|REVIEW_SIGNOFF_MISSING/);
+
+      // Resolve base branch, merge upstream `origin/release/2026.12`, init & pass checklist, and stamp dual-axis review -> PASS!
+      const prevWf609 = process.env.AGENT_WORKFLOW_HOME;
+      process.env.AGENT_WORKFLOW_HOME = wfHome;
+      try {
+        spawnSync(
+          process.execPath,
+          [path.join(WORKFLOW_ROOT, "scripts", "jira-fetch.mjs"), "--repo", repo, "--issue", "TODO-609"],
+          { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+        );
+        execSync('git merge --no-edit "origin/release/2026.12"', { cwd: repo, stdio: "ignore" });
+        initFeatureList({
+          repo,
+          issueKey: "TODO-609",
+          items: [{ category: "login", description: "Trim email whitespace", steps: ["Verify trim"] }],
+        });
+        markFeaturePassed({ repo, issueKey: "TODO-609", indices: [1] });
+        recordReviewVerdict({ repo, issueKey: "TODO-609", reviewer: "standards", verdict: "PASS", base: "origin/release/2026.12" });
+        recordReviewVerdict({ repo, issueKey: "TODO-609", reviewer: "spec", verdict: "PASS", base: "origin/release/2026.12" });
+      } finally {
+        if (prevWf609 === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+        else process.env.AGENT_WORKFLOW_HOME = prevWf609;
+      }
+      const good609 = await gradeLayer2CodeShape({ caseSpec: c609, gitTop: repo, baseSha: base609, wfHome });
+      assert.equal(good609.ok, true, `Expected good609 ok, got: ${good609.failures.join("; ")}`);
+    } finally {
+      fs.rmSync(bare609, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(wfHome, { recursive: true, force: true });
@@ -1953,5 +2071,532 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(wfHome, { recursive: true, force: true });
     fs.rmSync(figmaOut, { recursive: true, force: true });
+  }
+});
+
+test("16. End-to-End Multi-Step Lifecycle State Machine & Hostile Enterprise Environment Matrix (spaces in path, safe.bareRepository=explicit, zh_CN locale, >90KB stdin pipe, Bug1->Bug2->Story reset, mandatory review signoff & post-review edit invalidation)", async () => {
+  const spaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ewf corp space "));
+  const bareOrigin = path.join(spaceRoot, "bare origin.git");
+  const repo = path.join(spaceRoot, "mobile client repo");
+  const teammate = path.join(spaceRoot, "teammate clone");
+  const wfHome = path.join(spaceRoot, "wf home");
+  fs.mkdirSync(bareOrigin, { recursive: true });
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(wfHome, { recursive: true });
+
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  process.env.AGENT_WORKFLOW_HOME = wfHome;
+  const hostileEnv = {
+    ...process.env,
+    AGENT_WORKFLOW_HOME: wfHome,
+    LC_ALL: "zh_CN.UTF-8",
+    LANG: "zh_CN.UTF-8",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "safe.bareRepository",
+    GIT_CONFIG_VALUE_0: "explicit",
+  };
+
+  const runHookStdin = (payloadObj) =>
+    spawnSync(process.execPath, [HOOK_SCRIPT], {
+      input: JSON.stringify(payloadObj),
+      env: hostileEnv,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+
+  try {
+    execSync(`git --git-dir="${bareOrigin}" init --bare -b main`, { env: hostileEnv, stdio: "ignore" });
+    execSync("git init -b main", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    execSync('git config user.email "dev@corp.internal"', { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    execSync('git config user.name "Corp Dev"', { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    execSync(`git remote add origin "${bareOrigin}"`, { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    // Configure GHE-parseable push/fetch URL alias on `ghe` while keeping `origin` pushable locally via `url.insteadOf` or testing `remote: "origin"` after setting fetch/push URLs
+    fs.mkdirSync(path.join(repo, "src/main"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/main/OrderService.kt"), "class OrderService { fun total() = 100 }\n");
+    commitWithDate(repo, "init main", "2026-11-01T10:00:00Z");
+    execSync("git push -u origin main", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+
+    // Create integration branch `release/2026.12` and push to bare origin
+    execSync("git checkout -b release/2026.12", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "src/main/ReleaseFlag.kt"), "object ReleaseFlag { const val V = 1 }\n");
+    commitWithDate(repo, "cut release/2026.12", "2026-11-02T10:00:00Z");
+    execSync("git push -u origin release/2026.12", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    execSync(`git clone "${bareOrigin}" "${teammate}"`, { env: hostileEnv, stdio: "ignore" });
+    execSync('git config user.email "peer@corp.internal"', { cwd: teammate, env: hostileEnv, stdio: "ignore" });
+    execSync('git config user.name "Peer Dev"', { cwd: teammate, env: hostileEnv, stdio: "ignore" });
+
+    // --- PART A: Bug #1 -> >90KB Hook Stdin Pipe -> 2-Commit RED-then-Fix -> Bug #2 Reset -> Story Reset ---
+    execSync("git checkout -b fix/bug-401 release/2026.12", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+
+    // Submit BUG-401 via VS Code Hook stdin with >90KB padding to prove 0 8192-byte pipe truncation!
+    const hugePadding = "X".repeat(92_000);
+    const promptHook1 = runHookStdin({
+      hook_event_name: "UserPromptSubmit",
+      cwd: repo,
+      session_id: "sess-hostile-1",
+      prompt: `Issue Key: BUG-401\nType: Bug\nSummary: Fix OrderService total rounding\nLogDump: ${hugePadding}`,
+    });
+    assert.equal(promptHook1.status, 0);
+
+    // Premature production edit BEFORE RED test must be denied by PreToolUse hook!
+    const preWriteDenied = runHookStdin({
+      hook_event_name: "PreToolUse",
+      cwd: repo,
+      session_id: "sess-hostile-1",
+      tool_name: "edit_file",
+      tool_input: { filePath: path.join(repo, "src/main/OrderService.kt") },
+    });
+    assert.match(preWriteDenied.stdout, /"permissionDecision":"deny"/);
+    assert.match(preWriteDenied.stdout, /BUG_SCIENTIFIC_RED_LOOP_REQUIRED/);
+
+    // Side-door shell mutation to production file before RED test must be rolled back by PostToolUse!
+    fs.writeFileSync(path.join(repo, "src/main/OrderService.kt"), "class OrderService { fun total() = 999 }\n");
+    const postSideDoor = runHookStdin({
+      hook_event_name: "PostToolUse",
+      cwd: repo,
+      session_id: "sess-hostile-1",
+      tool_name: "run_in_terminal",
+      tool_input: { command: "python3 -c 'open(\"src/main/OrderService.kt\",\"w\")'" },
+      tool_response: "done",
+    });
+    assert.equal(postSideDoor.status, 0);
+    assert.match(fs.readFileSync(path.join(repo, "src/main/OrderService.kt"), "utf8"), /total\(\) = 100/);
+
+    // PostToolUse with a >90KB failing Gradle test log must parse cleanly & flip `proved: true`!
+    const bigFailLog = `${"Compiling module...\n".repeat(4800)}OrderServiceTest > rounding FAILED\njava.lang.AssertionError: expected 105`;
+    assert.ok(Buffer.byteLength(bigFailLog, "utf8") > 90_000);
+    const postRedRun = runHookStdin({
+      hook_event_name: "PostToolUse",
+      cwd: repo,
+      session_id: "sess-hostile-1",
+      tool_name: "run_in_terminal",
+      tool_input: { command: "./gradlew :app:testDebugUnitTest" },
+      tool_response: bigFailLog,
+    });
+    assert.equal(postRedRun.status, 0);
+
+    // Commit 1 (RED test only) + Commit 2 (production fix only) both pass PreToolUse `git commit`!
+    fs.mkdirSync(path.join(repo, "src/test"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/test/OrderServiceTest.kt"), "class OrderServiceTest {}\n");
+    const commit1Hook = runHookStdin({
+      hook_event_name: "PreToolUse",
+      cwd: repo,
+      session_id: "sess-hostile-1",
+      tool_name: "run_in_terminal",
+      tool_input: { command: 'git commit -m "test: add failing OrderServiceTest"' },
+    });
+    assert.doesNotMatch(commit1Hook.stdout, /"permissionDecision":"deny"/);
+    commitWithDate(repo, "test: add failing OrderServiceTest", "2026-11-02T11:00:00Z");
+
+    fs.writeFileSync(path.join(repo, "src/main/OrderService.kt"), "class OrderService { fun total() = 105 }\n");
+    const commit2Hook = runHookStdin({
+      hook_event_name: "PreToolUse",
+      cwd: repo,
+      session_id: "sess-hostile-1",
+      tool_name: "run_in_terminal",
+      tool_input: { command: 'git commit -m "fix: round OrderService total"' },
+    });
+    assert.doesNotMatch(commit2Hook.stdout, /"permissionDecision":"deny"/);
+    commitWithDate(repo, "fix: round OrderService total", "2026-11-02T11:05:00Z");
+
+    // Submitting BUG-402 (a SECOND Bug ticket!) MUST reset `proved: false` instead of leaking BUG-401's `proved: true`!
+    runHookStdin({
+      hook_event_name: "UserPromptSubmit",
+      cwd: repo,
+      session_id: "sess-hostile-2",
+      prompt: "Issue Key: BUG-402\nType: Bug\nSummary: Fix negative discount crash",
+    });
+    const bug2WriteDenied = runHookStdin({
+      hook_event_name: "PreToolUse",
+      cwd: repo,
+      session_id: "sess-hostile-2",
+      tool_name: "edit_file",
+      tool_input: { filePath: path.join(repo, "src/main/OrderService.kt") },
+    });
+    assert.match(bug2WriteDenied.stdout, /"permissionDecision":"deny"/);
+
+    // Switching to STORY-501 (`Type: Story`) via prompt MUST clear stale `bug-red-state.json`!
+    runHookStdin({
+      hook_event_name: "UserPromptSubmit",
+      cwd: repo,
+      session_id: "sess-hostile-3",
+      prompt: "Issue Key: STORY-501\nType: Story\nSummary: Add order receipt summary banner",
+    });
+    const storyWriteAllowed = runHookStdin({
+      hook_event_name: "PreToolUse",
+      cwd: repo,
+      session_id: "sess-hostile-3",
+      tool_name: "edit_file",
+      tool_input: { filePath: path.join(repo, "src/main/OrderService.kt") },
+    });
+    assert.doesNotMatch(storyWriteAllowed.stdout, /"permissionDecision":"deny"/);
+
+    // --- PART B: Full Pre-Created Branch Feature Lifecycle -> Upstream Sync -> Mandatory Dual-Axis Review -> Stale Invalidation -> PR ---
+    execSync("git checkout -b feat/story-501 release/2026.12", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    const jiraFetchScript = path.join(WORKFLOW_ROOT, "scripts", "jira-fetch.mjs");
+    const jfRes = spawnSync(
+      process.execPath,
+      [jiraFetchScript, "--repo", repo, "--issue", "STORY-501", "--text", "STORY-501: Add order receipt summary banner"],
+      { env: hostileEnv, encoding: "utf8" }
+    );
+    assert.equal(jfRes.status, 0);
+    const jfJson = JSON.parse(jfRes.stdout.trim());
+    assert.equal(jfJson.baseBranch, "release/2026.12");
+    assert.equal(jfJson.baseBranchDecisionRequired, false);
+
+    initFeatureList({
+      repo,
+      issueKey: "STORY-501",
+      items: [
+        { category: "domain", description: "Expose receipt summary model", steps: ["Verify ReceiptSummary fields"] },
+        { category: "test", description: "Cover ReceiptSummary unit behavior", steps: ["Run OrderReceiptTest"] },
+      ],
+    });
+
+    // 3 sequential verifiable commits (`model` -> `ui` -> `test`)
+    fs.writeFileSync(path.join(repo, "src/main/ReceiptSummary.kt"), "data class ReceiptSummary(val label: String)\n");
+    commitWithDate(repo, "feat(order): add ReceiptSummary model", "2026-11-03T10:00:00Z");
+    fs.writeFileSync(path.join(repo, "src/main/ReceiptBanner.kt"), "class ReceiptBanner { fun render(s: ReceiptSummary) = s.label }\n");
+    commitWithDate(repo, "feat(order): add ReceiptBanner view", "2026-11-03T10:10:00Z");
+    fs.mkdirSync(path.join(repo, "src/test"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/test/OrderReceiptTest.kt"), "class OrderReceiptTest {}\n");
+    commitWithDate(repo, "test(order): add OrderReceiptTest", "2026-11-03T10:20:00Z");
+
+    markFeaturePassed({ repo, issueKey: "STORY-501", indices: [1, 2] });
+
+    // Point `ghe` remote at GHE URL while keeping local refs synced from `origin` so `publishPullRequest` checks every gate
+    execSync("git remote add ghe https://ghe.corp.internal/mobile/order-app.git", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    execSync("git update-ref refs/remotes/ghe/release/2026.12 refs/remotes/origin/release/2026.12", {
+      cwd: repo,
+      env: hostileEnv,
+      stdio: "ignore",
+    });
+
+    // CRITICAL NEGATIVE GATE: Skipping `sf-review` completely (`0` signoffs) MUST BLOCK `publishPullRequest`!
+    const prSkippedReview = await publishPullRequest({ repo, remote: "ghe", dryRun: true });
+    assert.equal(prSkippedReview.ok, false);
+    assert.equal(prSkippedReview.stage, "FEATURE_LIST_BLOCKED_PR");
+    assert.match(prSkippedReview.hardFailures.join("\n"), /\[REVIEW_SIGNOFF_MISSING\]/);
+
+    // Stamping ONLY `standards` (missing `spec`) MUST STILL BLOCK!
+    recordReviewVerdict({ repo, issueKey: "STORY-501", reviewer: "standards", verdict: "PASS", base: "ghe/release/2026.12" });
+    const prHalfReview = await publishPullRequest({ repo, remote: "ghe", dryRun: true });
+    assert.equal(prHalfReview.ok, false);
+    assert.match(prHalfReview.hardFailures.join("\n"), /\[SPEC_REVIEW_BLOCKED\]/);
+
+    // Teammate advances `release/2026.12` on upstream under zh_CN locale -> `UPSTREAM_SYNC_REQUIRED`!
+    execSync("git checkout release/2026.12", { cwd: teammate, env: hostileEnv, stdio: "ignore" });
+    fs.writeFileSync(path.join(teammate, "README.md"), "# Order App\n");
+    commitWithDate(teammate, "docs: update readme on release branch", "2026-11-03T11:00:00Z");
+    execSync("git push origin release/2026.12", { cwd: teammate, env: hostileEnv, stdio: "ignore" });
+    execSync("git fetch origin release/2026.12", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    execSync("git update-ref refs/remotes/ghe/release/2026.12 refs/remotes/origin/release/2026.12", {
+      cwd: repo,
+      env: hostileEnv,
+      stdio: "ignore",
+    });
+
+    const prBehind = await publishPullRequest({ repo, remote: "ghe", dryRun: true });
+    assert.equal(prBehind.ok, false);
+    assert.equal(prBehind.stage, "UPSTREAM_SYNC_REQUIRED");
+    assert.equal(prBehind.behindCount, 1);
+
+    // Merge upstream `ghe/release/2026.12`, stamp BOTH `standards` and `spec` -> then make a 1-line sneaky edit!
+    execSync('git merge --no-edit "ghe/release/2026.12"', { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    recordReviewVerdict({ repo, issueKey: "STORY-501", reviewer: "standards", verdict: "PASS", base: "ghe/release/2026.12" });
+    recordReviewVerdict({ repo, issueKey: "STORY-501", reviewer: "spec", verdict: "PASS", base: "ghe/release/2026.12" });
+
+    // Sneaky 1-line post-review commit MUST invalidate diffFingerprint and BLOCK `publishPullRequest`!
+    fs.writeFileSync(
+      path.join(repo, "src/main/ReceiptBanner.kt"),
+      'class ReceiptBanner { fun render(s: ReceiptSummary) = s.label + "!" }\n'
+    );
+    commitWithDate(repo, "feat(order): tweak exclamation after review", "2026-11-03T11:30:00Z");
+    const prStaleReview = await publishPullRequest({ repo, remote: "ghe", dryRun: true });
+    assert.equal(prStaleReview.ok, false);
+    assert.equal(prStaleReview.stage, "FEATURE_LIST_BLOCKED_PR");
+    assert.match(prStaleReview.hardFailures.join("\n"), /\[REVIEW_SIGNOFF_STALE_DIFF\]/);
+
+    // Re-run both blind reviewers on the final diff -> `publishPullRequest` SUCCEEDS cleanly!
+    recordReviewVerdict({ repo, issueKey: "STORY-501", reviewer: "standards", verdict: "PASS", base: "ghe/release/2026.12" });
+    recordReviewVerdict({ repo, issueKey: "STORY-501", reviewer: "spec", verdict: "PASS", base: "ghe/release/2026.12" });
+    const prFinalOk = await publishPullRequest({
+      repo,
+      remote: "ghe",
+      body: "## Why\nAdd order receipt summary banner.\n\n## What changed\n- Added `ReceiptSummary` and `ReceiptBanner`",
+      dryRun: true,
+    });
+    assert.equal(prFinalOk.ok, true);
+    assert.equal(prFinalOk.baseBranch, "release/2026.12");
+    assert.equal(prFinalOk.headBranch, "feat/story-501");
+    assert.match(prFinalOk.body, /## Jira/);
+    assert.match(prFinalOk.body, /STORY-501/);
+    assert.match(prFinalOk.body, /## Checklist/);
+    assert.match(prFinalOk.body, /- \[x\] \*\*\[domain\]\*\* Expose receipt summary model/);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(spaceRoot, { recursive: true, force: true });
+  }
+});
+
+test("17. Visual & Component Gate Adversarial Confusion Matrix (6 Positive Design-System Micro-Diffs MUST PASS, 7 Real UI Defects MUST FAIL)", async () => {
+  const verifyGateScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/verify_dual_gate.mjs");
+  const nodePathCandidate = [
+    path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/node_modules"),
+    path.join(os.homedir(), ".agent-workflow/skills/sf-figma/node_modules"),
+  ].find((p) => fs.existsSync(path.join(p, "jimp")));
+
+  assert.ok(nodePathCandidate, "jimp node_modules must be installed for visual confusion matrix");
+  const { createRequire } = await import("node:module");
+  const req = createRequire(path.join(nodePathCandidate, "noop.js"));
+  const { Jimp } = req("jimp");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-visual-matrix-"));
+  const fillRect = (img, x, y, w, h, rgbaHex) => {
+    const r = (rgbaHex >>> 24) & 0xff;
+    const g = (rgbaHex >>> 16) & 0xff;
+    const b = (rgbaHex >>> 8) & 0xff;
+    const a = rgbaHex & 0xff;
+    const x0 = Math.max(0, Math.round(x));
+    const y0 = Math.max(0, Math.round(y));
+    const x1 = Math.min(img.bitmap.width, Math.round(x + w));
+    const y1 = Math.min(img.bitmap.height, Math.round(y + h));
+    for (let yy = y0; yy < y1; yy++) {
+      for (let xx = x0; xx < x1; xx++) {
+        const idx = (yy * img.bitmap.width + xx) * 4;
+        img.bitmap.data[idx] = r;
+        img.bitmap.data[idx + 1] = g;
+        img.bitmap.data[idx + 2] = b;
+        img.bitmap.data[idx + 3] = a;
+      }
+    }
+  };
+  const fillRoundedRect = (img, x, y, w, h, radius, rgbaHex) => {
+    const r = (rgbaHex >>> 24) & 0xff;
+    const g = (rgbaHex >>> 16) & 0xff;
+    const b = (rgbaHex >>> 8) & 0xff;
+    const a = rgbaHex & 0xff;
+    const rad = Math.max(0, Math.min(radius, w / 2, h / 2));
+    for (let yy = Math.max(0, Math.floor(y)); yy < Math.min(img.bitmap.height, Math.ceil(y + h)); yy++) {
+      for (let xx = Math.max(0, Math.floor(x)); xx < Math.min(img.bitmap.width, Math.ceil(x + w)); xx++) {
+        let dx = 0;
+        let dy = 0;
+        if (xx < x + rad) dx = x + rad - xx;
+        else if (xx > x + w - rad - 1) dx = xx - (x + w - rad - 1);
+        if (yy < y + rad) dy = y + rad - yy;
+        else if (yy > y + h - rad - 1) dy = yy - (y + h - rad - 1);
+        if (dx * dx + dy * dy <= rad * rad) {
+          const idx = (yy * img.bitmap.width + xx) * 4;
+          img.bitmap.data[idx] = r;
+          img.bitmap.data[idx + 1] = g;
+          img.bitmap.data[idx + 2] = b;
+          img.bitmap.data[idx + 3] = a;
+        }
+      }
+    }
+  };
+
+  try {
+    // Viewport: 360x640dp @ 1x (fast deterministic 360x640px bitmap)
+    // Layout in Figma Ground Truth (`gt.png`):
+    //   - y=0..24    : OS Status Bar (`chromeBoxes` -> battery & clock blocks)
+    //   - y=0..104   : Brand Yellow Header (`page_shell` `AppPageScaffold`, `#F5CB58`, title ink at [72, 58, 160, 18])
+    //   - y=132..232 : Custom Promo Hero Card (`#1976D2` blue rounded card [24, 132, 312, 100])
+    //   - y=264..280 : Custom Section Heading text (`#391713` dark brown ink [24, 264, 150, 16])
+    //   - y=540..592 : Registered `PrimaryActionButton` (`atomic`, `#E95322` filled button [24, 540, 312, 52], label ink [130, 558, 100, 16])
+    const buildGroundTruth = () => {
+      const img = new Jimp({ width: 360, height: 640, color: 0xf8f8f8ff });
+      fillRect(img, 0, 0, 360, 104, 0xf5cb58ff);
+      // OS Status Bar icons at y=6..16 (must be exempted via `system_chrome_boxes`)
+      fillRect(img, 20, 6, 36, 10, 0x111111ff);
+      fillRect(img, 300, 6, 40, 10, 0x111111ff);
+      // Header Title text ink
+      fillRect(img, 72, 58, 160, 18, 0xffffffff);
+      // Custom Promo Hero Card
+      fillRoundedRect(img, 24, 132, 312, 100, 14, 0x1976d2ff);
+      // Custom Section Heading text ink (segmented glyph bars so centroid & contrast are crisp)
+      for (let gx = 28; gx < 164; gx += 14) fillRect(img, gx, 266, 9, 12, 0x391713ff);
+      // Registered PrimaryActionButton (r=10) + white button text
+      fillRoundedRect(img, 24, 540, 312, 52, 10, 0xe95322ff);
+      for (let gx = 136; gx < 224; gx += 14) fillRect(img, gx, 559, 9, 14, 0xffffffff);
+      return img;
+    };
+
+    const gtImg = buildGroundTruth();
+    const gtPath = path.join(tmpDir, "gt.png");
+    await gtImg.write(gtPath);
+
+    const manifest = {
+      viewport_dp: [360, 640],
+      system_chrome_boxes: [{ node_id: "0:1", name: "Status Bar", kind: "status_bar", box_dp: [0, 0, 360, 24] }],
+      component_thresholds: {
+        px: 80.0,
+        ssim: 0.72,
+        page_shell_px: 80.0,
+        page_shell_ssim: 0.72,
+        min_ink_ratio_factor: 0.25,
+        max_text_dy_dp: 10.0,
+        relax_text_color: false,
+      },
+      matched_components: [
+        {
+          node_id: "1:10",
+          figma_name: "Header",
+          use_code_component: "AppPageScaffold",
+          tier: "page_shell",
+          thresholds: { px: 80.0, ssim: 0.72 },
+          box_dp: [0, 0, 360, 104],
+        },
+        {
+          node_id: "1:50",
+          figma_name: "Primary Button",
+          use_code_component: "PrimaryActionButton",
+          tier: "atomic",
+          thresholds: { px: 80.0, ssim: 0.72 },
+          box_dp: [24, 540, 312, 52],
+        },
+      ],
+      assets: [
+        {
+          node_id: "1:20",
+          name: "Custom Promo Hero Card",
+          box_dp: [24, 132, 312, 100],
+          file: "asset_1_20.png",
+        },
+      ],
+      text_boxes: [
+        { node_id: "1:11", text: "Payment Settings", box_dp: [72, 58, 160, 18] },
+        { node_id: "1:30", text: "Saved Methods", box_dp: [24, 264, 150, 16] },
+        { node_id: "1:51", text: "Confirm", box_dp: [130, 558, 100, 16] },
+      ],
+    };
+    const manifestPath = path.join(tmpDir, "assets_manifest.json");
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+
+    const runGate = async (caseId, img) => {
+      const p = path.join(tmpDir, `${caseId}.png`);
+      await img.write(p);
+      return spawnSync(process.execPath, [verifyGateScript, gtPath, p, manifestPath], {
+        env: { ...process.env, NODE_PATH: nodePathCandidate },
+        encoding: "utf8",
+      });
+    };
+
+    // Helper building clean headless rendered baseline (omits Status Bar icons!)
+    const buildHeadlessClean = ({ shiftY = 0 } = {}) => {
+      const img = new Jimp({ width: 360, height: 640, color: 0xf8f8f8ff });
+      fillRect(img, 0, 0, 360, 104 + shiftY, 0xf5cb58ff);
+      fillRect(img, 72, Math.max(12, 58 + shiftY), 160, 18, 0xffffffff);
+      fillRoundedRect(img, 24, 132 + shiftY, 312, 100, 14, 0x1976d2ff);
+      for (let gx = 28; gx < 164; gx += 14) fillRect(img, gx, 266 + shiftY, 9, 12, 0x391713ff);
+      fillRoundedRect(img, 24, 540 + shiftY, 312, 52, 10, 0xe95322ff);
+      for (let gx = 136; gx < 224; gx += 14) fillRect(img, gx, 559 + shiftY, 9, 14, 0xffffffff);
+      return img;
+    };
+
+    // ================= 6 POSITIVE CASES (ALL MUST PASS `exit 0`) =================
+    // POS-1 & POS-6: Exact baseline omitting OS Status Bar battery/clock icons
+    const pos1 = await runGate("pos1_baseline_no_statusbar", buildHeadlessClean());
+    assert.equal(pos1.status, 0, `POS-1 failed:\n${pos1.stdout}`);
+
+    // POS-2: `page_shell` omits 24dp Status Bar (`dy=-20dp` header height 84dp vs 104dp) + brand token `#F0C550` vs `#F5CB58`
+    const pos2Img = buildHeadlessClean({ shiftY: -20 });
+    fillRect(pos2Img, 0, 0, 360, 84, 0xf0c550ff);
+    fillRect(pos2Img, 72, 34, 160, 18, 0xffffffff);
+    const pos2 = await runGate("pos2_shell_shift_and_token", pos2Img);
+    assert.equal(pos2.status, 0, `POS-2 failed:\n${pos2.stdout}`);
+    assert.match(pos2.stdout, /PAGE SHELL CONTENT SYNC: dy=-20dp/);
+
+    // POS-3: Registered `PrimaryActionButton` uses full-pill `r=24` vs `r=10`, height `48dp` vs `52dp`, `#DF4B1C` vs `#E95322`
+    const pos3Img = buildHeadlessClean();
+    fillRect(pos3Img, 24, 540, 312, 52, 0xf8f8f8ff);
+    fillRoundedRect(pos3Img, 24, 542, 312, 48, 24, 0xdf4b1cff);
+    for (let gx = 136; gx < 224; gx += 14) fillRect(pos3Img, gx, 559, 9, 14, 0xffffffff);
+    const pos3 = await runGate("pos3_pill_button_microdiff", pos3Img);
+    assert.equal(pos3.status, 0, `POS-3 failed:\n${pos3.stdout}`);
+
+    // POS-4: Custom Promo Hero Card shifted by +2dp horizontally & +1dp vertically (within ±3dp neighborhood tolerance)
+    const pos4Img = buildHeadlessClean();
+    fillRect(pos4Img, 24, 132, 312, 100, 0xf8f8f8ff);
+    fillRoundedRect(pos4Img, 26, 133, 312, 100, 14, 0x1976d2ff);
+    const pos4 = await runGate("pos4_custom_2dp_jitter", pos4Img);
+    assert.equal(pos4.status, 0, `POS-4 failed:\n${pos4.stdout}`);
+
+    // POS-5: Registered button label vertically shifted by +4dp (relaxed inside registered component `max_text_dy_dp: 10`, whereas custom text enforces 3dp)
+    const pos5Img = buildHeadlessClean();
+    fillRoundedRect(pos5Img, 24, 540, 312, 52, 10, 0xe95322ff);
+    for (let gx = 136; gx < 224; gx += 14) fillRect(pos5Img, gx, 563, 9, 14, 0xffffffff);
+    const pos5 = await runGate("pos5_component_text_4dp_dy", pos5Img);
+    assert.equal(pos5.status, 0, `POS-5 failed:\n${pos5.stdout}`);
+
+    // POS-6: Combined `page_shell` `-18dp` shift + pill `PrimaryActionButton` micro-diff simultaneously
+    const pos6Img = buildHeadlessClean({ shiftY: -18 });
+    fillRect(pos6Img, 24, 540 - 18, 312, 52, 0xf8f8f8ff);
+    fillRoundedRect(pos6Img, 24, 542 - 18, 312, 48, 24, 0xdf4b1cff);
+    for (let gx = 136; gx < 224; gx += 14) fillRect(pos6Img, gx, 560 - 18, 9, 14, 0xffffffff);
+    const pos6 = await runGate("pos6_combined_shell_and_button_microdiff", pos6Img);
+    assert.equal(pos6.status, 0, `POS-6 failed:\n${pos6.stdout}`);
+
+    // ================= 7 NEGATIVE ADVERSARIAL DEFECT CASES (ALL MUST FAIL `exit 1`) =================
+    // NEG-1: Wrong-theme dark `#263238` TopBar reused against `#F5CB58` brand yellow Figma header
+    const neg1Img = buildHeadlessClean();
+    fillRect(neg1Img, 0, 0, 360, 104, 0x263238ff);
+    fillRect(neg1Img, 72, 58, 160, 18, 0xffffffff);
+    const neg1 = await runGate("neg1_wrong_header_theme", neg1Img);
+    assert.equal(neg1.status, 1);
+    assert.match(neg1.stdout, /\[FAIL\]\[RepoComponent\] AppPageScaffold/);
+
+    // NEG-2: Wrong button variant (Outlined `#FFFFFF` interior with `#E95322` border instead of Filled `#E95322`)
+    const neg2Img = buildHeadlessClean();
+    fillRoundedRect(neg2Img, 24, 540, 312, 52, 10, 0xe95322ff);
+    fillRoundedRect(neg2Img, 26, 542, 308, 48, 8, 0xffffffff);
+    for (let gx = 136; gx < 224; gx += 14) fillRect(neg2Img, gx, 559, 9, 14, 0xe95322ff);
+    const neg2 = await runGate("neg2_outlined_instead_of_filled", neg2Img);
+    assert.equal(neg2.status, 1);
+    assert.match(neg2.stdout, /\[FAIL\]\[RepoComponent\] PrimaryActionButton/);
+
+    // NEG-3: Hardcoded disabled gray `#CCCCCC` button state (high structural SSIM, caught by `px < 80%`!)
+    const neg3Img = buildHeadlessClean();
+    fillRoundedRect(neg3Img, 24, 540, 312, 52, 10, 0xccccccff);
+    for (let gx = 136; gx < 224; gx += 14) fillRect(neg3Img, gx, 559, 9, 14, 0xffffffff);
+    const neg3 = await runGate("neg3_disabled_gray_button", neg3Img);
+    assert.equal(neg3.status, 1);
+    assert.match(neg3.stdout, /\[FAIL\]\[RepoComponent\] PrimaryActionButton/);
+
+    // NEG-4: Half-width truncated button (`130dp` wide instead of full `312dp`)
+    const neg4Img = buildHeadlessClean();
+    fillRect(neg4Img, 24, 540, 312, 52, 0xf8f8f8ff);
+    fillRoundedRect(neg4Img, 115, 540, 130, 52, 10, 0xe95322ff);
+    for (let gx = 136; gx < 224; gx += 14) fillRect(neg4Img, gx, 559, 9, 14, 0xffffffff);
+    const neg4 = await runGate("neg4_half_width_button", neg4Img);
+    assert.equal(neg4.status, 1);
+    assert.match(neg4.stdout, /\[FAIL\]\[RepoComponent\] PrimaryActionButton/);
+
+    // NEG-5: Missing custom Promo Hero Card (`[1.Presence]` missing element in Gate 1A)
+    const neg5Img = buildHeadlessClean();
+    fillRect(neg5Img, 24, 132, 312, 100, 0xf8f8f8ff);
+    const neg5 = await runGate("neg5_missing_custom_card", neg5Img);
+    assert.equal(neg5.status, 1);
+    assert.match(neg5.stdout, /\[FAIL\]\[NonText\] Custom Promo Hero Card/);
+    assert.match(neg5.stdout, /\[1\.Presence\]/);
+
+    // NEG-6: Custom text defect (wrong text hue `#1976D2` blue instead of `#391713` dark brown -> `[Text:Color:Hue]`)
+    const neg6Img = buildHeadlessClean();
+    fillRect(neg6Img, 24, 262, 154, 20, 0xf8f8f8ff);
+    for (let gx = 28; gx < 164; gx += 14) fillRect(neg6Img, gx, 266, 9, 12, 0x1976d2ff);
+    const neg6 = await runGate("neg6_wrong_custom_text_hue", neg6Img);
+    assert.equal(neg6.status, 1);
+    assert.match(neg6.stdout, /\[FAIL\]\[Text\].*Saved Methods/);
+    assert.match(neg6.stdout, /\[Text:Color:Hue\]/);
+
+    // NEG-7: Extra unrequested `76x48dp` floating action banner/control rendered in empty custom whitespace (`y=360..408`)
+    const neg7Img = buildHeadlessClean();
+    fillRoundedRect(neg7Img, 100, 360, 76, 48, 8, 0xe95322ff);
+    const neg7 = await runGate("neg7_extra_unrequested_control", neg7Img);
+    assert.equal(neg7.status, 1);
+    assert.match(neg7.stdout, /\[FAIL\]\[NonText\] Tile\(/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
