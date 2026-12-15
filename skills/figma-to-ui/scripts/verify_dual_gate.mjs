@@ -610,8 +610,6 @@ async function main() {
     ssim: 0.72,
     page_shell_px: 80.0,
     page_shell_ssim: 0.72,
-    small_component_min_dim_dp: 48,
-    small_component_ssim: 0.2,
     min_ink_ratio_factor: 0.25,
     max_text_dy_dp: 10.0,
     relax_text_color: false,
@@ -723,15 +721,9 @@ async function main() {
       const minPx = Number.isFinite(cliCompPx)
         ? cliCompPx
         : (mcItem.thresholds?.px ?? (isShell ? compThresholds.page_shell_px : compThresholds.px));
-      const rawMinSsim = Number.isFinite(cliCompSsim)
+      const minSsim = Number.isFinite(cliCompSsim)
         ? cliCompSsim
         : (mcItem.thresholds?.ssim ?? (isShell ? compThresholds.page_shell_ssim : compThresholds.ssim));
-      const isSmallControl = Math.min(box[2] || 0, box[3] || 0) < (compThresholds.small_component_min_dim_dp ?? 48);
-      const hasExplicitSsim = Number.isFinite(cliCompSsim) || Number.isFinite(mcItem.explicit_thresholds?.ssim);
-      const minSsim =
-        isSmallControl && !hasExplicitSsim
-          ? Math.min(rawMinSsim, compThresholds.small_component_ssim ?? 0.2)
-          : rawMinSsim;
 
       // For `page_shell` top-bars when OS status bar was omitted in headless snapshot (`contentShiftYDp < 0`),
       // inspect the shell's actual rendered header band `[box[0], Math.max(0, box[1] + contentShiftYDp), box[2], box[3]]` on `cpRaw`!

@@ -27,8 +27,6 @@ const DEFAULT_COMPONENT_THRESHOLDS = {
   ssim: 0.72,
   page_shell_px: 80.0,
   page_shell_ssim: 0.72,
-  small_component_min_dim_dp: 48,
-  small_component_ssim: 0.2,
   min_ink_ratio_factor: 0.25,
   max_text_dy_dp: 10.0,
   relax_text_color: false,
