@@ -146,11 +146,16 @@ let discoverQuery = "";
 let siblingCompId = "";
 let siblingNamePattern = "";
 let siblingExcludeNode = "";
+let isForceRefresh = false;
 
 const positional = [];
 for (let i = 0; i < rawArgs.length; i++) {
   const a = rawArgs[i];
   if (a === "--discover" || a === "--reapply-registry" || a === "--check-siblings") continue;
+  if (a === "--force") {
+    isForceRefresh = true;
+    continue;
+  }
   if (a === "--repo" && rawArgs[i + 1]) repoDir = path.resolve(rawArgs[++i]);
   else if (a === "--registry" && rawArgs[i + 1]) registryPath = path.resolve(rawArgs[++i]);
   else if (a === "--query" && rawArgs[i + 1]) discoverQuery = rawArgs[++i];
@@ -174,18 +179,52 @@ if (!registryPath) {
   registryPath = resolveDefaultRegistryPath(repoDir);
 }
 
+function hasCompleteLocalFigmaCache(targetOutDir, expectedNodeId) {
+  try {
+    const requiredFiles = [
+      "raw_v1.json",
+      "framelink.json",
+      "math_hints.json",
+      "assets_manifest.json",
+      "ground_truth.png",
+    ];
+    for (const f of requiredFiles) {
+      if (!fs.existsSync(path.join(targetOutDir, f))) return false;
+    }
+    const rawObj = JSON.parse(fs.readFileSync(path.join(targetOutDir, "raw_v1.json"), "utf8"));
+    const root = rawObj.document || rawObj;
+    if (!root || (expectedNodeId && root.id !== expectedNodeId)) return false;
+
+    const mf = JSON.parse(fs.readFileSync(path.join(targetOutDir, "assets_manifest.json"), "utf8"));
+    for (const asset of mf.assets || []) {
+      const relFile = asset.file || "";
+      if (relFile && !fs.existsSync(path.join(targetOutDir, relFile))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const nodeId = rawNodeId ? decodeURIComponent(rawNodeId).replace(/-/g, ":") : "";
 const token = process.env.FIGMA_TOKEN;
 const FIGMA_API_BASE = (process.env.FIGMA_API_BASE || "https://api.figma.com").replace(/\/+$/, "");
+const canUseLocalCache =
+  !isDiscoverMode &&
+  !isSiblingCheckMode &&
+  !isReapplyMode &&
+  !isForceRefresh &&
+  Boolean(nodeId && outDir && hasCompleteLocalFigmaCache(outDir, nodeId));
+
 if (isReapplyMode) {
   if (!outDir || !fs.existsSync(path.join(outDir, "raw_v1.json"))) {
     console.error("Usage: node figma_fetch.mjs --reapply-registry <outDir> [--repo <repoDir>] [--registry <path>]");
     process.exit(2);
   }
-} else if (!fileKey || (!isDiscoverMode && !isSiblingCheckMode && !nodeId) || !token) {
+} else if (!canUseLocalCache && (!fileKey || (!isDiscoverMode && !isSiblingCheckMode && !nodeId) || !token)) {
   console.error(
     "Usage:\n" +
-      "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs <fileKey> <nodeId> [outDir] [component_registry.json] [--repo <repoDir>]\n" +
+      "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs <fileKey> <nodeId> [outDir] [component_registry.json] [--repo <repoDir>] [--force]\n" +
       "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs --discover <fileKey> [--query \"<screen keywords>\"]\n" +
       "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs --check-siblings <fileKey> [--component-id <id>] [--name \"<pattern>\"]\n" +
       "  node figma_fetch.mjs --reapply-registry <outDir> [--repo <repoDir>]\n" +
@@ -748,7 +787,7 @@ if (!isDiscoverMode && !isSiblingCheckMode && workspaceRegistryPath && registryP
 }
 
 async function main() {
-  if (isReapplyMode) {
+  if (isReapplyMode || canUseLocalCache) {
     const rawObj = JSON.parse(fs.readFileSync(path.join(outDir, "raw_v1.json"), "utf8"));
     const root = rawObj.document || rawObj;
     const rb = root.absoluteBoundingBox;
@@ -798,7 +837,8 @@ async function main() {
       JSON.stringify(
         {
           ok: true,
-          mode: "reapply-registry",
+          mode: isReapplyMode ? "reapply-registry" : "cache-hit",
+          cached: canUseLocalCache,
           outDir: path.resolve(outDir),
           ...(workspaceRegistryPath ? { workspace_registry_path: workspaceRegistryPath } : {}),
           component_registry_path: registryPath,

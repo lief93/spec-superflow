@@ -68,7 +68,60 @@ function getVsCodeUserSettingsPath() {
   return path.join(os.homedir(), ".config/Code/User/settings.json");
 }
 
-function ensureVsCodeSettings() {
+export const SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES = {
+  // Explicit confirmation/block rules for high-risk or irreversible commands
+  rm: false,
+  sudo: false,
+  "/\\bgh\\s+pr\\s+merge\\b/": { approve: false, matchCommandLine: true },
+  "/\\bgit\\s+push\\b.*(?:\\s-f\\b|\\s--force|\\s--delete|\\s--mirror|\\s\\+)/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\bgit\\s+push\\s+\\S+\\s+(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\bgit\\s+(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--|branch\\s+-D|stash\\s+(?:drop|clear)|add\\s+(?:-f|--force))\\b/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\bfind\\b.*\\s-(?:exec|execdir|ok|okdir|delete)\\b/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\bgradlew?\\b.*(?:\\s-I\\b|\\s--init-script)/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+
+  // Standard Dev-Loop safe commands: workspace `.audit/.runtime/` scripts, read-only queries, repo builds/tests, feature-branch git
+  "/^(?:[A-Za-z_][A-Za-z0-9_]*=\\S+\\s+)*node\\s+(?:[\"']?[^\"'\\s]*\\/)?\\.audit\\/\\.runtime\\/(?:scripts|skills\\/sf-figma\\/scripts)\\/[A-Za-z0-9_-]+\\.mjs\\b/":
+    true,
+  "/^node\\s+--test\\b/": true,
+  "/^(?:\\.\\/)?(?:gradlew|hvigorw|mvnw)\\b/": true,
+  "/^xcodebuild\\s+.*\\b(?:test|build|-list|-showBuildSettings)\\b/": true,
+  "/^(?:npm|pnpm|yarn)\\s+(?:test|run\\s+(?:test|lint|build|typecheck|check))\\b/": true,
+  "/^(?:cargo|go|swift)\\s+(?:test|build|check|vet|clippy)\\b/": true,
+  "/^(?:pytest|python3?\\s+-m\\s+pytest)\\b/": true,
+  "/^git\\s+(?:--no-pager\\s+)?(?:status|diff|log|show|rev-parse|rev-list|merge-base|ls-files|describe|blame|reflog|fetch|add|commit|merge)\\b/":
+    true,
+  "/^git\\s+stash(?:\\s+(?:push|pop|apply|list|show))?\\b/": true,
+  "/^git\\s+(?:checkout|switch)\\s+(?:-[bc]\\s+)?[A-Za-z0-9._/-]+$/": true,
+  "/^git\\s+push(?:\\s+(?:-u|--set-upstream))?\\s+origin\\s+(?!(?:main|master|develop|trunk|release\\/|hotfix\\/)\\b)[A-Za-z0-9._/-]+$/":
+    true,
+  pwd: true,
+  ls: true,
+  stat: true,
+  wc: true,
+  head: true,
+  tail: true,
+  cat: true,
+  which: true,
+  rg: true,
+  grep: true,
+};
+
+function ensureVsCodeSettings({ uninstall = false } = {}) {
   const settingsPath = getVsCodeUserSettingsPath();
   if (!fs.existsSync(path.dirname(settingsPath))) return { updated: false, settingsPath };
   let obj = {};
@@ -79,8 +132,32 @@ function ensureVsCodeSettings() {
       return { updated: false, settingsPath };
     }
   }
+
+  if (uninstall) {
+    if (typeof obj["chat.tools.terminal.autoApprove"] === "object" && obj["chat.tools.terminal.autoApprove"] !== null) {
+      for (const k of Object.keys(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES)) {
+        delete obj["chat.tools.terminal.autoApprove"][k];
+      }
+    }
+    fs.writeFileSync(settingsPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
+    return { updated: true, settingsPath, uninstalledRules: true };
+  }
+
   obj["chat.useAgentSkills"] = true;
   obj["chat.useHooks"] = true;
+  if (obj["chat.tools.terminal.enableAutoApprove"] === undefined) {
+    obj["chat.tools.terminal.enableAutoApprove"] = true;
+  }
+  const existingAutoApprove =
+    typeof obj["chat.tools.terminal.autoApprove"] === "object" &&
+    obj["chat.tools.terminal.autoApprove"] !== null &&
+    !Array.isArray(obj["chat.tools.terminal.autoApprove"])
+      ? obj["chat.tools.terminal.autoApprove"]
+      : {};
+  obj["chat.tools.terminal.autoApprove"] = {
+    ...SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES,
+    ...existingAutoApprove,
+  };
   obj["chat.agentFilesLocations"] = {
     ...(typeof obj["chat.agentFilesLocations"] === "object" && obj["chat.agentFilesLocations"] !== null
       ? obj["chat.agentFilesLocations"]
@@ -332,6 +409,9 @@ function main() {
         if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
       }
     }
+    if (args.configureVscode) {
+      ensureVsCodeSettings({ uninstall: true });
+    }
     console.log(
       JSON.stringify({ ok: true, uninstalled: true, copilotRemoved: cop.removed, opencodePluginRemoved: true }, null, 2)
     );
@@ -374,4 +454,17 @@ function main() {
   );
 }
 
-main();
+function isDirectCliRun(metaUrl) {
+  const entry = process.argv[1];
+  if (!entry || entry.startsWith("/$bunfs/")) return false;
+  if (metaUrl === `file://${entry}`) return true;
+  try {
+    return metaUrl === `file://${fs.realpathSync(entry)}`;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectCliRun(import.meta.url)) {
+  main();
+}

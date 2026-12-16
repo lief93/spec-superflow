@@ -24,7 +24,7 @@ A zero-repo-pollution, 100% language-agnostic production engineering workflow ru
 node tools/copilot-chat-workflow/install.mjs
 ```
 
-Verify installation with the offline gate unit test suite (`18/18` suites):
+Verify installation with the offline gate unit test suite (`19/19` suites):
 
 ```bash
 node --test tools/copilot-chat-workflow/tests/workflow-gates.test.mjs

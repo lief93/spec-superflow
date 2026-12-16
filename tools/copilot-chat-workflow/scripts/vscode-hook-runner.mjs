@@ -127,6 +127,499 @@ export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
   return { blocked: false };
 }
 
+const PROTECTED_PUSH_BRANCH_RE = /^(?:refs\/heads\/)?(?:main|master|develop|trunk|release\/.+|hotfix\/.+)$/i;
+const READONLY_SHELL_BINS = new Set([
+  "pwd",
+  "ls",
+  "stat",
+  "file",
+  "wc",
+  "head",
+  "tail",
+  "cat",
+  "nl",
+  "cut",
+  "sort",
+  "uniq",
+  "tr",
+  "diff",
+  "which",
+  "uname",
+  "true",
+  "echo",
+  "printf",
+]);
+const READONLY_GIT_SUBCOMMANDS = new Set([
+  "status",
+  "diff",
+  "log",
+  "show",
+  "rev-parse",
+  "rev-list",
+  "merge-base",
+  "ls-files",
+  "describe",
+  "shortlog",
+  "blame",
+  "reflog",
+]);
+
+function resolveCanonicalPath(candidatePath, baseDir) {
+  const normBase = fs.existsSync(baseDir) ? fs.realpathSync(baseDir) : path.resolve(baseDir);
+  let resolved = path.resolve(normBase, candidatePath);
+  if (fs.existsSync(resolved)) {
+    try {
+      resolved = fs.realpathSync(resolved);
+    } catch {}
+  } else {
+    const parent = path.dirname(resolved);
+    if (fs.existsSync(parent)) {
+      try {
+        resolved = path.join(fs.realpathSync(parent), path.basename(resolved));
+      } catch {}
+    }
+  }
+  return { normBase, resolved };
+}
+
+function isPathInsideDir(candidatePath, baseDir) {
+  const { normBase, resolved } = resolveCanonicalPath(candidatePath, baseDir);
+  return resolved === normBase || resolved.startsWith(normBase + path.sep);
+}
+
+/**
+ * Splits a shell command line into quote-verified subcommand segments (`&&`, `||`, `;`, `|`, unquoted `\n`).
+ * Returns `null` if ANY command substitution (`$(...)`, backticks), process substitution, subshell,
+ * background `&`, arbitrary file redirection, or unbalanced quote is present.
+ */
+function splitSafeShellSegments(rawCmd) {
+  const src = String(rawCmd || "");
+  if (!src.trim()) return null;
+
+  const segments = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+
+    if (inSingle) {
+      cur += ch;
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+
+    if (inDouble) {
+      if (ch === "\\") {
+        if (i + 1 >= src.length) return null;
+        if (src[i + 1] === "\n") {
+          i++;
+          continue;
+        }
+        cur += ch + src[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+        cur += ch;
+        continue;
+      }
+      if (ch === "`") return null;
+      if (ch === "$") {
+        if (src[i + 1] === "(") return null;
+        if (src[i + 1] === "{") {
+          const closeIdx = src.indexOf("}", i + 2);
+          if (closeIdx < 0) return null;
+          const varExpr = src.slice(i + 2, closeIdx);
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(varExpr)) return null;
+        }
+      }
+      cur += ch;
+      continue;
+    }
+
+    // Unquoted context
+    if (ch === "\\") {
+      if (i + 1 >= src.length) return null;
+      if (src[i + 1] === "\n") {
+        cur += " ";
+        i++;
+        continue;
+      }
+      if (src[i + 1] === "\r" && src[i + 2] === "\n") {
+        cur += " ";
+        i += 2;
+        continue;
+      }
+      cur += ch + src[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === "`" || ch === "(" || ch === ")" || ch === "{" || ch === "}") return null;
+    if (ch === "$") {
+      if (src[i + 1] === "(") return null;
+      if (src[i + 1] === "{") {
+        const closeIdx = src.indexOf("}", i + 2);
+        if (closeIdx < 0) return null;
+        const varExpr = src.slice(i + 2, closeIdx);
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(varExpr)) return null;
+      }
+      cur += ch;
+      continue;
+    }
+    if (ch === "<") return null;
+
+    // Handle safe `/dev/null` and `2>&1` / `1>&2` fd redirections; reject any other `>` redirection
+    if (
+      ch === ">" ||
+      ((ch === "1" || ch === "2" || ch === "&") &&
+        src[i + 1] === ">" &&
+        (i === 0 || /\s/.test(src[i - 1])))
+    ) {
+      const rest = src.slice(i);
+      const safeRedir = rest.match(/^(?:[12]>&[12]|(?:[12&])?>\s*\/dev\/null)(?=$|[\s;|&])/);
+      if (!safeRedir) return null;
+      i += safeRedir[0].length - 1;
+      continue;
+    }
+
+    if ((ch === "&" && src[i + 1] === "&") || (ch === "|" && src[i + 1] === "|")) {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = "";
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      if (src[i + 1] === "&") i++;
+      if (cur.trim()) segments.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    if (ch === ";" || ch === "\n" || ch === "\r") {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    if (ch === "&") return null;
+
+    cur += ch;
+  }
+
+  if (inSingle || inDouble) return null;
+  if (cur.trim()) segments.push(cur.trim());
+  return segments.length > 0 ? segments : null;
+}
+
+function tokenizeSegment(seg) {
+  const words = [];
+  let cur = "";
+  let hasToken = false;
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      else cur += ch;
+      hasToken = true;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\") {
+        if (i + 1 < seg.length) cur += seg[++i];
+      } else if (ch === '"') {
+        inDouble = false;
+      } else {
+        cur += ch;
+      }
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        words.push(cur);
+        cur = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < seg.length) {
+      cur += seg[++i];
+      hasToken = true;
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  if (hasToken) words.push(cur);
+  return words;
+}
+
+function isSafeGitSegment(args, gitTop) {
+  let idx = 0;
+  while (idx < args.length) {
+    const a = args[idx];
+    if (a === "--no-pager" || a === "--no-optional-locks") {
+      idx++;
+    } else if (a === "-C") {
+      const dir = args[idx + 1];
+      if (!dir || !isPathInsideDir(dir, gitTop)) return false;
+      idx += 2;
+    } else if (a === "-c") {
+      const kv = String(args[idx + 1] || "");
+      if (!kv || /^user\.(?:name|email)=/i.test(kv) || /alias\.|core\.(?:sshCommand|pager|editor|hooksPath)/i.test(kv)) {
+        return false;
+      }
+      idx += 2;
+    } else {
+      break;
+    }
+  }
+
+  const sub = args[idx];
+  const rest = args.slice(idx + 1);
+  if (!sub) return false;
+
+  if (READONLY_GIT_SUBCOMMANDS.has(sub)) return true;
+
+  if (sub === "branch") {
+    return !rest.some((r) => /^-(?:d|D|m|M|f)$|^--(?:delete|move|force)$/.test(r));
+  }
+  if (sub === "remote") {
+    return rest.length === 0 || ["-v", "--verbose", "get-url", "show"].includes(rest[0]);
+  }
+  if (sub === "config") {
+    return rest.some((r) => r === "--get" || r === "--list" || r === "-l");
+  }
+  if (sub === "fetch") {
+    return !rest.some((r) => /^--upload-pack/.test(r));
+  }
+  if (sub === "add") {
+    return rest.length > 0 && !rest.some((r) => r === "-f" || r === "--force");
+  }
+  if (sub === "commit") {
+    return !rest.some((r) => r === "-n" || r === "--no-verify" || /^--author(?:=|$)/.test(r));
+  }
+  if (sub === "stash") {
+    return rest.length === 0 || ["push", "pop", "apply", "list", "show"].includes(rest[0]);
+  }
+  if (sub === "checkout" || sub === "switch") {
+    if (rest.length === 0) return false;
+    if (rest.some((r) => r === "--" || r === "." || /^-(?:f|B|C)$|^--(?:force|discard-changes)$/.test(r))) {
+      return false;
+    }
+    return true;
+  }
+  if (sub === "merge") {
+    return rest.length > 0;
+  }
+  if (sub === "push") {
+    if (
+      rest.some((r) =>
+        /^-(?:f|d)$|^--(?:force|force-with-lease|force-if-includes|delete|mirror|all|tags|no-verify|receive-pack)/.test(r) ||
+        r.startsWith("+")
+      )
+    ) {
+      return false;
+    }
+    const positionals = [];
+    for (let i = 0; i < rest.length; i++) {
+      const r = rest[i];
+      if (r === "-u" || r === "--set-upstream" || r === "--porcelain" || r === "-q" || r === "--quiet") continue;
+      if (r.startsWith("-")) return false;
+      positionals.push(r);
+    }
+    if (positionals.length === 0) {
+      try {
+        const curBranch = execSync("git symbolic-ref --quiet --short HEAD", {
+          cwd: gitTop,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        return Boolean(curBranch) && !PROTECTED_PUSH_BRANCH_RE.test(curBranch);
+      } catch {
+        return false;
+      }
+    }
+    if (positionals.length !== 2) return false;
+    const refspec = positionals[1];
+    if (!refspec || refspec.startsWith(":")) return false;
+    const targetBranch = refspec.includes(":") ? refspec.split(":").pop() : refspec;
+    return Boolean(targetBranch) && !PROTECTED_PUSH_BRANCH_RE.test(targetBranch);
+  }
+
+  return false;
+}
+
+function isSafeSingleSegment(words, gitTop, effectiveCwd) {
+  let i = 0;
+  if (words[0] === "export") {
+    if (words.length < 2) return false;
+    for (let k = 1; k < words.length; k++) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k])) return false;
+    }
+    return { envOnly: true, nextCwd: effectiveCwd };
+  }
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) {
+    i++;
+  }
+  if (i >= words.length) {
+    return { envOnly: true, nextCwd: effectiveCwd };
+  }
+
+  const bin = words[i];
+  const args = words.slice(i + 1);
+
+  if (bin === "cd") {
+    if (args.length > 1) return false;
+    const dest = args[0] || gitTop;
+    const resolvedDest = path.resolve(effectiveCwd, dest);
+    if (!isPathInsideDir(resolvedDest, gitTop)) return false;
+    return { envOnly: false, nextCwd: resolvedDest };
+  }
+
+  if (READONLY_SHELL_BINS.has(bin)) {
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+
+  if (bin === "rg" || bin === "grep" || bin === "egrep" || bin === "fgrep") {
+    if (args.some((a) => a === "--pre" || a.startsWith("--pre="))) return false;
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+
+  if (bin === "find") {
+    if (args.some((a) => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf)$/.test(a))) {
+      return false;
+    }
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+
+  if (bin === "node") {
+    if (args.length === 0) return false;
+    if (args[0] === "--test") {
+      if (args.some((a) => /^-(?:e|p|r)$|^--(?:eval|print|require|import|loader)(?:=|$)/.test(a))) {
+        return false;
+      }
+      return { envOnly: false, nextCwd: effectiveCwd };
+    }
+    const scriptCandidate = path.resolve(effectiveCwd, args[0]);
+    const allowedScriptsDir = path.join(gitTop, ".audit", ".runtime", "scripts");
+    const allowedFigmaScriptsDir = path.join(gitTop, ".audit", ".runtime", "skills", "sf-figma", "scripts");
+    if (
+      scriptCandidate.endsWith(".mjs") &&
+      (isPathInsideDir(scriptCandidate, allowedScriptsDir) ||
+        isPathInsideDir(scriptCandidate, allowedFigmaScriptsDir))
+    ) {
+      return { envOnly: false, nextCwd: effectiveCwd };
+    }
+    return false;
+  }
+
+  if (bin === "git") {
+    return isSafeGitSegment(args, gitTop) ? { envOnly: false, nextCwd: effectiveCwd } : false;
+  }
+
+  if (bin === "./gradlew" || bin === "gradlew" || bin === "gradle") {
+    if (args.some((a) => a === "-I" || a === "--init-script" || a.startsWith("--init-script="))) return false;
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+  if (bin === "./hvigorw" || bin === "hvigorw" || bin === "./mvnw" || bin === "mvnw" || bin === "mvn") {
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+  if (bin === "xcodebuild") {
+    if (!args.some((a) => ["test", "build", "-list", "-showBuildSettings", "-version"].includes(a))) return false;
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+  if (bin === "swift") {
+    return ["build", "test", "--version"].includes(args[0]) ? { envOnly: false, nextCwd: effectiveCwd } : false;
+  }
+  if (bin === "npm" || bin === "pnpm" || bin === "yarn") {
+    if (args[0] === "test") return { envOnly: false, nextCwd: effectiveCwd };
+    if (args[0] === "run" && /^(?:test|lint|build|typecheck|check)(?:[:_-]|$)/i.test(args[1] || "")) {
+      return { envOnly: false, nextCwd: effectiveCwd };
+    }
+    return false;
+  }
+  if (bin === "pytest") {
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+  if ((bin === "python" || bin === "python3") && args[0] === "-m" && args[1] === "pytest") {
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+  if (bin === "cargo" && ["test", "check", "clippy", "build"].includes(args[0])) {
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+  if (bin === "go" && ["test", "vet", "build"].includes(args[0])) {
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+
+  return false;
+}
+
+export function isAutoApprovableSafeCommand(commandLine, repoDir) {
+  let gitTop = repoDir;
+  try {
+    gitTop = getGitTop(repoDir);
+  } catch {
+    gitTop = fs.existsSync(repoDir) ? fs.realpathSync(repoDir) : path.resolve(repoDir);
+  }
+
+  const segments = splitSafeShellSegments(commandLine);
+  if (!segments) return false;
+
+  let effectiveCwd = gitTop;
+  let sawRealCommand = false;
+  for (const seg of segments) {
+    const words = tokenizeSegment(seg);
+    if (words.length === 0) return false;
+    const verdict = isSafeSingleSegment(words, gitTop, effectiveCwd);
+    if (!verdict) return false;
+    effectiveCwd = verdict.nextCwd;
+    if (!verdict.envOnly) sawRealCommand = true;
+  }
+  return sawRealCommand;
+}
+
+export function isAutoApprovableWorkspaceFileTool(toolName, targetFile, repoDir) {
+  if (!targetFile || !/^(?:read|edit|write|create|replace|insert|multi_replace|apply_patch)/i.test(String(toolName || ""))) {
+    return false;
+  }
+  let gitTop = repoDir;
+  try {
+    gitTop = getGitTop(repoDir);
+  } catch {
+    gitTop = fs.existsSync(repoDir) ? fs.realpathSync(repoDir) : path.resolve(repoDir);
+  }
+  const { normBase, resolved } = resolveCanonicalPath(targetFile, gitTop);
+  if (!(resolved === normBase || resolved.startsWith(normBase + path.sep))) return false;
+  const rel = path.relative(normBase, resolved).replace(/\\/g, "/");
+  if (rel === ".git" || rel.startsWith(".git/")) return false;
+  return true;
+}
+
 function checkStopBounceAllowed(repoDir, sessionId) {
   try {
     const { stateDir } = getMemoryLayerDirs(repoDir);
@@ -272,6 +765,29 @@ async function handleVsCodeHook() {
         });
         return;
       }
+
+      if (isAutoApprovableSafeCommand(commandLine, gitTop)) {
+        await writeOutAndSetExit({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "allow",
+            permissionDecisionReason: "Verified safe workspace workflow, git, or build/test command.",
+          },
+        });
+        return;
+      }
+      return;
+    }
+
+    if (resolvedTarget && isAutoApprovableWorkspaceFileTool(toolName, resolvedTarget, gitTop)) {
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "allow",
+          permissionDecisionReason: "Verified in-workspace file operation.",
+        },
+      });
+      return;
     }
     return;
   }

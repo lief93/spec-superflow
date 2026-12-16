@@ -29,6 +29,7 @@ function parseArgs(argv) {
     deliveryMode: "auto",
     advanceQueue: false,
     baseBranch: "",
+    forceFigma: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -39,6 +40,7 @@ function parseArgs(argv) {
     else if (a.startsWith("--delivery-mode=")) args.deliveryMode = a.split("=")[1].trim().toLowerCase();
     else if (a === "--delivery-mode" && argv[i + 1]) args.deliveryMode = argv[++i].trim().toLowerCase();
     else if (a === "--advance-queue") args.advanceQueue = true;
+    else if (a === "--force" || a === "--force-figma") args.forceFigma = true;
     else if (a === "--base" && argv[i + 1]) args.baseBranch = argv[++i].trim();
     else if (!a.startsWith("--")) args.issues.push(a.trim());
   }
@@ -552,9 +554,18 @@ function outlineFigmaChildren(container, maxDepth = 2, depth = 0, maxPerLevel = 
  * Performs zero heuristic classification or pixel-threshold guessing — returns the objective node tree
  * (`nodeName`, `nodeType`, `dimensions`, `children`) so the Agent judges directly against the Jira spec.
  */
-export async function inspectFigmaTargets(figmaUrls = []) {
+export async function inspectFigmaTargets(figmaUrls = [], { cachedTargets = [], force = false } = {}) {
   if (!Array.isArray(figmaUrls) || figmaUrls.length === 0) {
     return { figmaTargets: [] };
+  }
+
+  const cachedByUrl = new Map();
+  if (!force && Array.isArray(cachedTargets)) {
+    for (const ct of cachedTargets) {
+      if (ct && ct.url && ct.fetched === true) {
+        cachedByUrl.set(String(ct.url).trim(), ct);
+      }
+    }
   }
 
   const figmaToken = (process.env.FIGMA_TOKEN || "").trim();
@@ -563,7 +574,12 @@ export async function inspectFigmaTargets(figmaUrls = []) {
   const targets = [];
 
   for (const rawUrl of figmaUrls) {
-    const parsed = parseFigmaUrl(rawUrl);
+    const trimmedUrl = String(rawUrl || "").trim();
+    if (!force && cachedByUrl.has(trimmedUrl)) {
+      targets.push({ ...cachedByUrl.get(trimmedUrl), cached: true });
+      continue;
+    }
+    const parsed = parseFigmaUrl(trimmedUrl);
     if (!parsed.fileKey) {
       targets.push({
         ...parsed,
@@ -1102,10 +1118,21 @@ async function main() {
 
   // Always write each individual ticket's context folder so switching between combined & separate is instant
   for (const t of tickets) {
-    const figmaInspection = await inspectFigmaTargets(t.figmaUrls || []);
+    const singleDir = path.join(runRoot, t.issueKey);
+    const prevContextFile = path.join(singleDir, "jira-context.json");
+    let cachedFigmaTargets = [];
+    if (!args.forceFigma && fs.existsSync(prevContextFile)) {
+      try {
+        const prevCtx = JSON.parse(fs.readFileSync(prevContextFile, "utf8"));
+        if (Array.isArray(prevCtx.figmaTargets)) cachedFigmaTargets = prevCtx.figmaTargets;
+      } catch {}
+    }
+    const figmaInspection = await inspectFigmaTargets(t.figmaUrls || [], {
+      cachedTargets: cachedFigmaTargets,
+      force: args.forceFigma,
+    });
     t.figmaTargets = figmaInspection.figmaTargets;
 
-    const singleDir = path.join(runRoot, t.issueKey);
     fs.mkdirSync(singleDir, { recursive: true });
     const singlePayload = {
       ...t,
