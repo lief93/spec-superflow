@@ -527,20 +527,33 @@ function evaluateComponentRegistry(root, rb, figmaCompMeta, figmaCompSets, regis
 
 function findSiblingScreensUsingPattern(docRoot, { compId = "", namePattern = "", excludeNodeId = "" } = {}) {
   const lowerPat = String(namePattern || "").toLowerCase().trim();
-  const screens = listCandidateScreenFrames(docRoot, "", 60);
-  const byId = new Map();
-  const indexTree = (n) => {
-    if (!n) return;
-    if (n.id) byId.set(n.id, n);
-    for (const c of n.children || []) indexTree(c);
+  const screens = [];
+  const collectFrames = (container, pageName = "") => {
+    if (!container || !Array.isArray(container.children)) return;
+    for (const ch of container.children) {
+      if (!ch || ch.visible === false) continue;
+      if (ch.type === "CANVAS") {
+        collectFrames(ch, ch.name || "Page");
+      } else if (ch.type === "SECTION") {
+        collectFrames(ch, pageName);
+      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(ch.type)) {
+        screens.push({
+          nodeId: ch.id,
+          urlNodeId: String(ch.id || "").replace(/:/g, "-"),
+          frameName: ch.name || "Untitled",
+          pageName: pageName || "Page",
+          node: ch,
+        });
+      }
+    }
   };
-  indexTree(docRoot);
+  if (docRoot?.type === "DOCUMENT") collectFrames(docRoot, "");
+  else if (docRoot) collectFrames(docRoot, docRoot.name || "Page");
 
   const matches = [];
   for (const sc of screens) {
     if (excludeNodeId && sc.nodeId === excludeNodeId) continue;
-    const frameNode = byId.get(sc.nodeId);
-    if (!frameNode) continue;
+    const frameNode = sc.node;
     const rb = frameNode.absoluteBoundingBox;
     const hitsInScreen = [];
     const scan = (n, depth = 0) => {
