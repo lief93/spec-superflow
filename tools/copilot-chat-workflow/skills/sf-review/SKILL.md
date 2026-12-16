@@ -17,8 +17,8 @@ Both axes run as **parallel read-only sub-agents** (`explore` / `readonly: true`
 ### 1. Pin the fixed point & run static diff pre-check
 
 Resolve `<fixed-point>` from the user's request, or `state.baseBranch` (`origin/<baseBranch>` if present, else `<baseBranch>`) from `node ~/.agent-workflow/scripts/feature-list.mjs --mode=show --repo .` (defaulting to `main` only when unset). Confirm `<fixed-point>` resolves (`git rev-parse <fixed-point>`) and capture:
-- `git diff <fixed-point>...HEAD` (plus `git diff` if uncommitted edits exist) and `git log <fixed-point>..HEAD --oneline`
-- `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo . --base <fixed-point>`
+- `git diff <fixed-point>...HEAD` (plus `git diff` only if task edits are still uncommitted; when all task changes are committed and remaining unstaged edits are verified local-only developer configs excluded from the PR, inspect strictly `<fixed-point>...HEAD` and pass `--committed-only` to `final-diff-audit.mjs` and `feature-list.mjs --mode=review`) and `git log <fixed-point>..HEAD --oneline`
+- `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo . --base <fixed-point> [--committed-only]`
 
 ### 2. Identify the Spec source (Originating Ticket / Prompt is the Sole Authority)
 

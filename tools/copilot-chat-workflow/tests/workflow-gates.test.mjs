@@ -2346,6 +2346,50 @@ test("16. End-to-End Multi-Step Lifecycle State Machine & Hostile Enterprise Env
     assert.match(prFinalOk.body, /STORY-501/);
     assert.match(prFinalOk.body, /## Checklist/);
     assert.match(prFinalOk.body, /- \[x\] \*\*\[domain\]\*\* Expose receipt summary model/);
+
+    // --- PART C: Unstaged Local Build Config (`--allow-dirty` / `--committed-only`) ---
+    // Track a build config on the branch, review it, then leave a local-only personal/path tweak unstaged:
+    fs.writeFileSync(path.join(repo, "build.gradle"), "repositories { mavenCentral() }\n");
+    commitWithDate(repo, "chore: add base build.gradle", "2026-11-03T11:35:00Z");
+    recordReviewVerdict({
+      repo,
+      issueKey: "STORY-501",
+      reviewer: "standards",
+      verdict: "PASS",
+      base: "ghe/release/2026.12",
+      committedOnly: true,
+    });
+    recordReviewVerdict({
+      repo,
+      issueKey: "STORY-501",
+      reviewer: "spec",
+      verdict: "PASS",
+      base: "ghe/release/2026.12",
+      committedOnly: true,
+    });
+    // Developer's local unstaged external repo path / personal key tweak in `build.gradle`:
+    fs.writeFileSync(
+      path.join(repo, "build.gradle"),
+      "repositories { mavenLocal() }\nincludeBuild('../local-external-module')\n"
+    );
+
+    // 1. Default `publishPullRequest` (without `allowDirty`) blocks and suggests `--allow-dirty` after clean-HEAD check:
+    const prDirtyBlocked = await publishPullRequest({ repo, remote: "ghe", dryRun: true });
+    assert.equal(prDirtyBlocked.ok, false);
+    assert.equal(prDirtyBlocked.stage, "UNCOMMITTED_CHANGES");
+    assert.match(prDirtyBlocked.error, /--allow-dirty/);
+
+    // 2. Accidentally STAGED local config (`git add build.gradle`) MUST STILL block even with `allowDirty: true`!
+    execSync("git add build.gradle", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+    const prStagedBlocked = await publishPullRequest({ repo, remote: "ghe", dryRun: true, allowDirty: true });
+    assert.equal(prStagedBlocked.ok, false);
+    assert.equal(prStagedBlocked.stage, "UNCOMMITTED_CHANGES");
+    execSync("git reset HEAD build.gradle", { cwd: repo, env: hostileEnv, stdio: "ignore" });
+
+    // 3. Unstaged local config with `allowDirty: true` publishes cleanly from `HEAD` while leaving local `build.gradle` intact!
+    const prAllowDirtyOk = await publishPullRequest({ repo, remote: "ghe", dryRun: true, allowDirty: true });
+    assert.equal(prAllowDirtyOk.ok, true);
+    assert.match(fs.readFileSync(path.join(repo, "build.gradle"), "utf8"), /local-external-module/);
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;

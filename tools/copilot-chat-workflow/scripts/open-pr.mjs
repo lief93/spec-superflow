@@ -80,6 +80,7 @@ function parseArgs(argv) {
     else if (a === "--ready") args.draft = false;
     else if (a === "--dry-run") args.dryRun = true;
     else if (a === "--allow-behind-base") args.allowBehindBase = true;
+    else if (a === "--allow-dirty") args.allowDirty = true;
     else if (a === "--fetch-upstream") args.fetchUpstream = true;
     else if (a === "--skip-review-check") args.skipReviewCheck = true;
   }
@@ -669,8 +670,33 @@ export async function publishPullRequest(opts) {
 
   const compareRef = refExists(gitTop, `${remoteName}/${baseBranch}`) ? `${remoteName}/${baseBranch}` : baseBranch;
 
-  // 1. Mandatory pre-push static gate (`final-diff-audit.mjs`)
-  const audit = await runFinalDiffAudit({ repo: gitTop, base: compareRef });
+  // 1. Ensure working tree has no accidental uncommitted task modifications first
+  //    (so uncommitted files report UNCOMMITTED_CHANGES directly rather than misleading REVIEW_SIGNOFF_STALE_DIFF)
+  const stagedTracked = execSync("git diff --cached --name-only", { cwd: gitTop, encoding: "utf8" }).trim();
+  if (stagedTracked) {
+    return {
+      ok: false,
+      stage: "UNCOMMITTED_CHANGES",
+      error: `Staged changes have not been committed yet:\n${stagedTracked}\nCommit task-owned staged changes (or unstage local-only files) before opening a PR.`,
+    };
+  }
+  const dirtyTracked = execSync("git status --porcelain --untracked-files=no", { cwd: gitTop, encoding: "utf8" }).trim();
+  if (dirtyTracked && !opts.allowDirty) {
+    return {
+      ok: false,
+      stage: "UNCOMMITTED_CHANGES",
+      error:
+        `Uncommitted tracked files detected:\n${dirtyTracked}\n` +
+        `Commit task-owned changes first; or if these unstaged files are intentional local-only developer configs already verified not to break clean-HEAD compilation, re-run open-pr.mjs with '--allow-dirty' to exclude them from the PR.`,
+    };
+  }
+
+  // 2a. Mandatory pre-push static gate (`final-diff-audit.mjs`)
+  const audit = await runFinalDiffAudit({
+    repo: gitTop,
+    base: compareRef,
+    committedOnly: Boolean(opts.allowDirty),
+  });
   if (!audit.ok) {
     return {
       ok: false,
@@ -679,7 +705,7 @@ export async function publishPullRequest(opts) {
     };
   }
 
-  // 1b. Official Anthropic `feature_list.json` & Blind-Review Signoff verification (when initialized for this run):
+  // 2b. Official Anthropic `feature_list.json` & Blind-Review Signoff verification (when initialized for this run):
   //     Whenever an active `feature_list.json` exists, dual-axis `Spec` + `Standards` signoff on the exact current diff is MANDATORY!
   const flPaths = resolveFeatureListPaths(gitTop);
   const hasActiveFeatureList = fs.existsSync(flPaths.listPath) || fs.existsSync(flPaths.lockPath);
@@ -688,22 +714,13 @@ export async function publishPullRequest(opts) {
     base: compareRef,
     requireReviewSignoff: hasActiveFeatureList && !opts.skipReviewCheck,
     skipSignoffCheck: Boolean(opts.skipReviewCheck),
+    allowDirty: Boolean(opts.allowDirty),
   });
   if (!featureCheck.ok) {
     return {
       ok: false,
       stage: "FEATURE_LIST_BLOCKED_PR",
       hardFailures: featureCheck.violations,
-    };
-  }
-
-  // 2. Ensure working tree has no uncommitted tracked modifications
-  const dirtyTracked = execSync("git status --porcelain --untracked-files=no", { cwd: gitTop, encoding: "utf8" }).trim();
-  if (dirtyTracked) {
-    return {
-      ok: false,
-      stage: "UNCOMMITTED_CHANGES",
-      error: `Commit all staged/modified files before opening PR:\n${dirtyTracked}`,
     };
   }
 

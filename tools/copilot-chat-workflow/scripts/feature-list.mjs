@@ -83,35 +83,38 @@ function resolveBaseSha(gitTop, base = "") {
  * Re-splitting identical code into atomic commits keeps the exact same fingerprint, whereas changing
  * even 1 byte of source or test code immediately invalidates stale review signoffs.
  */
-export function computeRepoDiffFingerprint(repoDir, base = "") {
+export function computeRepoDiffFingerprint(repoDir, base = "", { committedOnly = false } = {}) {
   const gitTop = getGitTop(repoDir);
   const baseSha = resolveBaseSha(gitTop, base);
+  const diffRange = committedOnly ? `${baseSha}..HEAD` : baseSha;
   let diffText = "";
   try {
-    diffText = execSync(`git diff ${baseSha} --`, {
+    diffText = execSync(`git diff ${diffRange} --`, {
       cwd: gitTop,
       encoding: "utf8",
       maxBuffer: 32 * 1024 * 1024,
     });
   } catch {}
   let untrackedPayload = "";
-  try {
-    const untracked = execSync("git ls-files --others --exclude-standard", {
-      cwd: gitTop,
-      encoding: "utf8",
-    })
-      .split(/\r?\n/)
-      .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f))
-      .sort();
-    for (const rel of untracked) {
-      const abs = path.join(gitTop, rel);
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        const buf = fs.readFileSync(abs);
-        const h = crypto.createHash("sha256").update(buf).digest("hex");
-        untrackedPayload += `\nUNTRACKED:${rel}:${h}`;
+  if (!committedOnly) {
+    try {
+      const untracked = execSync("git ls-files --others --exclude-standard", {
+        cwd: gitTop,
+        encoding: "utf8",
+      })
+        .split(/\r?\n/)
+        .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f))
+        .sort();
+      for (const rel of untracked) {
+        const abs = path.join(gitTop, rel);
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+          const buf = fs.readFileSync(abs);
+          const h = crypto.createHash("sha256").update(buf).digest("hex");
+          untrackedPayload += `\nUNTRACKED:${rel}:${h}`;
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
   return crypto
     .createHash("sha256")
     .update(`BASE:${baseSha}\n${diffText}\n${untrackedPayload}`, "utf8")
@@ -272,6 +275,7 @@ export function recordReviewVerdict({
   failedIndices = [],
   summary = "",
   base = "",
+  committedOnly = false,
 }) {
   const role = String(reviewer || "").toLowerCase().trim();
   if (role !== "spec" && role !== "standards") {
@@ -284,7 +288,7 @@ export function recordReviewVerdict({
 
   const paths = resolveFeatureListPaths(repo, issueKey);
   fs.mkdirSync(paths.issueDir, { recursive: true });
-  const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base);
+  const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly });
 
   const normalizedFailed = failedIndices
     .map((x) => Number(x))
@@ -359,6 +363,7 @@ export function verifyFeatureList({
   requireReviewSignoff = false,
   skipSignoffCheck = false,
   base = "",
+  allowDirty = false,
 } = {}) {
   const paths = resolveFeatureListPaths(repo, issueKey);
   const hasList = fs.existsSync(paths.lockPath) || fs.existsSync(paths.listPath);
@@ -448,7 +453,10 @@ export function verifyFeatureList({
         `[REVIEW_SIGNOFF_MISSING] Stage 5 Blind Review signoff ('review_signoff.json') is missing. Run both Spec-Reviewer and Standards-Reviewer before opening a PR.`
       );
     } else {
-      const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base);
+      const workingFingerprint = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false });
+      const validFingerprints = allowDirty
+        ? new Set([workingFingerprint, computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true })])
+        : new Set([workingFingerprint]);
       const readRole = (rolePath, fallbackKey) => {
         if (fs.existsSync(rolePath)) {
           try {
@@ -465,8 +473,8 @@ export function verifyFeatureList({
       };
       const specRec = readRole(paths.specSignoffPath, "spec");
       const stdRec = readRole(paths.standardsSignoffPath, "standards");
-      const staleSpec = specRec && specRec.diffFingerprint && specRec.diffFingerprint !== curFingerprint;
-      const staleStd = stdRec && stdRec.diffFingerprint && stdRec.diffFingerprint !== curFingerprint;
+      const staleSpec = specRec && specRec.diffFingerprint && !validFingerprints.has(specRec.diffFingerprint);
+      const staleStd = stdRec && stdRec.diffFingerprint && !validFingerprints.has(stdRec.diffFingerprint);
 
       if (staleSpec || staleStd) {
         violations.push(
@@ -516,6 +524,8 @@ function parseCliArgs(argv) {
     summary: "",
     base: "",
     requireReview: false,
+    committedOnly: false,
+    allowDirty: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -532,6 +542,11 @@ function parseCliArgs(argv) {
     else if (a === "--summary" && argv[i + 1]) args.summary = argv[++i];
     else if (a === "--base" && argv[i + 1]) args.base = argv[++i];
     else if (a === "--require-review") args.requireReview = true;
+    else if (a === "--committed-only") args.committedOnly = true;
+    else if (a === "--allow-dirty") {
+      args.allowDirty = true;
+      args.committedOnly = true;
+    }
   }
   return args;
 }
@@ -574,6 +589,7 @@ if (isDirectCliRun(import.meta.url)) {
       failedIndices,
       summary: args.summary,
       base: args.base,
+      committedOnly: args.committedOnly,
     });
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else if (args.mode === "show") {
@@ -610,6 +626,7 @@ if (isDirectCliRun(import.meta.url)) {
       issueKey: args.issue,
       requireReviewSignoff: args.requireReview,
       base: args.base,
+      allowDirty: args.allowDirty || args.committedOnly,
     });
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     process.exitCode = res.ok ? 0 : 1;

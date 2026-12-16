@@ -24,11 +24,12 @@ import { auditDiffAgainstMemory } from "./memory-engine.mjs";
 import { getRecordedBaseBranch } from "./jira-fetch.mjs";
 
 function parseArgs(argv) {
-  const args = { repo: process.cwd(), base: "" };
+  const args = { repo: process.cwd(), base: "", committedOnly: false };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--repo" && argv[i + 1]) args.repo = path.resolve(argv[++i]);
     else if (a === "--base" && argv[i + 1]) args.base = argv[++i];
+    else if (a === "--committed-only" || a === "--allow-dirty") args.committedOnly = true;
   }
   return args;
 }
@@ -81,17 +82,20 @@ function resolveBase(gitTop, requested) {
   return "HEAD";
 }
 
-export async function runFinalDiffAudit({ repo, base = "" }) {
+export async function runFinalDiffAudit({ repo, base = "", committedOnly = false }) {
   const gitTop = getGitTop(repo);
   const effectiveBase = getRecordedBaseBranch(gitTop, base) || "main";
   const baseSha = resolveBase(gitTop, effectiveBase);
+  const diffRange = committedOnly ? `${baseSha}..HEAD` : baseSha;
 
-  const diffNames = execSync(`git diff --name-only ${baseSha} --`, { cwd: gitTop, encoding: "utf8" })
+  const diffNames = execSync(`git diff --name-only ${diffRange} --`, { cwd: gitTop, encoding: "utf8" })
     .split(/\r?\n/)
     .filter(Boolean);
-  const untracked = execSync("git ls-files --others --exclude-standard", { cwd: gitTop, encoding: "utf8" })
-    .split(/\r?\n/)
-    .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f));
+  const untracked = committedOnly
+    ? []
+    : execSync("git ls-files --others --exclude-standard", { cwd: gitTop, encoding: "utf8" })
+        .split(/\r?\n/)
+        .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f));
   const changedFiles = [...new Set([...diffNames, ...untracked])];
 
   const hardFailures = [];
@@ -113,7 +117,7 @@ export async function runFinalDiffAudit({ repo, base = "" }) {
   // 2. Inspect unified diff (plus untracked production files) for universal debug probes, test backdoors, and legacy guard deletions
   let rawDiff = "";
   try {
-    rawDiff = execSync(`git diff ${baseSha} --`, { cwd: gitTop, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+    rawDiff = execSync(`git diff ${diffRange} --`, { cwd: gitTop, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   } catch {}
 
   const checkAddedProductionLine = (fileRel, codeLine) => {
