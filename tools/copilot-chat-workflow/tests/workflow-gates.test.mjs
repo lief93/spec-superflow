@@ -1514,25 +1514,26 @@ test("12. Multi-Jira URLs support BOTH combined 1-PR mode (via live HTTP REST AP
   }
 });
 
-test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScreenResolutionRequired=true, ranks candidateFrames, and blocks figma_fetch.mjs on CANVAS", async () => {
-  // 1. URL parser unit assertions (whole-file, 0-1 root canvas, branch URL, concrete screen node)
+test("13. Deterministic Figma URL parser & factual node/children outline (zero heuristic status tags or pixel thresholds)", async () => {
+  // 1. URL parser unit assertions (whole-file, 0-1 root canvas, branch URL, Jira Wiki trailing bracket)
   const wholeRepo = parseFigmaUrl("https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App");
   assert.equal(wholeRepo.fileKey, "RepoFileKey99");
   assert.equal(wholeRepo.nodeId, "");
-  assert.equal(wholeRepo.hasConcreteScreenNodeId, false);
+  assert.equal("hasConcreteScreenNodeId" in wholeRepo, false);
 
   const rootCanvas = parseFigmaUrl("https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=0-1");
   assert.equal(rootCanvas.nodeId, "0:1");
-  assert.equal(rootCanvas.hasConcreteScreenNodeId, false);
 
   const branchScreen = parseFigmaUrl(
     "https://www.figma.com/design/RepoFileKey99/branch/BranchKey77/Enterprise-Mobile-App?node-id=204-88"
   );
   assert.equal(branchScreen.fileKey, "BranchKey77");
   assert.equal(branchScreen.nodeId, "204:88");
-  assert.equal(branchScreen.hasConcreteScreenNodeId, true);
 
-  // 2. Spin up a local mock Figma REST API server to test whole-file discovery + multi-screen CANVAS blocking
+  const parsedBracket = parseFigmaUrl("https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=14-8578]");
+  assert.equal(parsedBracket.nodeId, "14:8578");
+
+  // 2. Spin up a local mock Figma REST API server to test deterministic factual node/children outlines
   const mockFigmaDoc = {
     name: "Enterprise SuperApp Repository Figma",
     document: {
@@ -1628,53 +1629,56 @@ test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScre
   process.env.FIGMA_API_BASE = figmaBase;
 
   try {
-    // Case A: Whole-repo Figma URL without node-id -> flags blocker + ranks "账单分期详情页 Bill Installment Detail" #1!
-    const wholeCheck = await inspectFigmaTargets(
-      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App"],
-      "Summary: 实现账单分期详情页 UI (Bill Installment)"
-    );
-    assert.equal(wholeCheck.figmaScreenResolutionRequired, true);
-    assert.equal(wholeCheck.figmaTargets[0].status, "WHOLE_FILE_OR_PAGE_LINK");
-    assert.equal(wholeCheck.figmaTargets[0].candidateFrames[0].nodeId, "204:88");
-    assert.equal(wholeCheck.figmaTargets[0].candidateFrames[0].urlNodeId, "204-88");
+    // Case A: Whole-repo Figma URL without node-id -> returns factual DOCUMENT outline (no subjective status tags)
+    const wholeCheck = await inspectFigmaTargets(["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App"]);
+    assert.equal("figmaScreenResolutionRequired" in wholeCheck, false);
+    assert.equal(wholeCheck.figmaTargets[0].fetched, true);
+    assert.equal(wholeCheck.figmaTargets[0].nodeType, "DOCUMENT");
+    assert.equal(wholeCheck.figmaTargets[0].children[0].nodeId, "10:1");
+    assert.equal(wholeCheck.figmaTargets[0].children[0].children.length, 4); // includes 48x24 & 3200x960 without pixel filtering!
 
-    // Case B: Non-zero node-id pointing to a multi-screen CANVAS (`10-1`) -> ALSO caught as MULTI_SCREEN_CONTAINER!
-    const canvasCheck = await inspectFigmaTargets(
-      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=10-1"],
-      "Bill Installment"
-    );
-    assert.equal(canvasCheck.figmaScreenResolutionRequired, true);
-    assert.equal(canvasCheck.figmaTargets[0].status, "MULTI_SCREEN_CONTAINER");
-    assert.equal(canvasCheck.figmaTargets[0].candidateFrames[0].nodeId, "204:88");
+    // Case B: CANVAS node (`10-1`) -> returns factual CANVAS outline & children
+    const canvasCheck = await inspectFigmaTargets([
+      "https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=10-1",
+    ]);
+    assert.equal(canvasCheck.figmaTargets[0].fetched, true);
+    assert.equal(canvasCheck.figmaTargets[0].nodeType, "CANVAS");
+    assert.equal(canvasCheck.figmaTargets[0].children.length, 4);
 
-    // Case C: Concrete single-screen Frame node-id (`204-88`) -> READY_SCREEN_NODE (0 blocker)!
-    const readyCheck = await inspectFigmaTargets(
-      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=204-88"],
-      "Bill Installment"
-    );
-    assert.equal(readyCheck.figmaScreenResolutionRequired, false);
-    assert.equal(readyCheck.figmaTargets[0].status, "READY_SCREEN_NODE");
+    // Case C: Concrete screen Frame (`204-88`) & E2E Journey Frame (`14-8578`) -> returns factual name, dimensions & child frames (zero READY_SCREEN_NODE stamp)
+    const screenCheck = await inspectFigmaTargets([
+      "https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=204-88",
+    ]);
+    assert.equal(screenCheck.figmaTargets[0].fetched, true);
+    assert.equal("status" in screenCheck.figmaTargets[0], false);
+    assert.equal(screenCheck.figmaTargets[0].nodeName, "账单分期详情页 Bill Installment Detail");
+    assert.equal(screenCheck.figmaTargets[0].dimensions, "390x844");
 
-    // Case C2: E2E Journey `FRAME` (`14-8578`) AND Jira Wiki bracket `[Design|https://...?node-id=14-8578]` -> stripped & caught as MULTI_SCREEN_CONTAINER!
-    const parsedBracket = parseFigmaUrl("https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=14-8578]");
-    assert.equal(parsedBracket.nodeId, "14:8578");
-    const journeyCheck = await inspectFigmaTargets(
-      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=14-8578"],
-      "Monthly Plan Confirm"
-    );
-    assert.equal(journeyCheck.figmaScreenResolutionRequired, true);
-    assert.equal(journeyCheck.figmaTargets[0].status, "MULTI_SCREEN_CONTAINER");
-    assert.equal(journeyCheck.figmaTargets[0].candidateFrames[0].nodeId, "14:8602");
+    const journeyCheck = await inspectFigmaTargets([
+      "https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=14-8578",
+    ]);
+    assert.equal(journeyCheck.figmaTargets[0].fetched, true);
+    assert.equal(journeyCheck.figmaTargets[0].nodeName, "E2E Journey Flow Board");
+    assert.equal(journeyCheck.figmaTargets[0].dimensions, "3200x960");
+    assert.equal(journeyCheck.figmaTargets[0].children.length, 2);
+    assert.equal(journeyCheck.figmaTargets[0].children[1].nodeId, "14:8602");
 
-    // Case C3: Non-200 Figma API response must NEVER silently pretend READY_SCREEN_NODE
-    const apiErrCheck = await inspectFigmaTargets(
-      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=999-400"],
-      "Monthly Plan"
-    );
-    assert.equal(apiErrCheck.figmaScreenResolutionRequired, true);
-    assert.equal(apiErrCheck.figmaTargets[0].status, "FIGMA_API_ERROR");
+    // Case D: HTTP error & missing FIGMA_TOKEN -> honestly reports fetched: false (never pretends verified)
+    const apiErrCheck = await inspectFigmaTargets([
+      "https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=999-400",
+    ]);
+    assert.equal(apiErrCheck.figmaTargets[0].fetched, false);
+    assert.equal(apiErrCheck.figmaTargets[0].error, "FIGMA_API_HTTP_ERROR");
 
-    // Case D: `figma_fetch.mjs` CLI `--discover` and container guard (exit code 3 instead of TypeError crash!)
+    delete process.env.FIGMA_TOKEN;
+    const noTokCheck = await inspectFigmaTargets([
+      "https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=14-8578",
+    ]);
+    assert.equal(noTokCheck.figmaTargets[0].fetched, false);
+    assert.equal(noTokCheck.figmaTargets[0].reason, "FIGMA_TOKEN_NOT_SET");
+    process.env.FIGMA_TOKEN = "figd_mock_intranet_token";
+
+    // Case E: `figma_fetch.mjs` CLI `--discover` outline and unrenderable `CANVAS` guard
     const figmaFetchScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/figma_fetch.mjs");
     const runFigmaCli = (cliArgs) =>
       new Promise((resolve) => {
@@ -1692,21 +1696,15 @@ test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScre
     const discRes = await runFigmaCli(["--discover", "RepoFileKey99", "--query", "账单分期"]);
     assert.equal(discRes.code, 0);
     const discJson = JSON.parse(discRes.stdout.trim());
-    assert.equal(discJson.candidateFrames[0].nodeId, "204:88");
+    assert.equal(discJson.children[0].children[0].nodeId, "204:88");
 
     const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-figma-guard-"));
     try {
       const blockedRes = await runFigmaCli(["RepoFileKey99", "10-1", tmpOut]);
       assert.equal(blockedRes.code, 3);
       const errJson = JSON.parse(blockedRes.stderr.trim());
-      assert.equal(errJson.error, "FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED");
-      assert.equal(errJson.candidateFrames.length, 4);
-
-      const blockedJourneyRes = await runFigmaCli(["RepoFileKey99", "14-8578", tmpOut]);
-      assert.equal(blockedJourneyRes.code, 3);
-      const journeyErrJson = JSON.parse(blockedJourneyRes.stderr.trim());
-      assert.equal(journeyErrJson.error, "FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED");
-      assert.equal(journeyErrJson.candidateFrames.length, 2);
+      assert.equal(errJson.error, "FIGMA_CONTAINER_NODE_NOT_RENDERABLE");
+      assert.equal(errJson.children.length, 4);
     } finally {
       fs.rmSync(tmpOut, { recursive: true, force: true });
     }

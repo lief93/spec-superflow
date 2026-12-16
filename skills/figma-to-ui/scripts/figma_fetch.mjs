@@ -194,96 +194,44 @@ if (isReapplyMode) {
   process.exit(2);
 }
 
-function isMultiScreenContainerNode(node) {
-  if (!node) return false;
-  if (["DOCUMENT", "CANVAS", "SECTION"].includes(node.type) || !node.absoluteBoundingBox) return true;
-  if (!["FRAME", "GROUP"].includes(node.type)) return false;
+const STRUCTURAL_OUTLINE_TYPES = new Set([
+  "CANVAS",
+  "SECTION",
+  "FRAME",
+  "GROUP",
+  "COMPONENT",
+  "COMPONENT_SET",
+  "INSTANCE",
+]);
 
-  const b = node.absoluteBoundingBox;
-  const outerW = b?.width ? Math.round(b.width) : 0;
-  const children = (node.children || []).filter((c) => c && c.visible !== false);
-  const childFrames = [];
-  for (const ch of children) {
-    if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(ch.type)) {
-      childFrames.push(ch);
-    } else if (["SECTION", "GROUP"].includes(ch.type) && Array.isArray(ch.children)) {
-      for (const inner of ch.children) {
-        if (inner && inner.visible !== false && ["FRAME", "COMPONENT", "COMPONENT_SET"].includes(inner.type)) {
-          childFrames.push(inner);
-        }
-      }
+function outlineFigmaNodes(container, query = "", maxDepth = 3, depth = 0, maxPerLevel = 50) {
+  if (!container || depth >= maxDepth || !Array.isArray(container.children)) return [];
+  const needle = String(query || "").trim().toLowerCase();
+  const structural = container.children.filter(
+    (c) => c && c.visible !== false && STRUCTURAL_OUTLINE_TYPES.has(c.type)
+  );
+  const items = [];
+  for (const child of structural) {
+    const b = child.absoluteBoundingBox;
+    const dimensions =
+      b && typeof b.width === "number" && typeof b.height === "number"
+        ? `${Math.round(b.width)}x${Math.round(b.height)}`
+        : undefined;
+    const nested = outlineFigmaNodes(child, query, maxDepth, depth + 1, maxPerLevel);
+    const selfMatches = !needle || String(child.name || "").toLowerCase().includes(needle);
+    if (selfMatches || nested.length > 0) {
+      items.push({
+        nodeId: child.id,
+        urlNodeId: String(child.id || "").replace(/:/g, "-"),
+        name: child.name || "",
+        type: child.type,
+        ...(dimensions ? { dimensions } : {}),
+        ...(nested.length > 0 ? { children: selfMatches && needle ? outlineFigmaNodes(child, "", maxDepth, depth + 1, maxPerLevel) : nested } : {}),
+      });
+      if (items.length >= maxPerLevel) break;
     }
   }
-  const mobileScreens = childFrames.filter((cf) => {
-    const cb = cf.absoluteBoundingBox;
-    return cb && cb.width >= 280 && cb.width <= 540 && cb.height >= 540;
-  });
-  if (outerW >= 750 && mobileScreens.length >= 2) return true;
-
-  const largeScreens = childFrames.filter((cf) => {
-    const cb = cf.absoluteBoundingBox;
-    return cb && cb.width >= 280 && cb.width <= 1600 && cb.height >= 400;
-  });
-  if (outerW > 2400 && largeScreens.length >= 2) return true;
-
-  return false;
-}
-
-function listCandidateScreenFrames(docRoot, query = "", limit = 15) {
-  const terms = String(query || "")
-    .toLowerCase()
-    .match(/[a-z0-9]{2,}|[\u4e00-\u9fa5]{2,}/g) || [];
-  const frames = [];
-  const seenIds = new Set();
-
-  function pushCandidate(n, pageName, sectionName = "") {
-    if (!n?.id || seenIds.has(n.id)) return;
-    const b = n.absoluteBoundingBox;
-    const w = b?.width ? Math.round(b.width) : null;
-    const h = b?.height ? Math.round(b.height) : null;
-    if (w !== null && h !== null && (w < 160 || h < 160 || w > 2400)) return;
-    seenIds.add(n.id);
-    const hay = `${pageName} ${sectionName} ${n.name || ""}`.toLowerCase();
-    let score = 0;
-    for (const t of terms) {
-      if (String(n.name || "").toLowerCase().includes(t)) score += 3;
-      else if (hay.includes(t)) score += 1;
-    }
-    frames.push({
-      nodeId: n.id,
-      urlNodeId: String(n.id || "").replace(/:/g, "-"),
-      frameName: n.name || "Untitled",
-      pageName,
-      sectionName: sectionName || undefined,
-      type: n.type,
-      dimensions: w && h ? `${w}x${h}` : undefined,
-      matchScore: score,
-    });
-  }
-
-  function walk(container, pageName, sectionPath = "", depth = 0) {
-    if (!container || depth > 4) return;
-    for (const child of container.children || []) {
-      if (!child || child.visible === false) continue;
-      if (isMultiScreenContainerNode(child) || ["SECTION", "GROUP"].includes(child.type)) {
-        const nextSection = [sectionPath, child.name || ""].filter(Boolean).join(" / ");
-        walk(child, pageName, nextSection, depth + 1);
-      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(child.type)) {
-        pushCandidate(child, pageName, sectionPath);
-      }
-    }
-  }
-
-  if (docRoot?.type === "DOCUMENT") {
-    for (const page of docRoot.children || []) {
-      if (!page || page.visible === false) continue;
-      walk(page, page.name || "Page", "", 0);
-    }
-  } else if (docRoot) {
-    walk(docRoot, docRoot.name || "Container", "", 0);
-  }
-  frames.sort((a, b) => b.matchScore - a.matchScore);
-  return frames.slice(0, limit);
+  return items;
 }
 
 const HEADERS = { "X-Figma-Token": token };
@@ -879,7 +827,7 @@ async function main() {
 
   if (isDiscoverMode) {
     const fileJson = await figmaGet(`${FIGMA_API_BASE}/v1/files/${fileKey}?depth=3`);
-    const candidateFrames = listCandidateScreenFrames(fileJson.document, discoverQuery, 15);
+    const children = outlineFigmaNodes(fileJson.document, discoverQuery, 3);
     console.log(
       JSON.stringify(
         {
@@ -888,9 +836,7 @@ async function main() {
           fileKey,
           fileName: fileJson.name || "",
           query: discoverQuery || undefined,
-          candidateFrames,
-          instruction:
-            "STOP and confirm the exact target screen Frame nodeId with the user before coding if more than one screen could match.",
+          children,
         },
         null,
         2
@@ -909,21 +855,18 @@ async function main() {
   const nodeWrapper = apiResp.nodes[nodeId];
   const root = nodeWrapper?.document;
   if (!root) throw new Error(`Node ${nodeId} not found in file ${fileKey}`);
-  if (isMultiScreenContainerNode(root)) {
-    const candidateFrames = listCandidateScreenFrames(root, "", 20);
+  if (["DOCUMENT", "CANVAS", "SECTION"].includes(root.type) || !root.absoluteBoundingBox) {
+    const children = outlineFigmaNodes(root, "", 2);
     console.error(
       JSON.stringify(
         {
           ok: false,
-          error: "FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED",
+          error: "FIGMA_CONTAINER_NODE_NOT_RENDERABLE",
           fileKey,
           nodeId,
           nodeName: root.name,
           nodeType: root.type,
-          message:
-            `Node ${nodeId} ("${root.name}") is a ${root.type} multi-screen container/board, NOT a single UI screen Frame. ` +
-            "STOP immediately and ask the user to confirm which specific child screen Frame nodeId to build—NEVER guess UI from Jira text!",
-          candidateFrames,
+          children,
         },
         null,
         2

@@ -483,10 +483,8 @@ function extractFigmaUrls(text) {
 }
 
 /**
- * Parses a Figma URL into `{ url, fileKey, nodeId, urlNodeId, hasConcreteScreenNodeId }`.
+ * Parses a Figma URL into `{ url, fileKey, nodeId, urlNodeId }`.
  * Handles `/design|file|proto/<fileKey>/...` as well as branch URLs `/design/<key>/branch/<branchKey>/...`.
- * Treats missing `node-id` or file/page root ids (`0:0`, `0:1`) as whole-file / page-canvas links that
- * MUST be resolved to a concrete screen Frame before any UI code is written.
  */
 export function parseFigmaUrl(rawUrl) {
   const raw = String(rawUrl || "").trim();
@@ -506,136 +504,57 @@ export function parseFigmaUrl(rawUrl) {
   }
   const decoded = rawNodeId ? decodeURIComponent(rawNodeId).trim().replace(/[^0-9a-zA-Z:-]+$/g, "") : "";
   const nodeId = decoded ? decoded.replace(/-/g, ":") : "";
-  const isRootOrDefaultCanvas = !nodeId || /^0:[01]$/.test(nodeId);
   return {
     url: raw,
     fileKey,
     nodeId,
     urlNodeId: nodeId ? nodeId.replace(/:/g, "-") : "",
-    hasConcreteScreenNodeId: Boolean(fileKey && nodeId && !isRootOrDefaultCanvas),
   };
 }
 
-function tokenizeSearchTerms(text) {
-  const raw = String(text || "").toLowerCase();
-  const tokens = new Set();
-  for (const m of raw.matchAll(/[a-z0-9]{2,}|[\u4e00-\u9fa5]{2,}/g)) {
-    const tok = m[0];
-    if (!/^(https?|figma|com|design|file|node|jira|browse|story|summary|type|the|and|for|with)$/.test(tok)) {
-      tokens.add(tok);
-    }
-  }
-  return [...tokens];
+const STRUCTURAL_FIGMA_TYPES = new Set([
+  "CANVAS",
+  "SECTION",
+  "FRAME",
+  "GROUP",
+  "COMPONENT",
+  "COMPONENT_SET",
+  "INSTANCE",
+]);
+
+function formatNodeDimensions(node) {
+  const b = node?.absoluteBoundingBox;
+  if (!b || typeof b.width !== "number" || typeof b.height !== "number") return undefined;
+  return `${Math.round(b.width)}x${Math.round(b.height)}`;
 }
 
-function isMultiScreenFigmaContainer(node) {
-  if (!node) return false;
-  if (["DOCUMENT", "CANVAS", "SECTION"].includes(node.type)) return true;
-  if (!["FRAME", "GROUP"].includes(node.type)) return false;
-
-  const b = node.absoluteBoundingBox;
-  const outerW = b?.width ? Math.round(b.width) : 0;
-  const children = (node.children || []).filter((c) => c && c.visible !== false);
-
-  // Count screen-sized child frames (direct or 1-level grouped inside an E2E journey board)
-  const childFrames = [];
-  for (const ch of children) {
-    if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(ch.type)) {
-      childFrames.push(ch);
-    } else if (["SECTION", "GROUP"].includes(ch.type) && Array.isArray(ch.children)) {
-      for (const inner of ch.children) {
-        if (inner && inner.visible !== false && ["FRAME", "COMPONENT", "COMPONENT_SET"].includes(inner.type)) {
-          childFrames.push(inner);
-        }
-      }
-    }
-  }
-
-  const mobileScreens = childFrames.filter((cf) => {
-    const cb = cf.absoluteBoundingBox;
-    return cb && cb.width >= 280 && cb.width <= 540 && cb.height >= 540;
+function outlineFigmaChildren(container, maxDepth = 2, depth = 0, maxPerLevel = 40) {
+  if (!container || depth >= maxDepth || !Array.isArray(container.children)) return [];
+  const structural = container.children.filter(
+    (c) => c && c.visible !== false && STRUCTURAL_FIGMA_TYPES.has(c.type)
+  );
+  return structural.slice(0, maxPerLevel).map((child) => {
+    const dims = formatNodeDimensions(child);
+    const nested = outlineFigmaChildren(child, maxDepth, depth + 1, maxPerLevel);
+    return {
+      nodeId: child.id,
+      urlNodeId: String(child.id || "").replace(/:/g, "-"),
+      name: child.name || "",
+      type: child.type,
+      ...(dims ? { dimensions: dims } : {}),
+      ...(nested.length > 0 ? { children: nested } : {}),
+    };
   });
-  if (outerW >= 750 && mobileScreens.length >= 2) return true;
-
-  const largeScreens = childFrames.filter((cf) => {
-    const cb = cf.absoluteBoundingBox;
-    return cb && cb.width >= 280 && cb.width <= 1600 && cb.height >= 400;
-  });
-  if (outerW > 2400 && largeScreens.length >= 2) return true;
-
-  return false;
-}
-
-function collectCandidateScreenFrames(docRoot, queryText = "", maxCandidates = 8) {
-  const terms = tokenizeSearchTerms(queryText);
-  const candidates = [];
-  const seenIds = new Set();
-
-  function recordFrame(node, pageName, sectionName = "") {
-    if (!node?.id || seenIds.has(node.id)) return;
-    const b = node.absoluteBoundingBox;
-    const w = b?.width ? Math.round(b.width) : null;
-    const h = b?.height ? Math.round(b.height) : null;
-    // Skip tiny icons/chips (<160px) or giant multi-screen boards (>2400px wide) when dimensions are present
-    if (w !== null && h !== null && (w < 160 || h < 160 || w > 2400)) return;
-    seenIds.add(node.id);
-    const hay = `${pageName} ${sectionName} ${node.name || ""}`.toLowerCase();
-    let score = 0;
-    for (const t of terms) {
-      if (String(node.name || "").toLowerCase().includes(t)) score += 3;
-      else if (hay.includes(t)) score += 1;
-    }
-    candidates.push({
-      nodeId: node.id,
-      urlNodeId: String(node.id || "").replace(/:/g, "-"),
-      frameName: node.name || "Untitled",
-      pageName,
-      sectionName: sectionName || undefined,
-      type: node.type,
-      dimensions: w && h ? `${w}x${h}` : undefined,
-      matchScore: score,
-    });
-  }
-
-  function walkContainer(container, pageName, sectionPath = "", depth = 0) {
-    if (!container || depth > 4) return;
-    for (const child of container.children || []) {
-      if (!child || child.visible === false) continue;
-      if (isMultiScreenFigmaContainer(child) || ["SECTION", "GROUP"].includes(child.type)) {
-        const nextSection = [sectionPath, child.name || ""].filter(Boolean).join(" / ");
-        walkContainer(child, pageName, nextSection, depth + 1);
-      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(child.type)) {
-        recordFrame(child, pageName, sectionPath);
-      }
-    }
-  }
-
-  if (docRoot?.type === "DOCUMENT") {
-    for (const page of docRoot.children || []) {
-      if (!page || page.visible === false) continue;
-      walkContainer(page, page.name || "Page", "", 0);
-    }
-  } else if (docRoot) {
-    walkContainer(docRoot, docRoot.name || "Container", "", 0);
-  }
-
-  candidates.sort((a, b) => b.matchScore - a.matchScore);
-  return candidates.slice(0, maxCandidates);
 }
 
 /**
- * Inspects extracted Figma URLs and checks whether each points to a concrete single-screen Frame
- * or is a whole-repo / multi-screen Canvas URL that requires developer confirmation at Stage 1 Gate 1.
- * When `FIGMA_TOKEN` is set, queries the Figma REST API (`FIGMA_API_BASE` override supported) to
- * detect multi-screen `CANVAS`/`SECTION` nodes and suggest matching top-level screen Frames.
+ * Deterministically fetches factual Figma metadata & structural child outline for extracted Figma URLs.
+ * Performs zero heuristic classification or pixel-threshold guessing — returns the objective node tree
+ * (`nodeName`, `nodeType`, `dimensions`, `children`) so the Agent judges directly against the Jira spec.
  */
-export async function inspectFigmaTargets(figmaUrls = [], contextText = "") {
+export async function inspectFigmaTargets(figmaUrls = []) {
   if (!Array.isArray(figmaUrls) || figmaUrls.length === 0) {
-    return {
-      figmaTargets: [],
-      figmaScreenResolutionRequired: false,
-      figmaBlockerReason: "",
-    };
+    return { figmaTargets: [] };
   }
 
   const figmaToken = (process.env.FIGMA_TOKEN || "").trim();
@@ -648,120 +567,99 @@ export async function inspectFigmaTargets(figmaUrls = [], contextText = "") {
     if (!parsed.fileKey) {
       targets.push({
         ...parsed,
-        status: "INVALID_FIGMA_URL",
-        requiresUserConfirmation: true,
-        reason: "Could not parse Figma fileKey from URL.",
-        candidateFrames: [],
+        fetched: false,
+        error: "INVALID_FIGMA_URL",
       });
       continue;
     }
 
-    if (!parsed.hasConcreteScreenNodeId) {
-      let candidateFrames = [];
-      let apiNote = "";
-      if (headers) {
-        try {
-          const res = await fetch(`${apiBase}/v1/files/${encodeURIComponent(parsed.fileKey)}?depth=3`, {
-            headers,
-            signal: AbortSignal.timeout(10000),
-          });
-          if (res.ok) {
-            const fileJson = await res.json();
-            candidateFrames = collectCandidateScreenFrames(fileJson.document, contextText, 8);
-          } else {
-            apiNote = `Figma API HTTP ${res.status}`;
-          }
-        } catch (err) {
-          apiNote = err.message;
-        }
-      }
+    if (!headers) {
       targets.push({
         ...parsed,
-        status: "WHOLE_FILE_OR_PAGE_LINK",
-        requiresUserConfirmation: true,
-        reason:
-          "Figma URL points to the whole repository file or root page canvas without a specific screen node-id. Do NOT guess UI from Jira text—ask the user to confirm or provide the exact screen Frame node-id.",
-        apiNote: apiNote || undefined,
-        candidateFrames,
+        fetched: false,
+        reason: "FIGMA_TOKEN_NOT_SET",
       });
       continue;
     }
 
-    // URL has a non-root node-id; if FIGMA_TOKEN is available, verify it's not a multi-screen CANVAS/SECTION/Journey board
-    if (headers) {
+    if (!parsed.nodeId || parsed.nodeId === "0:0") {
       try {
-        const res = await fetch(
-          `${apiBase}/v1/files/${encodeURIComponent(parsed.fileKey)}/nodes?ids=${encodeURIComponent(parsed.nodeId)}&depth=3`,
-          { headers, signal: AbortSignal.timeout(10000) }
-        );
+        const res = await fetch(`${apiBase}/v1/files/${encodeURIComponent(parsed.fileKey)}?depth=3`, {
+          headers,
+          signal: AbortSignal.timeout(10000),
+        });
         if (!res.ok) {
           targets.push({
             ...parsed,
-            status: "FIGMA_API_ERROR",
-            requiresUserConfirmation: true,
-            reason: `Figma API returned HTTP ${res.status} when verifying node ${parsed.nodeId} in file ${parsed.fileKey}. Confirm an accessible single-screen Frame URL before implementing UI.`,
-            candidateFrames: [],
+            fetched: false,
+            httpStatus: res.status,
+            error: "FIGMA_API_HTTP_ERROR",
           });
           continue;
         }
-        const data = await res.json();
-        const doc = data?.nodes?.[parsed.nodeId]?.document;
-        if (!doc) {
-          targets.push({
-            ...parsed,
-            status: "NODE_NOT_FOUND",
-            requiresUserConfirmation: true,
-            reason: `Figma node ${parsed.nodeId} was not found in file ${parsed.fileKey}. Ask the user for the valid screen node-id.`,
-            candidateFrames: [],
-          });
-          continue;
-        }
-        if (isMultiScreenFigmaContainer(doc)) {
-          const candidateFrames = collectCandidateScreenFrames(doc, contextText, 8);
-          targets.push({
-            ...parsed,
-            nodeName: doc.name,
-            nodeType: doc.type,
-            status: "MULTI_SCREEN_CONTAINER",
-            requiresUserConfirmation: true,
-            reason: `Figma node ${parsed.nodeId} ("${doc.name}") is a ${doc.type} multi-screen container/board rather than a single screen Frame. Ask the user to confirm which specific screen Frame node-id to implement.`,
-            candidateFrames,
-          });
-          continue;
-        }
+        const fileJson = await res.json();
         targets.push({
           ...parsed,
-          nodeName: doc.name,
-          nodeType: doc.type,
-          status: "READY_SCREEN_NODE",
-          requiresUserConfirmation: false,
-          candidateFrames: [],
+          fetched: true,
+          fileName: fileJson.name || "",
+          nodeType: "DOCUMENT",
+          children: outlineFigmaChildren(fileJson.document, 3),
         });
-        continue;
-      } catch {
-        // Offline / intranet proxy without Figma reachability during jira-fetch: defer verification to figma_fetch.mjs
+      } catch (err) {
+        targets.push({
+          ...parsed,
+          fetched: false,
+          error: "FIGMA_FETCH_FAILED",
+          reason: err.message,
+        });
       }
+      continue;
     }
 
-    targets.push({
-      ...parsed,
-      status: "READY_SCREEN_NODE",
-      requiresUserConfirmation: false,
-      candidateFrames: [],
-    });
+    try {
+      const res = await fetch(
+        `${apiBase}/v1/files/${encodeURIComponent(parsed.fileKey)}/nodes?ids=${encodeURIComponent(parsed.nodeId)}&depth=2`,
+        { headers, signal: AbortSignal.timeout(10000) }
+      );
+      if (!res.ok) {
+        targets.push({
+          ...parsed,
+          fetched: false,
+          httpStatus: res.status,
+          error: "FIGMA_API_HTTP_ERROR",
+        });
+        continue;
+      }
+      const data = await res.json();
+      const doc = data?.nodes?.[parsed.nodeId]?.document;
+      if (!doc) {
+        targets.push({
+          ...parsed,
+          fetched: false,
+          error: "FIGMA_NODE_NOT_FOUND",
+        });
+        continue;
+      }
+      const dims = formatNodeDimensions(doc);
+      targets.push({
+        ...parsed,
+        fetched: true,
+        nodeName: doc.name || "",
+        nodeType: doc.type,
+        ...(dims ? { dimensions: dims } : {}),
+        children: outlineFigmaChildren(doc, 2),
+      });
+    } catch (err) {
+      targets.push({
+        ...parsed,
+        fetched: false,
+        error: "FIGMA_FETCH_FAILED",
+        reason: err.message,
+      });
+    }
   }
 
-  const unresolved = targets.filter((t) => t.requiresUserConfirmation);
-  return {
-    figmaTargets: targets,
-    figmaScreenResolutionRequired: unresolved.length > 0,
-    figmaBlockerReason:
-      unresolved.length > 0
-        ? `Stage 1 Hard Stop: ${unresolved.length} Figma link(s) do not point to a single concrete screen Frame (${unresolved
-            .map((u) => `${u.url} -> ${u.status}`)
-            .join("; ")}). Present any candidateFrames to the user and get the exact screen node-id before Stage 2/3 coding.`
-        : "",
-  };
+  return { figmaTargets: targets };
 }
 
 /**
@@ -1007,7 +905,6 @@ function buildCombinedTicketPayload(tickets) {
     .join("\n\n");
 
   const allFigmaTargets = tickets.flatMap((t) => t.figmaTargets || []);
-  const unresolvedFigma = allFigmaTargets.filter((ft) => ft.requiresUserConfirmation);
 
   return {
     source: primary.source,
@@ -1025,7 +922,6 @@ function buildCombinedTicketPayload(tickets) {
       comments: t.comments || [],
       figmaUrls: t.figmaUrls || [],
       figmaTargets: t.figmaTargets || [],
-      figmaScreenResolutionRequired: Boolean(t.figmaScreenResolutionRequired),
     })),
     issueType: hasBug && tickets.length === 1 ? "Bug" : primary.issueType,
     containsBugTicket: hasBug,
@@ -1036,11 +932,6 @@ function buildCombinedTicketPayload(tickets) {
     comments: mergedComments,
     figmaUrls: allFigma,
     figmaTargets: allFigmaTargets,
-    figmaScreenResolutionRequired: unresolvedFigma.length > 0,
-    figmaBlockerReason:
-      unresolvedFigma.length > 0
-        ? `Stage 1 Hard Stop: ${unresolvedFigma.length} Figma link(s) lack a single concrete screen Frame node-id. Ask the user to confirm the target screen Frame node-id before Stage 2/3 coding.`
-        : "",
   };
 }
 
@@ -1211,13 +1102,8 @@ async function main() {
 
   // Always write each individual ticket's context folder so switching between combined & separate is instant
   for (const t of tickets) {
-    const figmaInspection = await inspectFigmaTargets(
-      t.figmaUrls || [],
-      [t.summary || "", t.description || "", ...(t.comments || []).map((c) => c.body)].join("\n")
-    );
+    const figmaInspection = await inspectFigmaTargets(t.figmaUrls || []);
     t.figmaTargets = figmaInspection.figmaTargets;
-    t.figmaScreenResolutionRequired = figmaInspection.figmaScreenResolutionRequired;
-    t.figmaBlockerReason = figmaInspection.figmaBlockerReason;
 
     const singleDir = path.join(runRoot, t.issueKey);
     fs.mkdirSync(singleDir, { recursive: true });
@@ -1236,7 +1122,6 @@ async function main() {
           comments: t.comments || [],
           figmaUrls: t.figmaUrls || [],
           figmaTargets: t.figmaTargets || [],
-          figmaScreenResolutionRequired: t.figmaScreenResolutionRequired,
         },
       ],
     };
@@ -1295,7 +1180,6 @@ async function main() {
       baseBranch: detectedBaseBranch,
       baseBranchSource: baseInfo.baseBranchSource,
       baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
-      figmaScreenResolutionRequired: Boolean(first.figmaScreenResolutionRequired),
       candidateBaseBranches: baseInfo.candidateBaseBranches,
       issueDir: firstDir,
       updatedAt: new Date().toISOString(),
@@ -1313,8 +1197,6 @@ async function main() {
           baseBranchSource: baseInfo.baseBranchSource,
           baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
           candidateBaseBranches: baseInfo.candidateBaseBranches,
-          figmaScreenResolutionRequired: Boolean(first.figmaScreenResolutionRequired),
-          figmaBlockerReason: first.figmaBlockerReason || undefined,
           totalTickets: tickets.length,
           batchQueue: queueObj.queue,
           activeIssueKey: first.issueKey,
@@ -1353,7 +1235,6 @@ async function main() {
     baseBranch: baseInfo.baseBranch,
     baseBranchSource: baseInfo.baseBranchSource,
     baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
-    figmaScreenResolutionRequired: Boolean(activePayload.figmaScreenResolutionRequired),
     candidateBaseBranches: baseInfo.candidateBaseBranches,
     issueDir: primaryDir,
     updatedAt: new Date().toISOString(),
@@ -1371,8 +1252,6 @@ async function main() {
         baseBranchSource: baseInfo.baseBranchSource,
         baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
         candidateBaseBranches: baseInfo.candidateBaseBranches,
-        figmaScreenResolutionRequired: Boolean(activePayload.figmaScreenResolutionRequired),
-        figmaBlockerReason: activePayload.figmaBlockerReason || undefined,
         totalTickets: tickets.length,
         issueKeys: activePayload.issueKeys,
         runRoot,

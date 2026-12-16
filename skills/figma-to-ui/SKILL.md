@@ -36,13 +36,12 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
 ## Mandatory 2-Stage Workflow
 
 ### Stage 1: Fetch, Bootstrap Component Registry (First Run), Build, Render & Verify (Up to 3 Rounds)
-0. **Screen Node Pre-Flight (HARD BLOCKER — NEVER GUESS UI FROM TEXT)**:
-   - Verify the Figma URL points to a **single concrete Screen Frame** (`?node-id=X-Y`, NOT a whole-repo file URL without `node-id`, and NOT a `0-1` Page `CANVAS` or multi-screen `SECTION`).
-   - If the URL lacks a screen `node-id` (or `figma_fetch.mjs` reports `FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED`), run candidate discovery if `FIGMA_TOKEN` is set:
+0. **Screen Node Pre-Flight (STOP & ASK IF TARGET SCREEN IS UNCERTAIN)**:
+   - Check the fetched Figma node outline (`figmaTargets` or `probe_summary.json`) against the ticket. If the URL lacks a screen `node-id`, points to a multi-screen page/section/flow board, or does not clearly match the requested screen, inspect available frames via `--discover` if needed:
      ```bash
-     FIGMA_TOKEN=$FIGMA_TOKEN node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs --discover <fileKey> --query "<Jira screen title/keywords>"
+     FIGMA_TOKEN=$FIGMA_TOKEN node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs --discover <fileKey> [--query "<keywords>"]
      ```
-     Then **STOP immediately** and ask the user to confirm the exact target screen Frame `node-id` / URL.
+     Then **STOP immediately** and ask the user to confirm the exact target screen Frame `node-id` / URL—never guess UI from text.
 1. **Fetch & Auto-Match External Registry (or Reuse Step 1 Grounding Output)**:
    Store per-task Figma output inside `<repoRoot>/.audit/<issue-key>/figma-<nodeId>` (automatically excluded via `.git/info/exclude`). Step 1/2 probing & design read only the lightweight `<2KB` `probe_summary.json`; Step 3 UI implementation reads the full layout files (`framelink.json`, `math_hints.json`, `assets_manifest.json`, `raw_v1.json`). If `raw_v1.json` was already fetched there during Step 1, reuse it directly (run `--reapply-registry` if `component_registry.json` changed); otherwise fetch now:
    ```bash
