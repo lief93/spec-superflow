@@ -53,7 +53,7 @@ On top of Tier A, carry the Fowler smell baseline (_Refactoring_, ch.3) below. *
 
 ### 4. Spawn both read-only sub-agents in parallel
 
-Send a single turn spawning **two parallel read-only sub-agents**:
+Send a single turn spawning **two parallel read-only sub-agents** (`explore` / `readonly: true`). **Open each sub-agent's kickoff with `Read ~/.agent-workflow/skills/sf-review/SKILL.md in full before anything else.`** (since fresh sub-agents do not inherit loaded skills unless they read the file directly):
 
 #### Spec Sub-Agent Brief
 - Inspect `git diff <fixed-point>...HEAD` (and working tree diff), `final-diff-audit.mjs` output (`legacyDeletionWarnings`), and `feature-list.mjs --mode=show --repo .` (or user spec).
