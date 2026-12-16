@@ -336,7 +336,7 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     for (const sk of expectedSkills) {
       assert.ok(parsed.skills.includes(sk), `Expected installed skill '${sk}'`);
     }
-    assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
+    assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-no-comments/references/comment-sicko.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-hillclimb/references/benchmark-checklist.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-babysit/references/bugbot-triage.md")));
@@ -1563,6 +1563,26 @@ test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScre
               type: "COMPONENT",
               absoluteBoundingBox: { x: 0, y: 900, width: 48, height: 24 },
             },
+            {
+              id: "14:8578",
+              name: "E2E Journey Flow Board",
+              type: "FRAME",
+              absoluteBoundingBox: { x: 1000, y: 0, width: 3200, height: 960 },
+              children: [
+                {
+                  id: "14:8601",
+                  name: "Entry Popup Screen",
+                  type: "FRAME",
+                  absoluteBoundingBox: { x: 1040, y: 40, width: 375, height: 812 },
+                },
+                {
+                  id: "14:8602",
+                  name: "Monthly Plan Confirm Screen",
+                  type: "FRAME",
+                  absoluteBoundingBox: { x: 1500, y: 40, width: 375, height: 812 },
+                },
+              ],
+            },
           ],
         },
       ],
@@ -1578,12 +1598,19 @@ test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScre
     }
     if (u.pathname === "/v1/files/RepoFileKey99/nodes") {
       const ids = (u.searchParams.get("ids") || "").split(",");
+      if (ids.includes("999:400")) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ err: "Invalid node" }));
+        return;
+      }
       const nodes = {};
       for (const id of ids) {
         if (id === "10:1") {
           nodes[id] = { document: mockFigmaDoc.document.children[0] };
         } else if (id === "204:88") {
           nodes[id] = { document: mockFigmaDoc.document.children[0].children[1] };
+        } else if (id === "14:8578") {
+          nodes[id] = { document: mockFigmaDoc.document.children[0].children[3] };
         }
       }
       res.end(JSON.stringify({ nodes }));
@@ -1628,6 +1655,25 @@ test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScre
     assert.equal(readyCheck.figmaScreenResolutionRequired, false);
     assert.equal(readyCheck.figmaTargets[0].status, "READY_SCREEN_NODE");
 
+    // Case C2: E2E Journey `FRAME` (`14-8578`) AND Jira Wiki bracket `[Design|https://...?node-id=14-8578]` -> stripped & caught as MULTI_SCREEN_CONTAINER!
+    const parsedBracket = parseFigmaUrl("https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=14-8578]");
+    assert.equal(parsedBracket.nodeId, "14:8578");
+    const journeyCheck = await inspectFigmaTargets(
+      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=14-8578"],
+      "Monthly Plan Confirm"
+    );
+    assert.equal(journeyCheck.figmaScreenResolutionRequired, true);
+    assert.equal(journeyCheck.figmaTargets[0].status, "MULTI_SCREEN_CONTAINER");
+    assert.equal(journeyCheck.figmaTargets[0].candidateFrames[0].nodeId, "14:8602");
+
+    // Case C3: Non-200 Figma API response must NEVER silently pretend READY_SCREEN_NODE
+    const apiErrCheck = await inspectFigmaTargets(
+      ["https://www.figma.com/design/RepoFileKey99/Enterprise-Mobile-App?node-id=999-400"],
+      "Monthly Plan"
+    );
+    assert.equal(apiErrCheck.figmaScreenResolutionRequired, true);
+    assert.equal(apiErrCheck.figmaTargets[0].status, "FIGMA_API_ERROR");
+
     // Case D: `figma_fetch.mjs` CLI `--discover` and container guard (exit code 3 instead of TypeError crash!)
     const figmaFetchScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/figma_fetch.mjs");
     const runFigmaCli = (cliArgs) =>
@@ -1654,7 +1700,13 @@ test("13. whole-repo Figma URL & multi-screen CANVAS/SECTION gate sets figmaScre
       assert.equal(blockedRes.code, 3);
       const errJson = JSON.parse(blockedRes.stderr.trim());
       assert.equal(errJson.error, "FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED");
-      assert.equal(errJson.candidateFrames.length, 2);
+      assert.equal(errJson.candidateFrames.length, 4);
+
+      const blockedJourneyRes = await runFigmaCli(["RepoFileKey99", "14-8578", tmpOut]);
+      assert.equal(blockedJourneyRes.code, 3);
+      const journeyErrJson = JSON.parse(blockedJourneyRes.stderr.trim());
+      assert.equal(journeyErrJson.error, "FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED");
+      assert.equal(journeyErrJson.candidateFrames.length, 2);
     } finally {
       fs.rmSync(tmpOut, { recursive: true, force: true });
     }
@@ -3127,10 +3179,10 @@ test("19. Workspace-Internal .audit/.runtime Real-File Mirror (Zero Out-of-Works
       "module.exports = {};\n"
     );
     // Replace one skill file in wfHome with a symlink to an external file -> workspace mirror MUST materialize a real physical file!
-    const extTarget = path.join(wfHome, "external-worker-target.md");
-    fs.copyFileSync(path.join(srcSkills, "spec-superflow", "worker.md"), extTarget);
-    fs.unlinkSync(path.join(wfHome, "skills", "spec-superflow", "worker.md"));
-    fs.symlinkSync(extTarget, path.join(wfHome, "skills", "spec-superflow", "worker.md"));
+    const extTarget = path.join(wfHome, "external-review-target.md");
+    fs.copyFileSync(path.join(srcSkills, "sf-review", "SKILL.md"), extTarget);
+    fs.unlinkSync(path.join(wfHome, "skills", "sf-review", "SKILL.md"));
+    fs.symlinkSync(extTarget, path.join(wfHome, "skills", "sf-review", "SKILL.md"));
 
     process.env.AGENT_WORKFLOW_HOME = wfHome;
 
@@ -3139,9 +3191,9 @@ test("19. Workspace-Internal .audit/.runtime Real-File Mirror (Zero Out-of-Works
     assert.match(session.context, /node \.audit\/\.runtime\/scripts\/memory-engine\.mjs/);
 
     const mirroredJira = path.join(repo, ".audit", ".runtime", "scripts", "jira-fetch.mjs");
-    const mirroredWorker = path.join(repo, ".audit", ".runtime", "skills", "spec-superflow", "worker.md");
+    const mirroredReview = path.join(repo, ".audit", ".runtime", "skills", "sf-review", "SKILL.md");
     const mirroredFigmaFetch = path.join(repo, ".audit", ".runtime", "skills", "sf-figma", "scripts", "figma_fetch.mjs");
-    for (const p of [mirroredJira, mirroredWorker, mirroredFigmaFetch]) {
+    for (const p of [mirroredJira, mirroredReview, mirroredFigmaFetch]) {
       assert.ok(fs.existsSync(p), `Expected mirrored file to exist: ${p}`);
       assert.equal(fs.lstatSync(p).isSymbolicLink(), false, `Mirrored file must be a real physical file, not symlink: ${p}`);
       assert.ok(

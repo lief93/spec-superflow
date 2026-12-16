@@ -194,17 +194,55 @@ if (isReapplyMode) {
   process.exit(2);
 }
 
+function isMultiScreenContainerNode(node) {
+  if (!node) return false;
+  if (["DOCUMENT", "CANVAS", "SECTION"].includes(node.type) || !node.absoluteBoundingBox) return true;
+  if (!["FRAME", "GROUP"].includes(node.type)) return false;
+
+  const b = node.absoluteBoundingBox;
+  const outerW = b?.width ? Math.round(b.width) : 0;
+  const children = (node.children || []).filter((c) => c && c.visible !== false);
+  const childFrames = [];
+  for (const ch of children) {
+    if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(ch.type)) {
+      childFrames.push(ch);
+    } else if (["SECTION", "GROUP"].includes(ch.type) && Array.isArray(ch.children)) {
+      for (const inner of ch.children) {
+        if (inner && inner.visible !== false && ["FRAME", "COMPONENT", "COMPONENT_SET"].includes(inner.type)) {
+          childFrames.push(inner);
+        }
+      }
+    }
+  }
+  const mobileScreens = childFrames.filter((cf) => {
+    const cb = cf.absoluteBoundingBox;
+    return cb && cb.width >= 280 && cb.width <= 540 && cb.height >= 540;
+  });
+  if (outerW >= 750 && mobileScreens.length >= 2) return true;
+
+  const largeScreens = childFrames.filter((cf) => {
+    const cb = cf.absoluteBoundingBox;
+    return cb && cb.width >= 280 && cb.width <= 1600 && cb.height >= 400;
+  });
+  if (outerW > 2400 && largeScreens.length >= 2) return true;
+
+  return false;
+}
+
 function listCandidateScreenFrames(docRoot, query = "", limit = 15) {
   const terms = String(query || "")
     .toLowerCase()
     .match(/[a-z0-9]{2,}|[\u4e00-\u9fa5]{2,}/g) || [];
   const frames = [];
+  const seenIds = new Set();
 
   function pushCandidate(n, pageName, sectionName = "") {
+    if (!n?.id || seenIds.has(n.id)) return;
     const b = n.absoluteBoundingBox;
     const w = b?.width ? Math.round(b.width) : null;
     const h = b?.height ? Math.round(b.height) : null;
     if (w !== null && h !== null && (w < 160 || h < 160 || w > 2400)) return;
+    seenIds.add(n.id);
     const hay = `${pageName} ${sectionName} ${n.name || ""}`.toLowerCase();
     let score = 0;
     for (const t of terms) {
@@ -223,23 +261,26 @@ function listCandidateScreenFrames(docRoot, query = "", limit = 15) {
     });
   }
 
-  const pages = docRoot?.type === "DOCUMENT" ? docRoot.children || [] : [docRoot];
-  for (const page of pages) {
-    if (!page) continue;
-    const pageName = page.name || "Page";
-    for (const top of page.children || []) {
-      if (!top || top.visible === false) continue;
-      if (top.type === "SECTION") {
-        for (const inner of top.children || []) {
-          if (!inner || inner.visible === false) continue;
-          if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(inner.type)) {
-            pushCandidate(inner, pageName, top.name || "");
-          }
-        }
-      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(top.type)) {
-        pushCandidate(top, pageName);
+  function walk(container, pageName, sectionPath = "", depth = 0) {
+    if (!container || depth > 4) return;
+    for (const child of container.children || []) {
+      if (!child || child.visible === false) continue;
+      if (isMultiScreenContainerNode(child) || ["SECTION", "GROUP"].includes(child.type)) {
+        const nextSection = [sectionPath, child.name || ""].filter(Boolean).join(" / ");
+        walk(child, pageName, nextSection, depth + 1);
+      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(child.type)) {
+        pushCandidate(child, pageName, sectionPath);
       }
     }
+  }
+
+  if (docRoot?.type === "DOCUMENT") {
+    for (const page of docRoot.children || []) {
+      if (!page || page.visible === false) continue;
+      walk(page, page.name || "Page", "", 0);
+    }
+  } else if (docRoot) {
+    walk(docRoot, docRoot.name || "Container", "", 0);
   }
   frames.sort((a, b) => b.matchScore - a.matchScore);
   return frames.slice(0, limit);
@@ -868,7 +909,7 @@ async function main() {
   const nodeWrapper = apiResp.nodes[nodeId];
   const root = nodeWrapper?.document;
   if (!root) throw new Error(`Node ${nodeId} not found in file ${fileKey}`);
-  if (["DOCUMENT", "CANVAS", "SECTION"].includes(root.type) || !root.absoluteBoundingBox) {
+  if (isMultiScreenContainerNode(root)) {
     const candidateFrames = listCandidateScreenFrames(root, "", 20);
     console.error(
       JSON.stringify(
@@ -880,7 +921,7 @@ async function main() {
           nodeName: root.name,
           nodeType: root.type,
           message:
-            `Node ${nodeId} ("${root.name}") is a ${root.type} container (whole page/section), NOT a single UI screen Frame. ` +
+            `Node ${nodeId} ("${root.name}") is a ${root.type} multi-screen container/board, NOT a single UI screen Frame. ` +
             "STOP immediately and ask the user to confirm which specific child screen Frame nodeId to build—NEVER guess UI from Jira text!",
           candidateFrames,
         },

@@ -127,6 +127,8 @@ function installSkillsToDir(skillsDestRoot) {
   }
   const staleRolesDir = path.join(skillsDestRoot, "spec-superflow", "roles");
   if (fs.existsSync(staleRolesDir)) fs.rmSync(staleRolesDir, { recursive: true, force: true });
+  const staleWorkerMd = path.join(skillsDestRoot, "spec-superflow", "worker.md");
+  if (fs.existsSync(staleWorkerMd)) fs.rmSync(staleWorkerMd, { force: true });
 
   const skillsSrc = path.join(__dirname, "skills");
   const installed = [];

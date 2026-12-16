@@ -7,7 +7,7 @@ description: "Explore the codebase to answer 'how does X work?', walk through ru
 
 Explore the current `HEAD` codebase to answer "how does X work?" questions and ground subsystem architecture before designing or editing code.
 
-If the scope is ambiguous, state your interpretation and explore. The user can redirect.
+If the exploration scope is ambiguous on a read-only question, state your interpretation and explore (for code changes, clarify uncertain product/UI decisions with the user before editing).
 
 ## 1. Explain
 

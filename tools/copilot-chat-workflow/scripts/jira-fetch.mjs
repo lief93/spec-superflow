@@ -457,11 +457,11 @@ export function resolveBaseBranchForTicket({
 function extractJiraBrowseUrl(input, key, baseUrl = "") {
   if (key) {
     const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const exactRe = new RegExp(`https?:\\/\\/[^\\s)"'<>]+\\/browse\\/${escaped}\\b`, "i");
+    const exactRe = new RegExp(`https?:\\/\\/[^\\s)"'<>\\]|]+\\/browse\\/${escaped}\\b`, "i");
     const exactMatch = String(input || "").match(exactRe);
     if (exactMatch) return exactMatch[0];
   }
-  const anyMatch = String(input || "").match(/https?:\/\/[^\s)"'<>]+\/browse\/[A-Z][A-Z0-9_]+-\d+\b/i);
+  const anyMatch = String(input || "").match(/https?:\/\/[^\s)"'<>\]|]+\/browse\/[A-Z][A-Z0-9_]+-\d+\b/i);
   if (anyMatch && (!key || anyMatch[0].toUpperCase().endsWith(`/${key.toUpperCase()}`))) {
     return anyMatch[0];
   }
@@ -474,8 +474,11 @@ function extractJiraBrowseUrl(input, key, baseUrl = "") {
 
 function extractFigmaUrls(text) {
   const urls = new Set();
-  const re = /https?:\/\/[^\s)"'<>]*figma\.com\/(?:design|file|proto)\/[^\s)"'<>]+/gi;
-  for (const m of String(text || "").matchAll(re)) urls.add(m[0]);
+  const re = /https?:\/\/[^\s)"'<>\]|]*figma\.com\/(?:design|file|proto)\/[^\s)"'<>\]|]+/gi;
+  for (const m of String(text || "").matchAll(re)) {
+    const cleaned = m[0].replace(/[,.;:!?]+$/, "");
+    if (cleaned) urls.add(cleaned);
+  }
   return [...urls];
 }
 
@@ -501,7 +504,7 @@ export function parseFigmaUrl(rawUrl) {
     const nm = raw.match(/[?&]node-id=([^&#\s]+)/i);
     rawNodeId = nm ? nm[1] : "";
   }
-  const decoded = rawNodeId ? decodeURIComponent(rawNodeId).trim() : "";
+  const decoded = rawNodeId ? decodeURIComponent(rawNodeId).trim().replace(/[^0-9a-zA-Z:-]+$/g, "") : "";
   const nodeId = decoded ? decoded.replace(/-/g, ":") : "";
   const isRootOrDefaultCanvas = !nodeId || /^0:[01]$/.test(nodeId);
   return {
@@ -525,16 +528,57 @@ function tokenizeSearchTerms(text) {
   return [...tokens];
 }
 
+function isMultiScreenFigmaContainer(node) {
+  if (!node) return false;
+  if (["DOCUMENT", "CANVAS", "SECTION"].includes(node.type)) return true;
+  if (!["FRAME", "GROUP"].includes(node.type)) return false;
+
+  const b = node.absoluteBoundingBox;
+  const outerW = b?.width ? Math.round(b.width) : 0;
+  const children = (node.children || []).filter((c) => c && c.visible !== false);
+
+  // Count screen-sized child frames (direct or 1-level grouped inside an E2E journey board)
+  const childFrames = [];
+  for (const ch of children) {
+    if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(ch.type)) {
+      childFrames.push(ch);
+    } else if (["SECTION", "GROUP"].includes(ch.type) && Array.isArray(ch.children)) {
+      for (const inner of ch.children) {
+        if (inner && inner.visible !== false && ["FRAME", "COMPONENT", "COMPONENT_SET"].includes(inner.type)) {
+          childFrames.push(inner);
+        }
+      }
+    }
+  }
+
+  const mobileScreens = childFrames.filter((cf) => {
+    const cb = cf.absoluteBoundingBox;
+    return cb && cb.width >= 280 && cb.width <= 540 && cb.height >= 540;
+  });
+  if (outerW >= 750 && mobileScreens.length >= 2) return true;
+
+  const largeScreens = childFrames.filter((cf) => {
+    const cb = cf.absoluteBoundingBox;
+    return cb && cb.width >= 280 && cb.width <= 1600 && cb.height >= 400;
+  });
+  if (outerW > 2400 && largeScreens.length >= 2) return true;
+
+  return false;
+}
+
 function collectCandidateScreenFrames(docRoot, queryText = "", maxCandidates = 8) {
   const terms = tokenizeSearchTerms(queryText);
   const candidates = [];
+  const seenIds = new Set();
 
   function recordFrame(node, pageName, sectionName = "") {
+    if (!node?.id || seenIds.has(node.id)) return;
     const b = node.absoluteBoundingBox;
     const w = b?.width ? Math.round(b.width) : null;
     const h = b?.height ? Math.round(b.height) : null;
     // Skip tiny icons/chips (<160px) or giant multi-screen boards (>2400px wide) when dimensions are present
     if (w !== null && h !== null && (w < 160 || h < 160 || w > 2400)) return;
+    seenIds.add(node.id);
     const hay = `${pageName} ${sectionName} ${node.name || ""}`.toLowerCase();
     let score = 0;
     for (const t of terms) {
@@ -553,23 +597,26 @@ function collectCandidateScreenFrames(docRoot, queryText = "", maxCandidates = 8
     });
   }
 
-  const pages = docRoot?.type === "DOCUMENT" ? docRoot.children || [] : [docRoot];
-  for (const page of pages) {
-    if (!page) continue;
-    const pageName = page.name || "Page";
-    for (const top of page.children || []) {
-      if (!top || top.visible === false) continue;
-      if (top.type === "SECTION") {
-        for (const inner of top.children || []) {
-          if (!inner || inner.visible === false) continue;
-          if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(inner.type)) {
-            recordFrame(inner, pageName, top.name || "");
-          }
-        }
-      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(top.type)) {
-        recordFrame(top, pageName);
+  function walkContainer(container, pageName, sectionPath = "", depth = 0) {
+    if (!container || depth > 4) return;
+    for (const child of container.children || []) {
+      if (!child || child.visible === false) continue;
+      if (isMultiScreenFigmaContainer(child) || ["SECTION", "GROUP"].includes(child.type)) {
+        const nextSection = [sectionPath, child.name || ""].filter(Boolean).join(" / ");
+        walkContainer(child, pageName, nextSection, depth + 1);
+      } else if (["FRAME", "COMPONENT", "COMPONENT_SET"].includes(child.type)) {
+        recordFrame(child, pageName, sectionPath);
       }
     }
+  }
+
+  if (docRoot?.type === "DOCUMENT") {
+    for (const page of docRoot.children || []) {
+      if (!page || page.visible === false) continue;
+      walkContainer(page, page.name || "Page", "", 0);
+    }
+  } else if (docRoot) {
+    walkContainer(docRoot, docRoot.name || "Container", "", 0);
   }
 
   candidates.sort((a, b) => b.matchScore - a.matchScore);
@@ -640,51 +687,59 @@ export async function inspectFigmaTargets(figmaUrls = [], contextText = "") {
       continue;
     }
 
-    // URL has a non-root node-id; if FIGMA_TOKEN is available, verify it's not a multi-screen CANVAS/SECTION
+    // URL has a non-root node-id; if FIGMA_TOKEN is available, verify it's not a multi-screen CANVAS/SECTION/Journey board
     if (headers) {
       try {
         const res = await fetch(
-          `${apiBase}/v1/files/${encodeURIComponent(parsed.fileKey)}/nodes?ids=${encodeURIComponent(parsed.nodeId)}&depth=2`,
+          `${apiBase}/v1/files/${encodeURIComponent(parsed.fileKey)}/nodes?ids=${encodeURIComponent(parsed.nodeId)}&depth=3`,
           { headers, signal: AbortSignal.timeout(10000) }
         );
-        if (res.ok) {
-          const data = await res.json();
-          const doc = data?.nodes?.[parsed.nodeId]?.document;
-          if (!doc) {
-            targets.push({
-              ...parsed,
-              status: "NODE_NOT_FOUND",
-              requiresUserConfirmation: true,
-              reason: `Figma node ${parsed.nodeId} was not found in file ${parsed.fileKey}. Ask the user for the valid screen node-id.`,
-              candidateFrames: [],
-            });
-            continue;
-          }
-          if (["DOCUMENT", "CANVAS", "SECTION"].includes(doc.type)) {
-            const candidateFrames = collectCandidateScreenFrames(doc, contextText, 8);
-            targets.push({
-              ...parsed,
-              nodeName: doc.name,
-              nodeType: doc.type,
-              status: "MULTI_SCREEN_CONTAINER",
-              requiresUserConfirmation: true,
-              reason: `Figma node ${parsed.nodeId} ("${doc.name}") is a ${doc.type} containing multiple screens rather than a single screen Frame. Ask the user to confirm which specific screen Frame node-id to implement.`,
-              candidateFrames,
-            });
-            continue;
-          }
+        if (!res.ok) {
           targets.push({
             ...parsed,
-            nodeName: doc.name,
-            nodeType: doc.type,
-            status: "READY_SCREEN_NODE",
-            requiresUserConfirmation: false,
+            status: "FIGMA_API_ERROR",
+            requiresUserConfirmation: true,
+            reason: `Figma API returned HTTP ${res.status} when verifying node ${parsed.nodeId} in file ${parsed.fileKey}. Confirm an accessible single-screen Frame URL before implementing UI.`,
             candidateFrames: [],
           });
           continue;
         }
+        const data = await res.json();
+        const doc = data?.nodes?.[parsed.nodeId]?.document;
+        if (!doc) {
+          targets.push({
+            ...parsed,
+            status: "NODE_NOT_FOUND",
+            requiresUserConfirmation: true,
+            reason: `Figma node ${parsed.nodeId} was not found in file ${parsed.fileKey}. Ask the user for the valid screen node-id.`,
+            candidateFrames: [],
+          });
+          continue;
+        }
+        if (isMultiScreenFigmaContainer(doc)) {
+          const candidateFrames = collectCandidateScreenFrames(doc, contextText, 8);
+          targets.push({
+            ...parsed,
+            nodeName: doc.name,
+            nodeType: doc.type,
+            status: "MULTI_SCREEN_CONTAINER",
+            requiresUserConfirmation: true,
+            reason: `Figma node ${parsed.nodeId} ("${doc.name}") is a ${doc.type} multi-screen container/board rather than a single screen Frame. Ask the user to confirm which specific screen Frame node-id to implement.`,
+            candidateFrames,
+          });
+          continue;
+        }
+        targets.push({
+          ...parsed,
+          nodeName: doc.name,
+          nodeType: doc.type,
+          status: "READY_SCREEN_NODE",
+          requiresUserConfirmation: false,
+          candidateFrames: [],
+        });
+        continue;
       } catch {
-        // Offline / intranet proxy without Figma reachability during jira-fetch: keep node-id ready for figma_fetch stage
+        // Offline / intranet proxy without Figma reachability during jira-fetch: defer verification to figma_fetch.mjs
       }
     }
 
@@ -1240,6 +1295,7 @@ async function main() {
       baseBranch: detectedBaseBranch,
       baseBranchSource: baseInfo.baseBranchSource,
       baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
+      figmaScreenResolutionRequired: Boolean(first.figmaScreenResolutionRequired),
       candidateBaseBranches: baseInfo.candidateBaseBranches,
       issueDir: firstDir,
       updatedAt: new Date().toISOString(),
@@ -1297,6 +1353,7 @@ async function main() {
     baseBranch: baseInfo.baseBranch,
     baseBranchSource: baseInfo.baseBranchSource,
     baseBranchDecisionRequired: baseInfo.baseBranchDecisionRequired,
+    figmaScreenResolutionRequired: Boolean(activePayload.figmaScreenResolutionRequired),
     candidateBaseBranches: baseInfo.candidateBaseBranches,
     issueDir: primaryDir,
     updatedAt: new Date().toISOString(),

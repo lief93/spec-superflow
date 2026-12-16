@@ -33,7 +33,7 @@ Ground every hypothesis in a concrete mechanism from Step 1 (*"hoist X out of pe
 
 ## 4. The Loop (One Hypothesis per Iteration)
 
-1. Delegate the single hypothesis to a **fresh subagent** (`Read .audit/.runtime/skills/spec-superflow/worker.md before anything else.`).
+1. Delegate the single hypothesis to a **fresh subagent** with the frozen metric goal, file scope, and regression check.
 2. Run the **frozen measurement harness** and the **regression test gate**.
 3. **Keep or Revert:**
    - **Accept** only when the metric improves **past run-to-run noise** AND the regression gate stays green (and simplicity/correctness are preserved; keep a pure code simplification that holds the metric steady per `Laziness Protocol`). Commit immediately (`git add <explicit-files>`, one commit per accepted win).
