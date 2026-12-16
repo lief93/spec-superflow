@@ -499,8 +499,36 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       assert.equal(repoSnapPr.ok, true);
       assert.doesNotMatch(repoSnapPr.body, /Co-authored-by:/i);
       assert.match(repoSnapPr.body, /## UI Screenshots/);
+      assert.doesNotMatch(repoSnapPr.body, /\|\s*Before\b/);
       assert.match(repoSnapPr.body, /blob\/feat\/proj-909\/app\/src\/test\/snapshots\/images\/ProfileHeader_snap\.png\?raw=true/);
       assert.doesNotMatch(repoSnapPr.body, /ic_back_arrow\.png/);
+
+      // 5. No-Figma UI change where baseline snapshot ALREADY existed on `main` (`M`) -> side-by-side `Before | After` table!
+      execSync("git checkout main", { cwd: repo, stdio: "ignore" });
+      fs.mkdirSync(path.join(repo, "app/src/test/snapshots/images"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "app/src/test/snapshots/images/ExistingCard_snap.png"), "PNG_BASELINE_V1");
+      commitWithDate(repo, "test(ui): baseline ExistingCard snapshot on main", "2026-11-03T11:10:00Z");
+
+      execSync("git checkout -b feat/update-card main", { cwd: repo, stdio: "ignore" });
+      fs.writeFileSync(path.join(repo, "app/src/test/snapshots/images/ExistingCard_snap.png"), "PNG_UPDATED_V2");
+      commitWithDate(repo, "feat(ui): update ExistingCard layout and snapshot", "2026-11-03T11:20:00Z");
+      recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "spec", verdict: "PASS", base: "main" });
+      recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "standards", verdict: "PASS", base: "main" });
+
+      const beforeAfterPr = await publishPullRequest({
+        repo,
+        base: "main",
+        branch: "feat/update-card",
+        body: "## Why\nAdjust ExistingCard spacing.",
+        dryRun: true,
+      });
+      assert.equal(beforeAfterPr.ok, true);
+      assert.match(beforeAfterPr.body, /\|\s*Before\s*\|\s*After\s*\|/);
+      assert.match(beforeAfterPr.body, /blob\/main\/app\/src\/test\/snapshots\/images\/ExistingCard_snap\.png\?raw=true/);
+      assert.match(
+        beforeAfterPr.body,
+        /blob\/feat\/update-card\/app\/src\/test\/snapshots\/images\/ExistingCard_snap\.png\?raw=true/
+      );
     } finally {
       if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
       else process.env.AGENT_WORKFLOW_HOME = prevWf;

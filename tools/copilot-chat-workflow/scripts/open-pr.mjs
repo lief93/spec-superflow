@@ -199,7 +199,16 @@ function isCleanlyTrackedInHead(gitTop, absFilePath) {
   }
 }
 
-export function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = "", compareRef = "") {
+function gitCatFileExists(gitTop, revSpec) {
+  try {
+    const proc = spawnSync("git", ["cat-file", "-e", revSpec], { cwd: gitTop, stdio: "ignore" });
+    return proc.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = "", compareRef = "", baseBranch = "") {
   const items = [];
   const seenPaths = new Set();
 
@@ -232,6 +241,9 @@ export function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = ""
   };
 
   for (const spec of explicitSpecs) addSpec(spec, false);
+  if (items.length > 0) {
+    return items;
+  }
 
   if (issueDir) {
     const shotsDir = path.join(issueDir, "screenshots");
@@ -244,17 +256,45 @@ export function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = ""
     }
   }
 
+  // If `verify_dual_gate.mjs` already populated `.audit/<issue>/screenshots/`, use them directly!
+  if (items.length > 0) {
+    return items;
+  }
+
   // Auto-discover newly added/updated UI snapshots in the repository's existing snapshot/screenshot directories
-  // (e.g. Paparazzi `src/test/snapshots/`, Roborazzi, iOS `__Snapshots__/`, HarmonyOS/web `screenshots/`)
+  // (e.g. Paparazzi `src/test/snapshots/`, Roborazzi, iOS `__Snapshots__/`, HarmonyOS/web `screenshots/`):
+  //   - With Figma (`figma-*/ground_truth.png` present): `Figma Reference` | `Rendered UI`
+  //   - Without Figma + existing snapshot modified (`M`/`R` against `compareRef`): `Before` | `After` side-by-side!
+  //   - Without Figma + brand-new snapshot (`A`/untracked, no prior image): single `After` preview!
   try {
     const diffRange = compareRef ? `${compareRef}..HEAD` : "HEAD~1..HEAD";
-    const committedImgs = execSync(`git diff --name-only --diff-filter=AM "${diffRange}" --`, {
+    const baseRev = compareRef || baseBranch || "HEAD~1";
+    const statusLines = execSync(`git diff --name-status -M "${diffRange}" --`, {
       cwd: gitTop,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     })
       .split(/\r?\n/)
       .filter(Boolean);
+
+    const snapshotChanges = [];
+    const seenRel = new Set();
+    for (const line of statusLines) {
+      const parts = line.split("\t");
+      const code = (parts[0] || "").trim();
+      if (!code || code.startsWith("D")) continue;
+      const isRename = code.startsWith("R") && parts.length >= 3;
+      const oldRel = isRename ? parts[1].trim() : (parts[1] || "").trim();
+      const newRel = isRename ? parts[2].trim() : oldRel;
+      if (!newRel || seenRel.has(newRel)) continue;
+      if (!IMAGE_EXT_RE.test(newRel) || !REPO_SNAPSHOT_DIR_RE.test(newRel) || APP_ICON_ASSET_DIR_RE.test(newRel)) {
+        continue;
+      }
+      seenRel.add(newRel);
+      const hadPrior = (code.startsWith("M") || isRename) && gitCatFileExists(gitTop, `${baseRev}:${oldRel}`);
+      snapshotChanges.push({ newRel, oldRel: hadPrior ? oldRel : "", hadPrior });
+    }
+
     const untrackedImgs = execSync("git ls-files --others --exclude-standard", {
       cwd: gitTop,
       encoding: "utf8",
@@ -262,15 +302,18 @@ export function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = ""
     })
       .split(/\r?\n/)
       .filter(Boolean);
+    for (const rel of untrackedImgs) {
+      if (seenRel.has(rel)) continue;
+      if (!IMAGE_EXT_RE.test(rel) || !REPO_SNAPSHOT_DIR_RE.test(rel) || APP_ICON_ASSET_DIR_RE.test(rel)) continue;
+      seenRel.add(rel);
+      const hadPrior = gitCatFileExists(gitTop, `${baseRev}:${rel}`);
+      snapshotChanges.push({ newRel: rel, oldRel: hadPrior ? rel : "", hadPrior });
+    }
 
-    const repoSnapshotFiles = [...new Set([...committedImgs, ...untrackedImgs])]
-      .filter((rel) => IMAGE_EXT_RE.test(rel) && REPO_SNAPSHOT_DIR_RE.test(rel) && !APP_ICON_ASSET_DIR_RE.test(rel))
-      .sort()
-      .slice(0, 6);
-
-    if (repoSnapshotFiles.length > 0) {
-      // If Figma `ground_truth.png` exists in `.audit/<issue>/figma-*/` and wasn't staged yet, pair it automatically!
-      if (issueDir && fs.existsSync(issueDir) && items.length === 0) {
+    const cappedChanges = snapshotChanges.sort((a, b) => a.newRel.localeCompare(b.newRel)).slice(0, 4);
+    if (cappedChanges.length > 0) {
+      let figmaGt = "";
+      if (issueDir && fs.existsSync(issueDir)) {
         const figmaDirs = fs
           .readdirSync(issueDir)
           .filter((d) => d.startsWith("figma-"))
@@ -278,13 +321,38 @@ export function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = ""
         for (const fd of figmaDirs) {
           const gt = path.join(issueDir, fd, "ground_truth.png");
           if (fs.existsSync(gt)) {
-            addSpec(`Figma Reference=${gt}`, true);
+            figmaGt = gt;
             break;
           }
         }
       }
-      for (const rel of repoSnapshotFiles) {
-        addSpec(path.join(gitTop, rel), true);
+
+      if (figmaGt) {
+        addSpec(`Figma Reference=${figmaGt}`, true);
+        for (const ch of cappedChanges) {
+          addSpec(path.join(gitTop, ch.newRel), true);
+        }
+      } else {
+        const multi = cappedChanges.length > 1;
+        for (const ch of cappedChanges) {
+          const absNew = path.join(gitTop, ch.newRel);
+          if (!fs.existsSync(absNew)) continue;
+          const shortTitle = humanizeScreenshotLabel(absNew);
+          if (ch.hadPrior && ch.oldRel) {
+            items.push({
+              label: multi ? `Before (${shortTitle})` : "Before",
+              filePath: "",
+              externalUrl: "",
+              baseRelPath: ch.oldRel,
+              baseRev,
+              baseBranchName: baseBranch || "",
+              autoDiscovered: true,
+            });
+            addSpec(`${multi ? `After (${shortTitle})` : "After"}=${absNew}`, true);
+          } else {
+            addSpec(`${shortTitle}=${absNew}`, true);
+          }
+        }
       }
     }
   } catch {}
@@ -323,6 +391,42 @@ export function stageScreenshotsToOrphanBranch({
   screenshots.forEach((item, idx) => {
     if (item.externalUrl) {
       resolved.push({ label: item.label, url: item.externalUrl, source: "external-url" });
+      return;
+    }
+    // Prior baseline snapshot (`Before`) from target `baseBranch` (or `baseRev` blob if `baseBranch` isn't a named branch ref)
+    if (item.baseRelPath) {
+      const cleanBaseBranch = String(item.baseBranchName || "").trim();
+      const isNamedBranch =
+        cleanBaseBranch &&
+        !cleanBaseBranch.startsWith("HEAD") &&
+        !/^[0-9a-f]{7,40}$/i.test(cleanBaseBranch) &&
+        (gitCatFileExists(gitTop, `${remoteName}/${cleanBaseBranch}:${item.baseRelPath}`) ||
+          gitCatFileExists(gitTop, `${cleanBaseBranch}:${item.baseRelPath}`));
+      if (isNamedBranch) {
+        const encodedBase = cleanBaseBranch.split("/").map(encodeURIComponent).join("/");
+        const encodedPath = item.baseRelPath.split("/").map(encodeURIComponent).join("/");
+        const baseWebUrl = `https://${host}/${owner}/${repo}/blob/${encodedBase}/${encodedPath}?raw=true`;
+        resolved.push({ label: item.label, url: baseWebUrl, fileName: path.basename(item.baseRelPath), source: "base-branch" });
+        return;
+      }
+      const safeBeforeName = `${String(idx + 1).padStart(2, "0")}-before-${path
+        .basename(item.baseRelPath)
+        .replace(/[^a-zA-Z0-9._-]+/g, "-")}`;
+      if (!dryRun && item.baseRev) {
+        const blobProc = spawnSync("git", ["rev-parse", `${item.baseRev}:${item.baseRelPath}`], {
+          cwd: gitTop,
+          encoding: "utf8",
+        });
+        if (blobProc.status === 0 && blobProc.stdout.trim()) {
+          treeEntries.push(`100644 blob ${blobProc.stdout.trim()}\t${safeBeforeName}`);
+        }
+      }
+      resolved.push({
+        label: item.label,
+        url: `https://${host}/${owner}/${repo}/blob/${assetBranch}/${safeBeforeName}?raw=true`,
+        fileName: safeBeforeName,
+        source: "orphan-asset-branch",
+      });
       return;
     }
     // If the snapshot image is already committed cleanly on `headBranch` inside the repo's snapshot folder,
@@ -444,19 +548,30 @@ export function buildStructuredPrBody({
     sections.push(trimmedRaw);
   }
 
-  // 3. UI Screenshots Section (side-by-side table when 2+ images, single preview when 1 image)
+  // 3. UI Screenshots Section (2-column side-by-side pairs for Before/After or Figma/Rendered, single preview when 1 image)
   const hasScreenshotSection = /^##\s+(UI\s+)?Screenshots?\b/im.test(trimmedRaw);
   if (!hasScreenshotSection && Array.isArray(screenshots) && screenshots.length > 0) {
-    const shotLines = ["## UI Screenshots", ""];
-    const cols = screenshots.slice(0, 3);
-    const width = cols.length === 1 ? 340 : 280;
-    shotLines.push(`| ${cols.map((c) => c.label).join(" | ")} |`);
-    shotLines.push(`| ${cols.map(() => ":---:").join(" | ")} |`);
-    shotLines.push(
-      `| ${cols.map((c) => `<img src="${c.url}" alt="${c.label}" width="${width}" />`).join(" | ")} |`
-    );
-    for (const extra of screenshots.slice(3)) {
-      shotLines.push("", `**${extra.label}**`, `<img src="${extra.url}" alt="${extra.label}" width="300" />`);
+    const shotLines = ["## UI Screenshots"];
+    const renderTable = (cols) => {
+      const width = cols.length === 1 ? 340 : 280;
+      shotLines.push(
+        "",
+        `| ${cols.map((c) => c.label).join(" | ")} |`,
+        `| ${cols.map(() => ":---:").join(" | ")} |`,
+        `| ${cols.map((c) => `<img src="${c.url}" alt="${c.label}" width="${width}" />`).join(" | ")} |`
+      );
+    };
+    if (screenshots.length === 1) {
+      renderTable(screenshots);
+    } else if (screenshots.length % 2 === 0) {
+      for (let i = 0; i < screenshots.length; i += 2) {
+        renderTable(screenshots.slice(i, i + 2));
+      }
+    } else {
+      renderTable(screenshots.slice(0, 3));
+      for (const extra of screenshots.slice(3)) {
+        shotLines.push("", `**${extra.label}**`, `<img src="${extra.url}" alt="${extra.label}" width="300" />`);
+      }
     }
     sections.push(shotLines.join("\n"));
   }
@@ -818,7 +933,13 @@ export async function publishPullRequest(opts) {
   }
 
   // 5. Collect & upload UI screenshots (auto-discovers repo snapshot folders + `.audit/<issue>/screenshots/`, zero PR diff pollution)
-  const screenshotSpecs = collectScreenshotSpecs(gitTop, opts.screenshots || [], ticketCtx?.issueDir || "", compareRef);
+  const screenshotSpecs = collectScreenshotSpecs(
+    gitTop,
+    opts.screenshots || [],
+    ticketCtx?.issueDir || "",
+    compareRef,
+    baseBranch
+  );
   const assetRes = stageScreenshotsToOrphanBranch({
     gitTop,
     remoteName,
@@ -827,9 +948,14 @@ export async function publishPullRequest(opts) {
     screenshots: screenshotSpecs,
     dryRun: Boolean(opts.dryRun),
   });
-  // `head-branch` snapshots are pushed with `headBranch`; `orphan-asset-branch` images embed when `dryRun` or `assetRes.pushed`
+  // `base-branch` & `head-branch` snapshots live on pushed branches; `orphan-asset-branch` images embed when `dryRun` or `assetRes.pushed`
   const embeddableScreenshots = assetRes.uploaded.filter(
-    (u) => u.source === "external-url" || u.source === "head-branch" || opts.dryRun || assetRes.pushed
+    (u) =>
+      u.source === "external-url" ||
+      u.source === "base-branch" ||
+      u.source === "head-branch" ||
+      opts.dryRun ||
+      assetRes.pushed
   );
 
   // 6. Resolve PR Title & Structured Body (`## Jira`, briefing, `## UI Screenshots`, `## Checklist`)
