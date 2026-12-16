@@ -211,6 +211,22 @@ test("2. Stateless pre-commit gate (vscode-hook-runner) rejects debug/backdoor m
       commandLine: 'git commit -m "fix(ui): align HeaderBar top inset"',
     });
     assert.equal(uiBugCommitWithoutFakeTest.blocked, false);
+
+    // 4. AI attribution / Co-authored-by trailers and `--author` overrides MUST be blocked deterministically!
+    const copilotTrailerCommit = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine:
+        'git commit -m "fix(ui): align HeaderBar" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"',
+    });
+    assert.equal(copilotTrailerCommit.blocked, true);
+    assert.match(copilotTrailerCommit.reason, /\[AI_ATTRIBUTION_FORBIDDEN\]/);
+
+    const authorOverrideCommit = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit --author="Copilot <copilot@github.com>" -m "fix(ui): align HeaderBar"',
+    });
+    assert.equal(authorOverrideCommit.blocked, true);
+    assert.match(authorOverrideCommit.reason, /\[AI_ATTRIBUTION_FORBIDDEN\]/);
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;
@@ -461,6 +477,30 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       assert.match(richPr.body, /## Checklist/);
       assert.match(richPr.body, /- \[x\] \*\*\[ui\]\*\* Render updated Profile Header card matching Figma spec/);
       assert.match(richPr.body, /- \[x\] Dual-axis blind review passed/);
+
+      // 4. Auto-discover snapshots from repository's existing `snapshots/` directory (while ignoring `res/drawable/*.png`
+      //    icons AND stripping any accidental `Co-authored-by: Copilot` line from PR body)!
+      fs.rmSync(shotsDir, { recursive: true, force: true });
+      fs.mkdirSync(path.join(repo, "app/src/test/snapshots/images"), { recursive: true });
+      fs.mkdirSync(path.join(repo, "app/src/main/res/drawable"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "app/src/test/snapshots/images/ProfileHeader_snap.png"), "PNG_SNAP_BYTES");
+      fs.writeFileSync(path.join(repo, "app/src/main/res/drawable/ic_back_arrow.png"), "PNG_ICON_BYTES");
+      commitWithDate(repo, "test(ui): record ProfileHeader snapshot", "2026-11-03T11:00:00Z");
+      recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "spec", verdict: "PASS", base: "main" });
+      recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "standards", verdict: "PASS", base: "main" });
+
+      const repoSnapPr = await publishPullRequest({
+        repo,
+        base: "main",
+        branch: "feat/proj-909",
+        body: "## Why\nRefresh profile header.\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
+        dryRun: true,
+      });
+      assert.equal(repoSnapPr.ok, true);
+      assert.doesNotMatch(repoSnapPr.body, /Co-authored-by:/i);
+      assert.match(repoSnapPr.body, /## UI Screenshots/);
+      assert.match(repoSnapPr.body, /blob\/feat\/proj-909\/app\/src\/test\/snapshots\/images\/ProfileHeader_snap\.png\?raw=true/);
+      assert.doesNotMatch(repoSnapPr.body, /ic_back_arrow\.png/);
     } finally {
       if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
       else process.env.AGENT_WORKFLOW_HOME = prevWf;

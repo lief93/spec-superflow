@@ -57,8 +57,8 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
         node <skill_dir>/scripts/figma_fetch.mjs --reapply-registry <externalFigmaOutDir> --repo <repoRoot>
         ```
 3. **Implement UI**: Reuse every `matched_components` entry (including wrapping the screen in the repo's `page_shell` when present and implementing the Figma body inside its `content` slot), and build custom `content` modularly and responsively.
-4. **Render Real Screenshot**:
-   - **Greenfield Android (repo already has Paparazzi)**: `./gradlew :app:recordPaparazziDebug --tests <TestClass>`
+4. **Render Real Screenshot (and Stage for PR Attachment)**:
+   - **Repo with Existing Snapshot Runner (Paparazzi / Roborazzi / Shot / iOS SnapshotTesting / HarmonyOS Hypium)**: Run the repository's existing snapshot record/verify task (`./gradlew ...recordPaparazziDebug` / `recordRoborazziDebug`, `xcodebuild test`, `hvigorw test`). (`open-pr.mjs` automatically attaches added/updated images in repository `snapshots` / `__Snapshots__` / `screenshots` directories; if the runner writes screenshots into a gitignored `build/` folder, copy the rendered PNG into `<repoRoot>/.audit/<issue-key>/screenshots/` or pass `--screenshot` to `open-pr.mjs`.)
    - **Existing Android Repo without Paparazzi**: Render the screen composable (passing `--extra-dirs` for the repo's shared UI component / theme directories so reused `page_shell` and Design System components render natively in normal/loaded state):
      ```bash
      node ~/.agent-workflow/scripts/legacy-compose-snapshot.mjs \

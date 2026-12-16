@@ -70,19 +70,51 @@ function getWorkingTreeDirtyFiles(gitTop) {
   }
 }
 
+const AI_COMMIT_TRAILER_RE =
+  /\b(?:co-authored-by|assisted-by|generated[- ]by)\s*:[^\n]*(?:copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|bot\b|ai\b|users\.noreply\.github\.com)|generated with\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)/i;
+const GIT_AUTHOR_OVERRIDE_RE =
+  /\s--author(?:=|\s)|\bgit\s+[^\n;&|]*-c\s+["']?user\.(?:name|email)=|\bGIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)=/;
+
+function detectAiCommitAttribution(gitTop, cmd) {
+  if (GIT_AUTHOR_OVERRIDE_RE.test(cmd) || AI_COMMIT_TRAILER_RE.test(cmd)) {
+    return (
+      "[AI_ATTRIBUTION_FORBIDDEN] Do not add 'Co-authored-by' / AI attribution trailers or '--author' / 'user.name' overrides to git commits. " +
+      "Re-run git commit strictly under the repository's configured human git user with a clean commit message."
+    );
+  }
+  const fileMatch = cmd.match(/(?:\s-F\s+|\s--file(?:=|\s+))["']?([^"'\s;&|]+)["']?/);
+  if (fileMatch && fileMatch[1] && fileMatch[1] !== "-") {
+    const msgPath = path.isAbsolute(fileMatch[1]) ? fileMatch[1] : path.resolve(gitTop, fileMatch[1]);
+    if (fs.existsSync(msgPath) && fs.statSync(msgPath).isFile()) {
+      try {
+        const msgText = fs.readFileSync(msgPath, "utf8");
+        if (AI_COMMIT_TRAILER_RE.test(msgText)) {
+          return (
+            "[AI_ATTRIBUTION_FORBIDDEN] Commit message file contains an AI 'Co-authored-by' / attribution trailer. " +
+            "Remove the AI trailer from the message file and commit strictly under the configured human git user."
+          );
+        }
+      } catch {}
+    }
+  }
+  return "";
+}
+
 export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
   const cmd = String(commandLine || "");
   if (!/\bgit\s+commit\b/.test(cmd) || /--allow-empty/.test(cmd)) {
     return { blocked: false };
   }
   const gitTop = getGitTop(repoDir);
+  const aiAttrViolation = detectAiCommitAttribution(gitTop, cmd);
   const effectiveBase = getRecordedBaseBranch(gitTop) || "main";
   const diffCheck = await runFinalDiffAudit({ repo: gitTop, base: effectiveBase });
   // During intermediate `sf-sequence` commits (e.g. Commit 1 scaffold before Commit 2 companion test),
   // skip `MEMORY_COMPANION_REQUIRED` on intermediate commits (final-diff-audit & open-pr enforce it at PR time!)
-  const commitHardFailures = diffCheck.hardFailures.filter(
-    (f) => !/^\[?MEMORY_COMPANION_REQUIRED:/.test(f)
-  );
+  const commitHardFailures = [
+    ...(aiAttrViolation ? [aiAttrViolation] : []),
+    ...diffCheck.hardFailures.filter((f) => !/^\[?MEMORY_COMPANION_REQUIRED:/.test(f)),
+  ];
   if (commitHardFailures.length > 0) {
     return {
       blocked: true,

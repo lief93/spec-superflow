@@ -175,7 +175,31 @@ function humanizeScreenshotLabel(filename) {
   return base.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) || "UI Screenshot";
 }
 
-function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = "") {
+const REPO_SNAPSHOT_DIR_RE =
+  /(?:^|\/)(?:snapshots?|__snapshots__|screenshots?|roborazzi|paparazzi|goldens?|visual[-_]?tests?)(?:\/|$)/i;
+const APP_ICON_ASSET_DIR_RE =
+  /(?:^|\/)(?:res\/(?:drawable|mipmap)[^/]*|Assets\.xcassets|AppIcon\.appiconset|rawfile|resources\/base\/media)\//i;
+
+function isCleanlyTrackedInHead(gitTop, absFilePath) {
+  try {
+    const rel = path.relative(gitTop, absFilePath).replace(/\\/g, "/");
+    if (!rel || rel.startsWith("..")) return null;
+    const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "--", rel], {
+      cwd: gitTop,
+      stdio: "ignore",
+    });
+    if (tracked.status !== 0) return null;
+    const clean = spawnSync("git", ["diff", "HEAD", "--quiet", "--", rel], {
+      cwd: gitTop,
+      stdio: "ignore",
+    });
+    return clean.status === 0 ? rel : null;
+  } catch {
+    return null;
+  }
+}
+
+export function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = "", compareRef = "") {
   const items = [];
   const seenPaths = new Set();
 
@@ -219,6 +243,52 @@ function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = "") {
       for (const f of files) addSpec(path.join(shotsDir, f), true);
     }
   }
+
+  // Auto-discover newly added/updated UI snapshots in the repository's existing snapshot/screenshot directories
+  // (e.g. Paparazzi `src/test/snapshots/`, Roborazzi, iOS `__Snapshots__/`, HarmonyOS/web `screenshots/`)
+  try {
+    const diffRange = compareRef ? `${compareRef}..HEAD` : "HEAD~1..HEAD";
+    const committedImgs = execSync(`git diff --name-only --diff-filter=AM "${diffRange}" --`, {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const untrackedImgs = execSync("git ls-files --others --exclude-standard", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+
+    const repoSnapshotFiles = [...new Set([...committedImgs, ...untrackedImgs])]
+      .filter((rel) => IMAGE_EXT_RE.test(rel) && REPO_SNAPSHOT_DIR_RE.test(rel) && !APP_ICON_ASSET_DIR_RE.test(rel))
+      .sort()
+      .slice(0, 6);
+
+    if (repoSnapshotFiles.length > 0) {
+      // If Figma `ground_truth.png` exists in `.audit/<issue>/figma-*/` and wasn't staged yet, pair it automatically!
+      if (issueDir && fs.existsSync(issueDir) && items.length === 0) {
+        const figmaDirs = fs
+          .readdirSync(issueDir)
+          .filter((d) => d.startsWith("figma-"))
+          .sort();
+        for (const fd of figmaDirs) {
+          const gt = path.join(issueDir, fd, "ground_truth.png");
+          if (fs.existsSync(gt)) {
+            addSpec(`Figma Reference=${gt}`, true);
+            break;
+          }
+        }
+      }
+      for (const rel of repoSnapshotFiles) {
+        addSpec(path.join(gitTop, rel), true);
+      }
+    }
+  } catch {}
+
   return items;
 }
 
@@ -253,6 +323,16 @@ export function stageScreenshotsToOrphanBranch({
   screenshots.forEach((item, idx) => {
     if (item.externalUrl) {
       resolved.push({ label: item.label, url: item.externalUrl, source: "external-url" });
+      return;
+    }
+    // If the snapshot image is already committed cleanly on `headBranch` inside the repo's snapshot folder,
+    // reference its native `headBranch` blob URL directly (works even on GHE servers blocking `pr-assets/*` branch names!)
+    const trackedRel = isCleanlyTrackedInHead(gitTop, item.filePath);
+    if (trackedRel) {
+      const encodedBranch = headBranch.split("/").map(encodeURIComponent).join("/");
+      const encodedPath = trackedRel.split("/").map(encodeURIComponent).join("/");
+      const headWebUrl = `https://${host}/${owner}/${repo}/blob/${encodedBranch}/${encodedPath}?raw=true`;
+      resolved.push({ label: item.label, url: headWebUrl, fileName: path.basename(trackedRel), source: "head-branch" });
       return;
     }
     const safeName = `${String(idx + 1).padStart(2, "0")}-${path
@@ -318,7 +398,10 @@ export function buildStructuredPrBody({
   screenshots = [],
 }) {
   const sections = [];
-  const trimmedRaw = String(rawBody || "").trim();
+  const strippedAiRaw = String(rawBody || "")
+    .replace(/^\s*(?:co-authored-by|assisted-by|generated[- ]by)\s*:[^\n]*(?:copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|users\.noreply\.github\.com)[^\n]*$/gim, "")
+    .replace(/^\s*(?:🤖\s*)?generated with\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)[^\n]*$/gim, "");
+  const trimmedRaw = strippedAiRaw.trim();
   const cleanBase = String(process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
 
   // 1. Jira & Design Links Block (supports both single ticket and multi-Jira combined PRs!)
@@ -734,8 +817,8 @@ export async function publishPullRequest(opts) {
     return { ok: false, stage: "REMOTE_PARSE", error: `Unsupported GitHub remote URL: ${remoteUrl}` };
   }
 
-  // 5. Collect & upload UI screenshots to orphan asset branch (`pr-assets/<branch>`) with 0 repo diff pollution
-  const screenshotSpecs = collectScreenshotSpecs(gitTop, opts.screenshots || [], ticketCtx?.issueDir || "");
+  // 5. Collect & upload UI screenshots (auto-discovers repo snapshot folders + `.audit/<issue>/screenshots/`, zero PR diff pollution)
+  const screenshotSpecs = collectScreenshotSpecs(gitTop, opts.screenshots || [], ticketCtx?.issueDir || "", compareRef);
   const assetRes = stageScreenshotsToOrphanBranch({
     gitTop,
     remoteName,
@@ -744,9 +827,9 @@ export async function publishPullRequest(opts) {
     screenshots: screenshotSpecs,
     dryRun: Boolean(opts.dryRun),
   });
-  // Only embed orphan-branch image URLs if `dryRun` (preview) or the orphan ref push succeeded (or external URL)
+  // `head-branch` snapshots are pushed with `headBranch`; `orphan-asset-branch` images embed when `dryRun` or `assetRes.pushed`
   const embeddableScreenshots = assetRes.uploaded.filter(
-    (u) => u.source === "external-url" || opts.dryRun || assetRes.pushed
+    (u) => u.source === "external-url" || u.source === "head-branch" || opts.dryRun || assetRes.pushed
   );
 
   // 6. Resolve PR Title & Structured Body (`## Jira`, briefing, `## UI Screenshots`, `## Checklist`)
