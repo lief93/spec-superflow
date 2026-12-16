@@ -2103,14 +2103,22 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
       });
       assert.equal(gateWithoutReg.status, 1);
 
-      // With `component_registry.json` at strict default `80% / 0.72`, micro-diff TopBar + Button PASSES (`exit 0`)!
+      // With `component_registry.json` at strict default `80% / 0.72`, micro-diff TopBar + Button PASSES (`exit 0`)
+      // AND automatically stages `01-figma-reference.png` + `02-ui-rendered.png` into `<repo>/.audit/<issue>/screenshots/` for PR attachment!
+      fs.mkdirSync(path.join(repo, ".audit"), { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, ".audit", "state.json"),
+        JSON.stringify({ activeIssueKey: "UI-200", issueDir: path.join(repo, ".audit", "UI-200") }, null, 2)
+      );
       const gateWithReg = spawnSync(
         process.execPath,
         [verifyGateScript, gtPng, goodPng, path.join(figmaOut, "assets_manifest.json")],
-        { env: { ...process.env, NODE_PATH: nodePathCandidate }, encoding: "utf8" }
+        { cwd: repo, env: { ...process.env, NODE_PATH: nodePathCandidate }, encoding: "utf8" }
       );
       assert.equal(gateWithReg.status, 0, `Expected PASS at 80%/0.72 but got:\n${gateWithReg.stdout}\n${gateWithReg.stderr}`);
       assert.match(gateWithReg.stdout, /PAGE SHELL CONTENT SYNC: dy=-16dp/);
+      assert.equal(fs.existsSync(path.join(repo, ".audit", "UI-200", "screenshots", "01-figma-reference.png")), true);
+      assert.equal(fs.existsSync(path.join(repo, ".audit", "UI-200", "screenshots", "02-ui-rendered.png")), true);
 
       // 3b. NEGATIVE WRONG-THEME BUG: Dark `#263238` TopBar against Light `#F2F4F8` Figma Header MUST FAIL default `80% / 0.72`!
       const renderedWrongHeader = renderedMicroDiff.clone();
