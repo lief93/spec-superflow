@@ -586,22 +586,14 @@ export function buildStructuredPrBody({
     sections.push(shotLines.join("\n"));
   }
 
-  // 4. Structured Verification & Requirement Checklist
+  // 4. Requirement Acceptance Criteria Checklist (1:1 from feature_list.json, zero internal process boilerplate)
   const hasChecklistSection = /^##\s+Checklist\b/im.test(trimmedRaw) || /- \[[ xX]\]\s+/.test(trimmedRaw);
-  if (!hasChecklistSection) {
+  if (!hasChecklistSection && Array.isArray(featureList) && featureList.length > 0) {
     const checkLines = ["## Checklist"];
-    if (Array.isArray(featureList) && featureList.length > 0) {
-      for (const item of featureList) {
-        const mark = item.passes ? "x" : " ";
-        const cat = item.category ? `**[${item.category}]** ` : "";
-        checkLines.push(`- [${mark}] ${cat}${item.description}`);
-      }
-    }
-    checkLines.push("- [x] Follows repository golden-reference architecture and local idioms");
-    checkLines.push("- [x] Build and regression verification passed with zero production-freeze tampering");
-    checkLines.push("- [x] Dual-axis blind review passed (`Spec` + `Standards` diff-fingerprint signoff)");
-    if (screenshots.length > 0) {
-      checkLines.push("- [x] UI screenshot(s) attached and verified");
+    for (const item of featureList) {
+      const mark = item.passes ? "x" : " ";
+      const cat = item.category ? `**[${item.category}]** ` : "";
+      checkLines.push(`- [${mark}] ${cat}${item.description}`);
     }
     sections.push(checkLines.join("\n"));
   }

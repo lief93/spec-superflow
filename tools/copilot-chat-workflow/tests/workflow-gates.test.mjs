@@ -490,7 +490,7 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       assert.match(richPr.body, /blob\/pr-assets\/feat-proj-909\/02-02-ui-rendered\.png\?raw=true/);
       assert.match(richPr.body, /## Checklist/);
       assert.match(richPr.body, /- \[x\] \*\*\[ui\]\*\* Render updated Profile Header card matching Figma spec/);
-      assert.match(richPr.body, /- \[x\] Dual-axis blind review passed/);
+      assert.doesNotMatch(richPr.body, /Dual-axis blind review passed|golden-reference/i);
 
       // 4. Auto-discover snapshots from repository's existing `snapshots/` directory (while ignoring `res/drawable/*.png`
       //    icons AND stripping any accidental `Co-authored-by: Copilot` line from PR body)!
