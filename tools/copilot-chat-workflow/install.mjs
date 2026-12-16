@@ -300,7 +300,12 @@ function main() {
       "sf-conflict",
       "sf-create-verify",
       "sf-unslop",
+      "sf-no-comments",
       "sf-interrogate",
+      "sf-correct",
+      "sf-reflect",
+      "sf-hillclimb",
+      "sf-ketchup",
       "sf-memory",
       ...DEPRECATED_SKILLS,
     ];

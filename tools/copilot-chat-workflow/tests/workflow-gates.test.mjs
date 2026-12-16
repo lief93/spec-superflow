@@ -324,12 +324,21 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       "sf-conflict",
       "sf-create-verify",
       "sf-unslop",
+      "sf-no-comments",
       "sf-interrogate",
+      "sf-correct",
+      "sf-reflect",
+      "sf-hillclimb",
+      "sf-ketchup",
       "sf-memory",
     ];
     for (const sk of expectedSkills) {
       assert.ok(parsed.skills.includes(sk), `Expected installed skill '${sk}'`);
     }
+    assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
+    assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-no-comments/references/comment-sicko.md")));
+    assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-hillclimb/references/benchmark-checklist.md")));
+    assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-babysit/references/bugbot-triage.md")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/roles")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "hooks/workflow-guards.json")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/grammars")));
