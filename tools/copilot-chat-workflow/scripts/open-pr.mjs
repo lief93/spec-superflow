@@ -587,7 +587,7 @@ export function buildStructuredPrBody({
   }
 
   // 4. Requirement Acceptance Criteria & Plain-Language Test Scenarios Checklist (from feature_list.json)
-  const hasChecklistSection = /^##\s+Checklist\b/im.test(trimmedRaw) || /- \[[ xX]\]\s+/.test(trimmedRaw);
+  const hasChecklistSection = /^##\s+Checklist\b/im.test(trimmedRaw);
   if (!hasChecklistSection && Array.isArray(featureList) && featureList.length > 0) {
     const checkLines = ["## Checklist"];
     const norm = (s) => String(s || "").trim().toLowerCase().replace(/[.!?:;]+$/, "");
