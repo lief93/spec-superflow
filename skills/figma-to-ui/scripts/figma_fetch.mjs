@@ -870,8 +870,34 @@ async function main() {
     registry
   );
 
-  // 2. Official Open-Source Framelink Deterministic Denoiser (lazy-loaded so `--discover` & container guard work with 0 node_modules!)
-  const { simplifyRawFigmaObject, allExtractors, collapseSvgContainers } = await import("figma-developer-mcp");
+  // 2. Official Open-Source Framelink Deterministic Denoiser (lazy-loaded across all installed skill node_modules locations!)
+  let framelinkMod;
+  try {
+    framelinkMod = await import("figma-developer-mcp");
+  } catch (err) {
+    const { createRequire } = await import("node:module");
+    const { pathToFileURL } = await import("node:url");
+    const searchDirs = [
+      ...(process.env.NODE_PATH ? process.env.NODE_PATH.split(path.delimiter).filter(Boolean) : []),
+      path.join(os.homedir(), ".agent-workflow/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".copilot/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".copilot/skills/figma-to-ui/node_modules"),
+      path.join(os.homedir(), ".agents/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".claude/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".cursor/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"),
+    ];
+    for (const dir of searchDirs) {
+      const probe = path.join(dir, "figma-developer-mcp", "package.json");
+      if (fs.existsSync(probe)) {
+        const req = createRequire(probe);
+        framelinkMod = await import(pathToFileURL(req.resolve("figma-developer-mcp")).href);
+        break;
+      }
+    }
+    if (!framelinkMod) throw err;
+  }
+  const { simplifyRawFigmaObject, allExtractors, collapseSvgContainers } = framelinkMod;
   const framelink = await simplifyRawFigmaObject(apiResp, allExtractors, {
     afterChildren: collapseSvgContainers,
   });

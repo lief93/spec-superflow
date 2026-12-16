@@ -150,6 +150,9 @@ function resolveNodePathForGate() {
   const candidates = [
     path.join(getWorkflowHome(), "skills", "sf-figma", "node_modules"),
     path.join(getWorkflowHome(), "skills", "figma-to-ui", "node_modules"),
+    path.join(os.homedir(), ".copilot", "skills", "sf-figma", "node_modules"),
+    path.join(os.homedir(), ".copilot", "skills", "figma-to-ui", "node_modules"),
+    path.join(os.homedir(), ".agents", "skills", "sf-figma", "node_modules"),
     path.resolve(__dirname, "../../../skills/figma-to-ui/node_modules"),
     path.join(os.homedir(), ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"),
   ];

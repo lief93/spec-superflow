@@ -12,8 +12,11 @@
  *   1 = FAIL (prints exact 5-dim pure-math text diagnostics for text-only Copilot to fix!)
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const __verifyDir = path.dirname(fileURLToPath(import.meta.url));
 
 let Jimp;
 let pixelmatch;
@@ -28,20 +31,29 @@ async function ensureVisualDepsLoaded() {
     ssim = sMod.ssim || sMod.default?.ssim;
     return;
   } catch (err) {
-    if (process.env.NODE_PATH) {
-      const { createRequire } = await import("node:module");
-      for (const dir of process.env.NODE_PATH.split(path.delimiter).filter(Boolean)) {
-        const probe = path.join(dir, "jimp", "package.json");
-        if (fs.existsSync(probe)) {
-          const req = createRequire(probe);
-          const jMod = req("jimp");
-          const pMod = await import(pathToFileURL(req.resolve("pixelmatch")).href);
-          const sMod = await import(pathToFileURL(req.resolve("ssim.js")).href);
-          Jimp = jMod.Jimp || jMod.default?.Jimp;
-          pixelmatch = pMod.default || pMod;
-          ssim = sMod.ssim || sMod.default?.ssim;
-          return;
-        }
+    const searchDirs = [
+      ...(process.env.NODE_PATH ? process.env.NODE_PATH.split(path.delimiter).filter(Boolean) : []),
+      path.resolve(__verifyDir, "../node_modules"),
+      path.join(os.homedir(), ".agent-workflow/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".copilot/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".copilot/skills/figma-to-ui/node_modules"),
+      path.join(os.homedir(), ".agents/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".claude/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".cursor/skills/sf-figma/node_modules"),
+      path.join(os.homedir(), ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"),
+    ];
+    const { createRequire } = await import("node:module");
+    for (const dir of searchDirs) {
+      const probe = path.join(dir, "jimp", "package.json");
+      if (fs.existsSync(probe)) {
+        const req = createRequire(probe);
+        const jMod = req("jimp");
+        const pMod = await import(pathToFileURL(req.resolve("pixelmatch")).href);
+        const sMod = await import(pathToFileURL(req.resolve("ssim.js")).href);
+        Jimp = jMod.Jimp || jMod.default?.Jimp;
+        pixelmatch = pMod.default || pMod;
+        ssim = sMod.ssim || sMod.default?.ssim;
+        return;
       }
     }
     throw err;

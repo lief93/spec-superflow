@@ -148,16 +148,31 @@ function installSkillsToDir(skillsDestRoot) {
         .replace(/^name:\s*figma-to-ui\s*$/m, "name: sf-figma");
       fs.writeFileSync(figmaSkillMd, updated, "utf8");
     }
-    // Link pre-cached offline node_modules (jimp, pixelmatch, ssim.js, figma-developer-mcp) if present locally
+    // Link pre-cached offline node_modules (jimp, pixelmatch, ssim.js, figma-developer-mcp) from any existing install
     const figmaNodeModules = path.join(figmaDest, "node_modules");
-    const cachedOssModules = path.join(
-      os.homedir(),
-      ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"
-    );
-    if (!fs.existsSync(figmaNodeModules) && fs.existsSync(path.join(cachedOssModules, "jimp"))) {
-      try {
-        fs.symlinkSync(cachedOssModules, figmaNodeModules, "dir");
-      } catch {}
+    if (!fs.existsSync(path.join(figmaNodeModules, "jimp"))) {
+      const candidateNodeModules = [
+        path.join(siblingFigmaSkill, "node_modules"),
+        path.join(os.homedir(), ".agent-workflow", "skills", "sf-figma", "node_modules"),
+        path.join(os.homedir(), ".copilot", "skills", "sf-figma", "node_modules"),
+        path.join(os.homedir(), ".copilot", "skills", "figma-to-ui", "node_modules"),
+        path.join(os.homedir(), ".agents", "skills", "sf-figma", "node_modules"),
+        path.join(os.homedir(), ".claude", "skills", "sf-figma", "node_modules"),
+        path.join(os.homedir(), ".cursor", "skills", "sf-figma", "node_modules"),
+        path.join(os.homedir(), ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"),
+      ];
+      const existingMods = candidateNodeModules.find(
+        (cand) => path.resolve(cand) !== path.resolve(figmaNodeModules) && fs.existsSync(path.join(cand, "jimp"))
+      );
+      if (existingMods) {
+        try {
+          const realMods = fs.realpathSync(existingMods);
+          if (path.resolve(realMods) !== path.resolve(figmaNodeModules)) {
+            fs.rmSync(figmaNodeModules, { recursive: true, force: true });
+            fs.symlinkSync(realMods, figmaNodeModules, "dir");
+          }
+        } catch {}
+      }
     }
     installed.push("sf-figma");
   }
