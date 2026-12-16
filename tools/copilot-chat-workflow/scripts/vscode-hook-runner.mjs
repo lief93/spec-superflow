@@ -27,6 +27,7 @@ import {
   getMemoryLayerDirs,
   checkDestructiveCommandOrLock,
   runSingleFileRepoLinter,
+  syncWorkspaceRuntime,
 } from "./memory-engine.mjs";
 
 const BUILD_CACHE_PATH_RE =
@@ -189,8 +190,9 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 2: UserPromptSubmit -> attach <=5 matched memory cards
+  // Timing 2: UserPromptSubmit -> sync workspace runtime + attach <=5 matched memory cards
   if (/^userPromptSubmit$/i.test(eventName)) {
+    syncWorkspaceRuntime(gitTop);
     const prompt = String(payload.prompt || payload.user_prompt || payload.message || "");
     const rec = recallForPrompt({ repo: gitTop, prompt, sessionId });
     if (rec.reminder) {

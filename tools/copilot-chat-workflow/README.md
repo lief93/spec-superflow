@@ -4,7 +4,7 @@ A zero-repo-pollution, 100% language-agnostic production engineering workflow ru
 
 ## Core Architecture & Guarantees
 
-1. **Zero Business Repo Pollution:** All agents, skills, hooks, scripts, project memories, and run artifacts live exclusively under `~/.agent-workflow/` and `~/.copilot/`. Zero `.md` files or `.gitignore` edits in your business Git repository.
+1. **Zero Business Repo Pollution & Zero Out-of-Workspace Prompts:** Durable project memories live under `~/.agent-workflow/memory/`, while lightweight workflow scripts, atomic `sf-*` skills, and per-task `.audit/` artifacts are automatically mirrored as real workspace-local files under `<repoRoot>/.audit/.runtime/` and excluded via `.git/info/exclude` — zero out-of-workspace VS Code permission prompts, zero committed `.md` files, and zero `.gitignore` edits in your business Git repository.
 2. **100% Language-Agnostic Runtime (Zero Native / WASM Dependencies):** Pure standard Node.js (`v18+`) scripts work identically across Kotlin, Swift, ArkTS, TypeScript, Java, Python, Go, Rust, C++, and more.
 3. **Composable `sf-*` Atomic Skills (Zero Rigid Role or File-Lock State Machines):**
    - Production-proven atomic skills (`sf-how`, `sf-why`, `sf-clarify`, `sf-design`, `sf-debug`, `sf-sequence`, `sf-trail`, `sf-figma`, `sf-test`, `sf-blast-radius`, `sf-review`, `sf-no-comments`, `sf-babysit`, `sf-pickup`, `sf-conflict`, `sf-create-verify`, `sf-unslop`, `sf-interrogate`, `sf-correct`, `sf-reflect`, `sf-hillclimb`, `sf-ketchup`, `sf-memory`) can be invoked standalone at any time or orchestrated end-to-end by `Spec Superflow`.
@@ -24,7 +24,7 @@ A zero-repo-pollution, 100% language-agnostic production engineering workflow ru
 node tools/copilot-chat-workflow/install.mjs
 ```
 
-Verify installation with the offline gate unit test suite (`11/11` suites):
+Verify installation with the offline gate unit test suite (`18/18` suites):
 
 ```bash
 node --test tools/copilot-chat-workflow/tests/workflow-gates.test.mjs

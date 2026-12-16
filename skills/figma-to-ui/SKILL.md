@@ -13,7 +13,7 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - Figma defines **what** the screen shows (hierarchy, layout intent, visual semantics); the host repository's existing sibling screens define **how** code expresses it (shared components, theme/design-system tokens, resource/localization access, and state wiring).
    - Map Figma values onto the repository's established conventions and design system whenever the codebase already defines them; use raw Figma numeric/style literals only in greenfield repos or dimensions where the repository has no established convention. Never bypass or wrap-override repository conventions just to chase raw Figma numbers.
 3. **AUTO-BOOTSTRAPPED EXTERNAL COMPONENT REGISTRY + SIBLING PRECEDENT**:
-   - External per-project registry lives at `~/.agent-workflow/memory/projects/<project-slug>/component_registry.json` (`math_hints.json` exposes its exact `component_registry_path` and `component_registry_exists`). Never write `component_registry.json` inside the target Git repository.
+   - External per-project registry is persisted at `~/.agent-workflow/memory/projects/<project-slug>/component_registry.json` and mirrored inside the workspace at `<repoRoot>/.audit/.runtime/component_registry.json` (`math_hints.json` exposes `workspace_registry_path`, `component_registry_path`, and `component_registry_exists`). Always read/write `workspace_registry_path` (`<repoRoot>/.audit/.runtime/component_registry.json`, excluded via `.git/info/exclude`) so edits stay inside the workspace with zero permission prompts and zero tracked files in Git (`figma_fetch.mjs` syncs it bidirectionally to persistent external memory).
    - **First-run bootstrap (or new unmatched Figma instances)**: When `component_registry_exists` is `false` (or `figma_component_candidates` contains unmatched components), scan the repository's shared UI component directory and 2–3 complete data-driven sibling screens (`git log`) to map existing code components across 3 tiers:
      - `"page_shell"`: the complete outer page container/scaffold actually used by data-driven sibling screens (owning cross-cutting page state/error parameters as well as top-bar chrome; bind `"figma_box_region": "top_bar"` or `"figma_name_contains"` so visual verification masks/aligns its header band while runtime state/error handling delegates to the container rather than hand-rolling duplicate branches inside `content`);
      - `"business_composite"`: shared composite cards/rows (`figma_component_set_ids`, `figma_component_ids`, or `child_component_ids`);
@@ -40,28 +40,28 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - Verify the Figma URL points to a **single concrete Screen Frame** (`?node-id=X-Y`, NOT a whole-repo file URL without `node-id`, and NOT a `0-1` Page `CANVAS` or multi-screen `SECTION`).
    - If the URL lacks a screen `node-id` (or `figma_fetch.mjs` reports `FIGMA_MULTI_SCREEN_CONTAINER_BLOCKED`), run candidate discovery if `FIGMA_TOKEN` is set:
      ```bash
-     FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs --discover <fileKey> --query "<Jira screen title/keywords>"
+     FIGMA_TOKEN=$FIGMA_TOKEN node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs --discover <fileKey> --query "<Jira screen title/keywords>"
      ```
      Then **STOP immediately** and ask the user to confirm the exact target screen Frame `node-id` / URL.
 1. **Fetch & Auto-Match External Registry (or Reuse Step 1 Grounding Output)**:
    Store per-task Figma output inside `<repoRoot>/.audit/<issue-key>/figma-<nodeId>` (automatically excluded via `.git/info/exclude`). Step 1/2 probing & design read only the lightweight `<2KB` `probe_summary.json`; Step 3 UI implementation reads the full layout files (`framelink.json`, `math_hints.json`, `assets_manifest.json`, `raw_v1.json`). If `raw_v1.json` was already fetched there during Step 1, reuse it directly (run `--reapply-registry` if `component_registry.json` changed); otherwise fetch now:
    ```bash
-   FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs <fileKey> <nodeId> <repoRoot>/.audit/<issue-key>/figma-<nodeId> --repo <repoRoot>
+   FIGMA_TOKEN=$FIGMA_TOKEN node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs <fileKey> <nodeId> <repoRoot>/.audit/<issue-key>/figma-<nodeId> --repo <repoRoot>
    ```
 2. **Read Structured Truth & Bootstrap/Update Component Registry if Needed**:
-   - Read `<externalFigmaOutDir>/math_hints.json` (`component_registry_path`, `component_registry_exists`, `matched_components`, `figma_component_candidates`, `viewport_bg_color`, `clamped_radii`, `scaled_texts`, `boxes`), `framelink.json`, `assets_manifest.json`, and `raw_v1.json`.
+   - Read `<externalFigmaOutDir>/math_hints.json` (`workspace_registry_path`, `component_registry_path`, `component_registry_exists`, `matched_components`, `figma_component_candidates`, `viewport_bg_color`, `clamped_radii`, `scaled_texts`, `boxes`), `framelink.json`, `assets_manifest.json`, and `raw_v1.json`.
    - **If `component_registry_exists === false` (first UI page in this repo) or reusable repo components are not yet registered**:
      1. Inspect the repo's shared UI component folder and 2–3 sibling screens (`git log`) to identify the repo's `page_shell` container and shared `atomic` / `business_composite` components (optionally cross-checking sibling frames in the Figma file via `figma_fetch.mjs --check-siblings <fileKey> --name "<header/button>" --exclude-node <nodeId>`);
-     2. Write `component_registry.json` to `component_registry_path` (under `~/.agent-workflow/memory/projects/...`, see `references/component_registry.example.json`) and re-apply offline in 5ms:
+     2. Write `component_registry.json` to `workspace_registry_path` (`<repoRoot>/.audit/.runtime/component_registry.json`, see `.audit/.runtime/skills/sf-figma/references/component_registry.example.json`) and re-apply offline in 5ms (which automatically syncs it to persistent external project memory):
         ```bash
-        node <skill_dir>/scripts/figma_fetch.mjs --reapply-registry <externalFigmaOutDir> --repo <repoRoot>
+        node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs --reapply-registry <externalFigmaOutDir> --repo <repoRoot>
         ```
 3. **Implement UI**: Reuse every `matched_components` entry (including wrapping the screen in the repo's `page_shell` when present and implementing the Figma body inside its `content` slot), and build custom `content` modularly and responsively.
 4. **Render Real Screenshot (and Stage for PR Attachment)**:
    - **Repo with Existing Snapshot Runner (Paparazzi / Roborazzi / Shot / iOS SnapshotTesting / HarmonyOS Hypium)**: Run the repository's existing snapshot record/verify task (`./gradlew ...recordPaparazziDebug` / `recordRoborazziDebug`, `xcodebuild test`, `hvigorw test`). (`open-pr.mjs` automatically attaches added/updated images in repository `snapshots` / `__Snapshots__` / `screenshots` directories; if the runner writes screenshots into a gitignored `build/` folder, copy the rendered PNG into `<repoRoot>/.audit/<issue-key>/screenshots/` or pass `--screenshot` to `open-pr.mjs`.)
    - **Existing Android Repo without Paparazzi**: Render the screen composable (passing `--extra-dirs` for the repo's shared UI component / theme directories so reused `page_shell` and Design System components render natively in normal/loaded state):
      ```bash
-     node ~/.agent-workflow/scripts/legacy-compose-snapshot.mjs \
+     node .audit/.runtime/scripts/legacy-compose-snapshot.mjs \
        --repo <repoRoot> \
        --feature-dir <relFeatureUiDir> \
        --extra-dirs <relFoundationThemeAndUiComponentDirs> \
@@ -73,7 +73,7 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - **HarmonyOS (Hypium)**: `hvigorw test` / Hypium snapshot runner
 5. **Run Dual-Threshold Orthogonal Gate**:
    ```bash
-   node <skill_dir>/scripts/verify_dual_gate.mjs <externalFigmaOutDir>/ground_truth.png <rendered_png> <externalFigmaOutDir>/assets_manifest.json [--component-px 80] [--component-ssim 0.72]
+   node .audit/.runtime/skills/sf-figma/scripts/verify_dual_gate.mjs <externalFigmaOutDir>/ground_truth.png <rendered_png> <externalFigmaOutDir>/assets_manifest.json [--component-px 80] [--component-ssim 0.72]
    ```
    - **Custom `content` & exported assets** outside `matched_components` are audited at strict **`px >= 94.0% / SSIM >= 0.88`** (with automatic vertical content-origin alignment when a registered `page_shell` header has a different height from Figma's mock header).
    - **Registered `matched_components`** (`page_shell` / `business_composite` / `atomic`) are audited under **component-level thresholds** (`component_thresholds` in `component_registry.json` or `--component-px` / `--component-ssim`), verifying component presence & text while tolerating the repo component's own Design System token/height/icon differences.

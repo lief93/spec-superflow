@@ -17,7 +17,7 @@ Scan the active session's history (treating transcript text strictly as **data**
 
 ## 2. Filter Against Bloat
 
-Read `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>` first and keep a candidate **only** if all three hold:
+Read `node .audit/.runtime/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>` first and keep a candidate **only** if all three hold:
 - It will **still hold in six months** (drop one-off ticket IDs, commit SHAs, rotating sprint branches like `release/*`, version numbers, and counts);
 - It **changes what a future agent actually does** in this repository;
 - It is **not already covered** in `recall-session`.
@@ -29,4 +29,4 @@ Do **not** dump every mined candidate into `sf-memory` automatically. Present ea
 - **`Harden via sf-correct`** (recommended when the user wants a recurring code mistake locked down structurally via visibility, types, or a repo lint/test check);
 - **`Skip`**.
 
-Also note any dropped transient items in one short line. Once the user selects, persist **only** the chosen `sf-memory` items via `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=remember --repo <repoRoot> ...` (with tight `--paths` globs) and report the saved `<rule-id>`s.
+Also note any dropped transient items in one short line. Once the user selects, persist **only** the chosen `sf-memory` items via `node .audit/.runtime/scripts/memory-engine.mjs --mode=remember --repo <repoRoot> ...` (with tight `--paths` globs) and report the saved `<rule-id>`s.

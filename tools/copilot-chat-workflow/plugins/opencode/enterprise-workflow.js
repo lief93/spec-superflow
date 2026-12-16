@@ -146,6 +146,7 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
 
         const { mem } = await loadWorkflowModules();
         const repoDir = getRepoDir();
+        mem.syncWorkspaceRuntime?.(repoDir);
         const rec = mem.recallForPrompt({ repo: repoDir, prompt: promptText, sessionId: "" });
         const combinedReminder = rec?.reminder || "";
         if (!combinedReminder) return;

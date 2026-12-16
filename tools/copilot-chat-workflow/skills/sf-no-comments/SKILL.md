@@ -14,7 +14,7 @@ Use the caller's scoped files or diff against `origin/<baseBranch>` (default `ma
 ## Steps
 
 1. **Spawn a read-only Comment Sicko subagent:**
-   - Open its kickoff with: `Read ~/.agent-workflow/skills/sf-no-comments/references/comment-sicko.md in full before anything else.`
+   - Open its kickoff with: `Read .audit/.runtime/skills/sf-no-comments/references/comment-sicko.md in full before anything else.`
    - Pass the diff/file scope against the base branch. Do not restate its rules inline.
 2. **Audit its report critically:**
    - Reject scope escapes (untouched legacy comments outside the ticket's modified hunks—`Legacy Sanctity` protects pre-existing legacy comments outside your diff!), exception-protected public API docs/license headers, and flags that treat intentional spec behavior as guilty.

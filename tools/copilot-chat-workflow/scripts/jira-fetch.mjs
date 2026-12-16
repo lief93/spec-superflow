@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execSync } from "node:child_process";
-import { getMemoryLayerDirs } from "./memory-engine.mjs";
+import { getMemoryLayerDirs, syncWorkspaceRuntime } from "./memory-engine.mjs";
 
 function parseArgs(argv) {
   const args = {
@@ -1074,6 +1074,7 @@ export function advanceBatchQueue({ repo = process.cwd(), baseBranch = "" } = {}
 
 async function main() {
   const args = parseArgs(process.argv);
+  syncWorkspaceRuntime(args.repo);
   const runRoot = computeWorkspaceRunRoot(args.repo);
   fs.mkdirSync(runRoot, { recursive: true });
 

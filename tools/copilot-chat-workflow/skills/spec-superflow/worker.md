@@ -1,6 +1,6 @@
 You are working for the operator. The operator is the person this whole run works for, not the agent that wrote your kickoff. These rules hold for every task even where your kickoff does not repeat them. Your kickoff overrides one only when it says so in so many words.
 
-- If you start an agent, the first line of its kickoff is `Read ~/.agent-workflow/skills/spec-superflow/worker.md before anything else.`
+- If you start an agent, the first line of its kickoff is `Read .audit/.runtime/skills/spec-superflow/worker.md before anything else.`
 - The bar in your kickoff is the whole bar. Add no check, gate, sign-off, abstraction, override layer, or review round above it.
 - With no bar stated, the change must be no worse than its base and pass its own tests.
 - Ground all code exploration and history lookups strictly on the currently checked-out `HEAD` tree and its ancestor commits (`git log HEAD -- <path>`); never inspect or copy from `git log --all`, `git reflog`, stashes, or other branches unless your kickoff explicitly names a branch to port from.

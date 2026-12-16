@@ -94,6 +94,37 @@ function resolveProjectSlug(repoDir) {
   return `${name}-${hash}`;
 }
 
+function resolveWorkspaceMirrorRegistryPath(repoDir) {
+  try {
+    const top = execSync("git rev-parse --show-toplevel", {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!top) return "";
+    return path.join(fs.realpathSync(top), ".audit", ".runtime", "component_registry.json");
+  } catch {
+    return "";
+  }
+}
+
+function syncWorkspaceRegistryBidirectional(externalRegistryPath, workspaceRegistryPath) {
+  if (!externalRegistryPath || !workspaceRegistryPath) return;
+  try {
+    const extExists = fs.existsSync(externalRegistryPath);
+    const wsExists = fs.existsSync(workspaceRegistryPath);
+    if (wsExists && (!extExists || fs.statSync(workspaceRegistryPath).mtimeMs > fs.statSync(externalRegistryPath).mtimeMs + 50)) {
+      // Agent edited `.audit/.runtime/component_registry.json` inside the workspace -> persist to external memory!
+      fs.mkdirSync(path.dirname(externalRegistryPath), { recursive: true });
+      fs.copyFileSync(workspaceRegistryPath, externalRegistryPath);
+    } else if (extExists && (!wsExists || fs.statSync(externalRegistryPath).mtimeMs > fs.statSync(workspaceRegistryPath).mtimeMs + 50)) {
+      // Mirror external memory registry into workspace `.audit/.runtime/component_registry.json` for zero-popup reading/editing
+      fs.mkdirSync(path.dirname(workspaceRegistryPath), { recursive: true });
+      fs.copyFileSync(externalRegistryPath, workspaceRegistryPath);
+    }
+  } catch {}
+}
+
 function resolveDefaultRegistryPath(repoDir) {
   const wfHome = process.env.AGENT_WORKFLOW_HOME
     ? path.resolve(process.env.AGENT_WORKFLOW_HOME)
@@ -701,11 +732,17 @@ function buildProbeSummary(root, { matchedComponents = [], figmaComponentCandida
     screen_name: root.name,
     note: "Denoised semantic outline for Step 1/2 codebase probing & architecture (0 coordinates/styles). Read framelink.json & math_hints.json only in Step 3 UI implementation.",
     component_registry_exists: registryExists,
+    ...(workspaceRegistryPath ? { workspace_registry_path: workspaceRegistryPath } : {}),
     component_registry_path: registryPath,
     matched_repo_components: [...matchedByCode.values()],
     unmatched_figma_candidates: unmatchedCandidates,
     structure_outline: rootSummary ? rootSummary.children || [rootSummary] : [],
   };
+}
+
+const workspaceRegistryPath = resolveWorkspaceMirrorRegistryPath(repoDir);
+if (!isDiscoverMode && !isSiblingCheckMode && workspaceRegistryPath && registryPath === resolveDefaultRegistryPath(repoDir)) {
+  syncWorkspaceRegistryBidirectional(registryPath, workspaceRegistryPath);
 }
 
 async function main() {
@@ -726,15 +763,14 @@ async function main() {
     );
 
     const hintsPath = path.join(outDir, "math_hints.json");
-    if (fs.existsSync(hintsPath)) {
-      const hints = JSON.parse(fs.readFileSync(hintsPath, "utf8"));
-      hints.component_registry_path = registryPath;
-      hints.component_registry_exists = registryExists;
-      hints.component_thresholds = resolvedThresholds;
-      hints.matched_components = matchedComponents;
-      hints.figma_component_candidates = figmaComponentCandidates;
-      fs.writeFileSync(hintsPath, JSON.stringify(hints, null, 2));
-    }
+    const hints = fs.existsSync(hintsPath) ? JSON.parse(fs.readFileSync(hintsPath, "utf8")) : {};
+    hints.component_registry_path = registryPath;
+    if (workspaceRegistryPath) hints.workspace_registry_path = workspaceRegistryPath;
+    hints.component_registry_exists = registryExists;
+    hints.component_thresholds = resolvedThresholds;
+    hints.matched_components = matchedComponents;
+    hints.figma_component_candidates = figmaComponentCandidates;
+    fs.writeFileSync(hintsPath, JSON.stringify(hints, null, 2));
     const manifestPath = path.join(outDir, "assets_manifest.json");
     if (fs.existsSync(manifestPath)) {
       const mf = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
@@ -762,6 +798,7 @@ async function main() {
           ok: true,
           mode: "reapply-registry",
           outDir: path.resolve(outDir),
+          ...(workspaceRegistryPath ? { workspace_registry_path: workspaceRegistryPath } : {}),
           component_registry_path: registryPath,
           component_registry_exists: registryExists,
           matched_count: matchedComponents.length,
@@ -1029,6 +1066,7 @@ async function main() {
         viewport_dp: [rb.width, rb.height],
         viewport_bg_color: viewportBgColor,
         component_registry_path: registryPath,
+        ...(workspaceRegistryPath ? { workspace_registry_path: workspaceRegistryPath } : {}),
         component_registry_exists: registryExists,
         component_thresholds: resolvedThresholds,
         matched_components: matchedComponents,

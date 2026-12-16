@@ -101,6 +101,14 @@ export async function runFinalDiffAudit({ repo, base = "", committedOnly = false
   const hardFailures = [];
   const legacyDeletionWarnings = [];
 
+  for (const d of diffNames) {
+    if (/^\.audit\//.test(d)) {
+      hardFailures.push(
+        `[Repo Pollution Forbidden] Internal workflow file '${d}' under '.audit/' was staged or committed. Unstage it ('git rm --cached -r .audit'); '.audit/' belongs strictly in '.git/info/exclude'.`
+      );
+    }
+  }
+
   // 1. Check leaked AI workflow state/scratch artifacts placed outside `.audit/`
   //    (never block a developer's own untracked `.md` notes or legitimate documentation changes)
   for (const u of untracked) {

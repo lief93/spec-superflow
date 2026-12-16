@@ -24,7 +24,7 @@ Whenever the developer states or corrects a durable project convention — even 
 
 1. **`block-write`** — File is generated/synced by a script or owned externally (e.g., Confluence-managed `strings.xml`, generated protobuf/GraphQL schemas):
    ```bash
-   node ~/.agent-workflow/scripts/memory-engine.mjs --mode=remember \
+   node .audit/.runtime/scripts/memory-engine.mjs --mode=remember \
      --repo . \
      --scope project \
      --id "strings-confluence-sync" \
@@ -38,7 +38,7 @@ Whenever the developer states or corrects a durable project convention — even 
 
 2. **`require-companion`** — Modifying certain paths requires updating companion tests/docs before completion or PR creation:
    ```bash
-   node ~/.agent-workflow/scripts/memory-engine.mjs --mode=remember \
+   node .audit/.runtime/scripts/memory-engine.mjs --mode=remember \
      --repo . \
      --scope project \
      --id "compose-screen-ui-test" \
@@ -53,7 +53,7 @@ Whenever the developer states or corrects a durable project convention — even 
 
 3. **`advise`** (default) — Coding norms, UI design-system tokens, architecture or directory conventions injected at 0-token distance whenever matching files are read or edited:
    ```bash
-   node ~/.agent-workflow/scripts/memory-engine.mjs --mode=remember \
+   node .audit/.runtime/scripts/memory-engine.mjs --mode=remember \
      --repo . \
      --scope project \
      --id "compose-theme-tokens" \
@@ -66,5 +66,5 @@ Whenever the developer states or corrects a durable project convention — even 
 
 ### Team-Wide Sharing (`--scope team`) & Management
 - Pass `--scope team` to share rules across teammates via `$AGENT_TEAM_MEMORY_DIR`.
-- List active merged rules: `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=list --repo .`
-- Forget an obsolete rule: `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=forget --repo . --id "<rule-id>"`
+- List active merged rules: `node .audit/.runtime/scripts/memory-engine.mjs --mode=list --repo .`
+- Forget an obsolete rule: `node .audit/.runtime/scripts/memory-engine.mjs --mode=forget --repo . --id "<rule-id>"`

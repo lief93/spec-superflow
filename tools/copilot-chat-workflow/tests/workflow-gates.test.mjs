@@ -46,6 +46,7 @@ import {
   runSingleFileRepoLinter,
   markBugRedRequiredIfBugPrompt,
   recordBugRedTestResult,
+  syncWorkspaceRuntime,
 } from "../scripts/memory-engine.mjs";
 import {
   initFeatureList,
@@ -3091,6 +3092,172 @@ test("18. watch-pr polls GHE StatusContext & CheckRuns with GITHUB_TOKEN alone, 
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("19. Workspace-Internal .audit/.runtime Real-File Mirror (Zero Out-of-Workspace Prompts & Zero Repo Pollution)", async () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-runtime-mirror-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+
+  try {
+    execSync("git remote add origin https://ghe.corp.internal/mobile/wealth-app.git", {
+      cwd: repo,
+      stdio: "ignore",
+    });
+    fs.writeFileSync(path.join(repo, "App.kt"), "class App\n");
+    execSync('git add App.kt && git commit -m "initial"', { cwd: repo, stdio: "ignore" });
+    const repoReal = fs.realpathSync(repo);
+
+    // Populate AGENT_WORKFLOW_HOME with scripts/, skills/, a symlinked doc, and a heavy node_modules/ folder
+    const srcScripts = path.resolve(__dirname, "../scripts");
+    const srcSkills = path.resolve(__dirname, "../skills");
+    const srcFigmaSkill = path.resolve(__dirname, "../../../skills/figma-to-ui");
+    fs.cpSync(srcScripts, path.join(wfHome, "scripts"), { recursive: true });
+    fs.cpSync(srcSkills, path.join(wfHome, "skills"), { recursive: true });
+    fs.cpSync(srcFigmaSkill, path.join(wfHome, "skills", "sf-figma"), {
+      recursive: true,
+      filter: (p) => !p.includes(`${path.sep}node_modules`),
+    });
+    // Add a fake heavy node_modules inside wfHome/skills/sf-figma/node_modules (must NOT be copied into workspace!)
+    fs.mkdirSync(path.join(wfHome, "skills", "sf-figma", "node_modules", "fake-heavy-pkg"), { recursive: true });
+    fs.writeFileSync(
+      path.join(wfHome, "skills", "sf-figma", "node_modules", "fake-heavy-pkg", "index.js"),
+      "module.exports = {};\n"
+    );
+    // Replace one skill file in wfHome with a symlink to an external file -> workspace mirror MUST materialize a real physical file!
+    const extTarget = path.join(wfHome, "external-worker-target.md");
+    fs.copyFileSync(path.join(srcSkills, "spec-superflow", "worker.md"), extTarget);
+    fs.unlinkSync(path.join(wfHome, "skills", "spec-superflow", "worker.md"));
+    fs.symlinkSync(extTarget, path.join(wfHome, "skills", "spec-superflow", "worker.md"));
+
+    process.env.AGENT_WORKFLOW_HOME = wfHome;
+
+    // 1. SessionStart / recallSession materializes real files inside <repo>/.audit/.runtime, skips node_modules, and keeps git status clean!
+    const session = recallSession({ repo });
+    assert.match(session.context, /node \.audit\/\.runtime\/scripts\/memory-engine\.mjs/);
+
+    const mirroredJira = path.join(repo, ".audit", ".runtime", "scripts", "jira-fetch.mjs");
+    const mirroredWorker = path.join(repo, ".audit", ".runtime", "skills", "spec-superflow", "worker.md");
+    const mirroredFigmaFetch = path.join(repo, ".audit", ".runtime", "skills", "sf-figma", "scripts", "figma_fetch.mjs");
+    for (const p of [mirroredJira, mirroredWorker, mirroredFigmaFetch]) {
+      assert.ok(fs.existsSync(p), `Expected mirrored file to exist: ${p}`);
+      assert.equal(fs.lstatSync(p).isSymbolicLink(), false, `Mirrored file must be a real physical file, not symlink: ${p}`);
+      assert.ok(
+        fs.realpathSync(p).startsWith(repoReal + path.sep),
+        `fs.realpathSync(${p}) must stay strictly inside workspace root ${repoReal}`
+      );
+    }
+    assert.equal(
+      fs.existsSync(path.join(repo, ".audit", ".runtime", "skills", "sf-figma", "node_modules")),
+      false,
+      "node_modules must NEVER be copied into .audit/.runtime"
+    );
+    const excludeContent = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
+    assert.match(excludeContent, /^\.audit\/$/m);
+    assert.equal(
+      execSync("git status --porcelain", { cwd: repo, encoding: "utf8" }).trim(),
+      "",
+      "git status must stay 100% clean with zero untracked files or .gitignore edits"
+    );
+
+    // 2. Running workspace-mirrored scripts directly via `node .audit/.runtime/scripts/...` works end-to-end
+    const jiraRun = spawnSync(
+      process.execPath,
+      [".audit/.runtime/scripts/jira-fetch.mjs", "--repo", ".", "--issue", "PAY-901", "--base", "main"],
+      {
+        cwd: repo,
+        env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome },
+        encoding: "utf8",
+      }
+    );
+    assert.equal(jiraRun.status, 0, jiraRun.stderr);
+    assert.ok(fs.existsSync(path.join(repo, ".audit", "PAY-901", "jira-context.json")));
+
+    // 3. Writing component_registry.json inside workspace `.audit/.runtime/component_registry.json` + `--reapply-registry` syncs externally
+    const figmaOutDir = path.join(repo, ".audit", "PAY-901", "figma-1-2");
+    fs.mkdirSync(figmaOutDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(figmaOutDir, "raw_v1.json"),
+      JSON.stringify({
+        id: "1:2",
+        name: "TopupPopupScreen",
+        type: "FRAME",
+        absoluteBoundingBox: { x: 0, y: 0, width: 375, height: 812 },
+        children: [
+          {
+            id: "1:3",
+            name: "PrimaryButton",
+            type: "INSTANCE",
+            componentId: "comp:btn:1",
+            absoluteBoundingBox: { x: 24, y: 700, width: 327, height: 48 },
+            children: [],
+          },
+        ],
+      })
+    );
+    fs.writeFileSync(path.join(figmaOutDir, "framelink.json"), JSON.stringify({ nodes: [] }));
+
+    const workspaceRegistryPath = path.join(repo, ".audit", ".runtime", "component_registry.json");
+    fs.writeFileSync(
+      workspaceRegistryPath,
+      JSON.stringify(
+        {
+          version: 1,
+          components: [
+            {
+              id: "primary-btn",
+              tier: "atomic",
+              code_component: "PrimaryButton",
+              import_path: "com.wealth.ui.PrimaryButton",
+              figma_component_ids: ["comp:btn:1"],
+            },
+          ],
+        },
+        null,
+        2
+      )
+    );
+
+    const reapplyRun = spawnSync(
+      process.execPath,
+      [".audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs", "--reapply-registry", figmaOutDir, "--repo", repo],
+      {
+        cwd: repo,
+        env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome },
+        encoding: "utf8",
+      }
+    );
+    assert.equal(reapplyRun.status, 0, reapplyRun.stderr);
+    const mathHints = JSON.parse(fs.readFileSync(path.join(figmaOutDir, "math_hints.json"), "utf8"));
+    assert.equal(fs.realpathSync(mathHints.workspace_registry_path), fs.realpathSync(workspaceRegistryPath));
+    assert.equal(mathHints.matched_components.length, 1);
+    assert.ok(
+      fs.existsSync(mathHints.component_registry_path),
+      "External persistent component_registry.json must be synced automatically from workspace mirror"
+    );
+    const syncedExternal = JSON.parse(fs.readFileSync(mathHints.component_registry_path, "utf8"));
+    assert.equal(syncedExternal.components[0].code_component, "PrimaryButton");
+
+    // 4. Force-staging any `.audit/` file (`git add -f .audit/...`) is hard-blocked by final-diff-audit & pre-commit gate!
+    execSync("git add -f .audit/state.json", { cwd: repo, stdio: "ignore" });
+    const auditBlocked = await runFinalDiffAudit({ repo, base: "main" });
+    assert.equal(auditBlocked.ok, false);
+    assert.ok(
+      auditBlocked.hardFailures.some((f) => f.includes("[Repo Pollution Forbidden]") && f.includes(".audit/state.json")),
+      `Expected .audit/ pollution block, got: ${JSON.stringify(auditBlocked.hardFailures)}`
+    );
+    const preCommitBlocked = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "accidental force add"',
+    });
+    assert.equal(preCommitBlocked.blocked, true);
+    assert.match(preCommitBlocked.reason, /\[Repo Pollution Forbidden\]/);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(wfHome, { recursive: true, force: true });
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });

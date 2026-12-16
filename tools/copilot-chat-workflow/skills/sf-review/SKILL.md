@@ -16,21 +16,21 @@ Both axes run as **parallel read-only sub-agents** (`explore` / `readonly: true`
 
 ### 1. Pin the fixed point & run static diff pre-check
 
-Resolve `<fixed-point>` from the user's request, or `state.baseBranch` (`origin/<baseBranch>` if present, else `<baseBranch>`) from `node ~/.agent-workflow/scripts/feature-list.mjs --mode=show --repo .` (defaulting to `main` only when unset). Confirm `<fixed-point>` resolves (`git rev-parse <fixed-point>`) and capture:
+Resolve `<fixed-point>` from the user's request, or `state.baseBranch` (`origin/<baseBranch>` if present, else `<baseBranch>`) from `node .audit/.runtime/scripts/feature-list.mjs --mode=show --repo .` (defaulting to `main` only when unset). Confirm `<fixed-point>` resolves (`git rev-parse <fixed-point>`) and capture:
 - `git diff <fixed-point>...HEAD` (plus `git diff` only if task edits are still uncommitted; when all task changes are committed and remaining unstaged edits are verified local-only developer configs excluded from the PR, inspect strictly `<fixed-point>...HEAD` and pass `--committed-only` to `final-diff-audit.mjs` and `feature-list.mjs --mode=review`) and `git log <fixed-point>..HEAD --oneline`
-- `node ~/.agent-workflow/scripts/final-diff-audit.mjs --repo . --base <fixed-point> [--committed-only]`
+- `node .audit/.runtime/scripts/final-diff-audit.mjs --repo . --base <fixed-point> [--committed-only]`
 
 ### 2. Identify the Spec source (Originating Ticket / Prompt is the Sole Authority)
 
 Look for the originating spec in this order:
-1. Active external workflow run: `node ~/.agent-workflow/scripts/feature-list.mjs --mode=show --repo .` — **the raw `jiraContext` (summary, description, and chronological comments) plus the user's prompt and linked external specs are the sole authoritative Spec.** `feature_list.json` (`#1..#N`) is strictly an execution progress tracker derived from that spec; self-authored `feature_list.json` steps **never** authorize or require extra technical behavior absent from the originating ticket/prompt.
+1. Active external workflow run: `node .audit/.runtime/scripts/feature-list.mjs --mode=show --repo .` — **the raw `jiraContext` (summary, description, and chronological comments) plus the user's prompt and linked external specs are the sole authoritative Spec.** `feature_list.json` (`#1..#N`) is strictly an execution progress tracker derived from that spec; self-authored `feature_list.json` steps **never** authorize or require extra technical behavior absent from the originating ticket/prompt.
 2. A ticket/spec path or text passed by the user, or issue references in commit messages.
 3. Any spec document referenced by the user. If none exists in a standalone ad-hoc review, ask the user or skip the Spec axis and note "no spec available".
 
 ### 3. Identify the Standards sources (Two Strict Tiers: Hard Violations vs. Smell Judgment Notes)
 
 #### Tier A — Hard Violations (Any Breach = `## Standards Verdict: FAIL`)
-1. **Recorded Project Memory & Documented Repo Standards:** `node ~/.agent-workflow/scripts/memory-engine.mjs --mode=recall-session --repo .` plus any documented standards file in the repository (`CONTRIBUTING.md`, `CODING_STANDARDS.md` if present).
+1. **Recorded Project Memory & Documented Repo Standards:** `node .audit/.runtime/scripts/memory-engine.mjs --mode=recall-session --repo .` plus any documented standards file in the repository (`CONTRIBUTING.md`, `CODING_STANDARDS.md` if present).
 2. **Established Local Repository Conventions (`HEAD`-relative sibling truth):** For every directory/layer touched by `git diff` (UI, state/domain, data/mock/config, dependency manifests, and test suites), inspect `git log --no-merges -n 10 --format="%h %cs %s" --stat -- <touched-dir>` and read 1–2 real existing sibling files on `<fixed-point>`. Established conventions consistently followed by existing sibling files in this repository are **binding standards, never optional suggestions**—bypassing, wrapping around, or introducing a parallel mechanism alongside the repository's unified mechanisms (whether for resources, styling/design system, state, DI, data/mock loading, or tests) is a **Hard Violation (`FAIL`)**, regardless of whether runtime or visual checks pass. Conversely, where local repo precedent endorses a pattern, it always overrides generic outside preferences.
 3. **Seam, Boundary & Test Authenticity Invariants:**
    - **Zero Constructor & Test-Seam Pollution:** Any failure from `final-diff-audit.mjs`, or exposing an internal helper, mapper, clock, dispatcher, lambda, or flag on an existing production constructor solely for unit-test mocking → `FAIL`.
@@ -53,7 +53,7 @@ On top of Tier A, carry the Fowler smell baseline (_Refactoring_, ch.3) below. *
 
 ### 4. Spawn both read-only sub-agents in parallel
 
-Send a single turn spawning **two parallel read-only sub-agents** (`explore` / `readonly: true`). **Open each sub-agent's kickoff with `Read ~/.agent-workflow/skills/sf-review/SKILL.md in full before anything else.`** (since fresh sub-agents do not inherit loaded skills unless they read the file directly):
+Send a single turn spawning **two parallel read-only sub-agents** (`explore` / `readonly: true`). **Open each sub-agent's kickoff with `Read .audit/.runtime/skills/sf-review/SKILL.md in full before anything else.`** (since fresh sub-agents do not inherit loaded skills unless they read the file directly):
 
 #### Spec Sub-Agent Brief
 - Inspect `git diff <fixed-point>...HEAD` (and working tree diff), `final-diff-audit.mjs` output (`legacyDeletionWarnings`), and `feature-list.mjs --mode=show --repo .` (or user spec).
@@ -63,7 +63,7 @@ Send a single turn spawning **two parallel read-only sub-agents** (`explore` / `
   3. **(c) Wrong implementation & Chesterton's Fence (`FAIL`):** Requirements the spec asked for that look implemented but behave wrongly, plus any unrequested deletion of **out-of-scope** legacy null checks, `try/catch`, fallback guards, or legacy comments, reformatting untouched code, or breaking callers unnecessarily (whereas cleanly removing **in-scope** dead branches/comments superseded by the ticket's new logic after checking `sf-why` is valid `Subtract Before You Add`).
 - If an active `feature_list.json` run exists (`feature-list.mjs --mode=show` returned `ok: true`), execute the binding signoff command before returning (which automatically revokes `"passes": false` on any `--failed-indices`):
   ```bash
-  node ~/.agent-workflow/scripts/feature-list.mjs --mode=review --repo . --reviewer spec --verdict PASS|FAIL [--failed-indices 1,3] --summary "<1-line reason>"
+  node .audit/.runtime/scripts/feature-list.mjs --mode=review --repo . --reviewer spec --verdict PASS|FAIL [--failed-indices 1,3] --summary "<1-line reason>"
   ```
 - Output (`<= 300` words) starting with `## Spec Verdict: PASS` or `## Spec Verdict: FAIL`, item verdicts, and exact `file:line` fix/rollback instructions.
 
@@ -72,7 +72,7 @@ Send a single turn spawning **two parallel read-only sub-agents** (`explore` / `
 - Audit against **Step 3** above: any **Tier A** breach (recorded memory/standards, established sibling-file repository conventions & mechanisms, or seam/boundary/test authenticity) is a **Hard Violation** requiring `verdict: FAIL`; **Tier B** Fowler smells are reported only as non-blocking **Judgment Notes** (suppressed whenever Tier A repo precedent endorses the pattern).
 - If an active `feature_list.json` run exists, execute the binding signoff command before returning:
   ```bash
-  node ~/.agent-workflow/scripts/feature-list.mjs --mode=review --repo . --reviewer standards --verdict PASS|FAIL --summary "<1-line reason>"
+  node .audit/.runtime/scripts/feature-list.mjs --mode=review --repo . --reviewer standards --verdict PASS|FAIL --summary "<1-line reason>"
   ```
 - Output (`<= 350` words) starting with `## Standards Verdict: PASS` or `## Standards Verdict: FAIL`, separating **Hard Violations** (Tier A — must fix before PR, citing `file:line` + repo precedent) from non-blocking **Judgment Notes** (Tier B baseline smells only).
 

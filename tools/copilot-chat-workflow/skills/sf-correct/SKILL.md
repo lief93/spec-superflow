@@ -11,7 +11,7 @@ Assume every contributor is a fresh agent that sees only the two files it opened
 
 ## 1. Find Recurring Mistake Classes
 
-Read recent fixup commits, reverts, PR review threads, `sf-memory` project entries (`memory-engine.mjs --mode=recall-session --repo <repoRoot>`), and comments explaining workarounds. Group mistakes into classes—a class qualifies once it has occurred **twice** (or when the user explicitly invokes `sf-correct` on a mistake).
+Read recent fixup commits, reverts, PR review threads, `sf-memory` project entries (`node .audit/.runtime/scripts/memory-engine.mjs --mode=recall-session --repo <repoRoot>`), and comments explaining workarounds. Group mistakes into classes—a class qualifies once it has occurred **twice** (or when the user explicitly invokes `sf-correct` on a mistake).
 
 ## 2. Fix Each Class at the Highest Level That Works
 
@@ -20,7 +20,7 @@ Always try level 1 first and fall down to lower levels only when a higher level 
 1. **Eliminate it with architecture:** Give each piece of state one owner and each task one supported entry point. Restrict visibility (`internal`, `private`, package-private, module exports) so the wrong import or raw helper fails to compile. Replace hand-synced lists with one source of truth. Delete superseded patterns or dead code that a future agent would copy as precedent.
 2. **Enforce it with types or a lint/CI rule whose error message names the fix:** Make the bad state unrepresentable in types. If bad code still compiles (e.g. calling raw `stringResource(...)` instead of `getRawString(StringKeys.xxx)` or hardcoding raw dp/hex values instead of design tokens), add or extend a repository lint / Detekt / SwiftLint / ESLint / CI check **whose failure message names the exact file, type, or function to use instead**. When legacy occurrences already exist, fail only on newly added lines/usages so legacy files aren't broken out of scope.
 3. **Test the behavior:** Add or tighten an architectural/behavioral test that fails when the invariant breaks and keeps passing when unrelated internals change.
-4. **Write `sf-memory` prose last—only for pure judgment calls:** Nothing fails at compile time when an agent skims prose. Use `memory-engine.mjs --mode=remember` strictly for conventions that levels 1–3 cannot enforce statically, and **prune an existing `sf-memory` prose rule once levels 1–3 make its mistake impossible**.
+4. **Write `sf-memory` prose last—only for pure judgment calls:** Nothing fails at compile time when an agent skims prose. Use `node .audit/.runtime/scripts/memory-engine.mjs --mode=remember` strictly for conventions that levels 1–3 cannot enforce statically, and **prune an existing `sf-memory` prose rule once levels 1–3 make its mistake impossible**.
 
 ## 3. Fix and Prove
 
