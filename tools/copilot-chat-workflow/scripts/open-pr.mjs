@@ -586,14 +586,23 @@ export function buildStructuredPrBody({
     sections.push(shotLines.join("\n"));
   }
 
-  // 4. Requirement Acceptance Criteria Checklist (1:1 from feature_list.json, zero internal process boilerplate)
+  // 4. Requirement Acceptance Criteria & Plain-Language Test Scenarios Checklist (from feature_list.json)
   const hasChecklistSection = /^##\s+Checklist\b/im.test(trimmedRaw) || /- \[[ xX]\]\s+/.test(trimmedRaw);
   if (!hasChecklistSection && Array.isArray(featureList) && featureList.length > 0) {
     const checkLines = ["## Checklist"];
+    const norm = (s) => String(s || "").trim().toLowerCase().replace(/[.!?:;]+$/, "");
     for (const item of featureList) {
       const mark = item.passes ? "x" : " ";
       const cat = item.category ? `**[${item.category}]** ` : "";
-      checkLines.push(`- [${mark}] ${cat}${item.description}`);
+      const desc = String(item.description || "").trim();
+      checkLines.push(`- [${mark}] ${cat}${desc}`);
+      const steps = Array.isArray(item.steps)
+        ? item.steps.map((s) => String(s || "").trim()).filter(Boolean)
+        : [];
+      if (steps.length === 1 && norm(steps[0]) === norm(desc)) continue;
+      for (const step of steps) {
+        checkLines.push(`  - ${step}`);
+      }
     }
     sections.push(checkLines.join("\n"));
   }

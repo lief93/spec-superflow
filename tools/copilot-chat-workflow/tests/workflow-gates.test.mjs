@@ -432,11 +432,19 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
           {
             category: "ui",
             description: "Render updated Profile Header card matching Figma spec",
-            steps: ["Verify avatar, title, and action button spacing"],
+            steps: [
+              "Open Profile while loading -> shows loading state; tapping Retry on error reloads profile",
+              "Loaded account -> displays avatar, full name, and Edit button spacing matching design",
+            ],
+          },
+          {
+            category: "logic",
+            description: "Tap Edit Profile opens the Edit Profile screen",
+            steps: ["Tap Edit Profile opens the Edit Profile screen."],
           },
         ],
       });
-      markFeaturePassed({ repo, issueKey: "PROJ-909", indices: [1] });
+      markFeaturePassed({ repo, issueKey: "PROJ-909", indices: [1, 2] });
       recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "spec", verdict: "PASS", summary: "All steps met", base: "main" });
       recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "standards", verdict: "PASS", summary: "Clean idioms", base: "main" });
 
@@ -490,6 +498,10 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       assert.match(richPr.body, /blob\/pr-assets\/feat-proj-909\/02-02-ui-rendered\.png\?raw=true/);
       assert.match(richPr.body, /## Checklist/);
       assert.match(richPr.body, /- \[x\] \*\*\[ui\]\*\* Render updated Profile Header card matching Figma spec/);
+      assert.match(richPr.body, /\n  - Open Profile while loading -> shows loading state/);
+      assert.match(richPr.body, /\n  - Loaded account -> displays avatar, full name, and Edit button spacing matching design/);
+      assert.match(richPr.body, /- \[x\] \*\*\[logic\]\*\* Tap Edit Profile opens the Edit Profile screen/);
+      assert.doesNotMatch(richPr.body, /\n  - Tap Edit Profile opens the Edit Profile screen/);
       assert.doesNotMatch(richPr.body, /Dual-axis blind review passed|golden-reference/i);
 
       // 4. Auto-discover snapshots from repository's existing `snapshots/` directory (while ignoring `res/drawable/*.png`
