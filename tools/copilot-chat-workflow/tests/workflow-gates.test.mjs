@@ -27,6 +27,11 @@ import {
   stageScreenshotsToOrphanBranch,
 } from "../scripts/open-pr.mjs";
 import {
+  watchPullRequest,
+  resolveJenkinsBuildBaseCandidates,
+  parseArgs as parseWatchPrArgs,
+} from "../scripts/watch-pr.mjs";
+import {
   MAX_INDEX_LINES,
   MAX_INDEX_BYTES,
   rememberMemory,
@@ -2750,5 +2755,305 @@ test("17. Visual & Component Gate Adversarial Confusion Matrix (6 Positive Desig
     assert.match(neg7.stdout, /\[FAIL\]\[NonText\] Tile\(/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("18. watch-pr polls GHE StatusContext & CheckRuns with GITHUB_TOKEN alone, enriches Jenkins logs when JENKINS_TOKEN is set, and enforces pstack triage order", async () => {
+  const repo = makeTempGitRepo();
+  execSync("git remote add origin https://ghe.corp.internal/mobile/android-app.git", { cwd: repo, stdio: "ignore" });
+  fs.writeFileSync(path.join(repo, "App.kt"), "class App\n");
+  commitWithDate(repo, "init main", "2026-12-01T10:00:00Z");
+  execSync("git checkout -b feat/proj-777", { cwd: repo, stdio: "ignore" });
+  fs.writeFileSync(path.join(repo, "App.kt"), "class App { fun run() = 1 }\n");
+  commitWithDate(repo, "feat: add run()", "2026-12-01T10:05:00Z");
+
+  // Record `lastOpenedPr` in `.audit/state.json` just as `open-pr.mjs` does
+  const runRoot = computeWorkspaceRunRoot(repo);
+  fs.mkdirSync(runRoot, { recursive: true });
+  fs.writeFileSync(
+    path.join(runRoot, "state.json"),
+    JSON.stringify(
+      {
+        activeIssueKey: "PROJ-777",
+        baseBranch: "main",
+        lastOpenedPr: {
+          host: "ghe.corp.internal",
+          owner: "mobile",
+          repo: "android-app",
+          number: 42,
+          headBranch: "feat/proj-777",
+          baseBranch: "main",
+        },
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+
+  let pollPhase = "no-checks-yet";
+  let prMergeable = true;
+  let prMergeState = "blocked";
+  let unresolvedThread = false;
+  let jenkinsAuthSeen = "";
+
+  let mockOrigin = "";
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, mockOrigin);
+
+    // Mock Jenkins `/consoleText` endpoint (handles normalized Blue Ocean URL!)
+    if (u.pathname === "/job/Mobile/job/android-app/job/PR-42/7/consoleText") {
+      jenkinsAuthSeen = req.headers.authorization || "";
+      if (!jenkinsAuthSeen.startsWith("Basic ")) {
+        res.writeHead(401, { "Content-Type": "text/plain" });
+        res.end("Unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(
+        [
+          "Started by GitHub push",
+          "\x1B[31m> Task :app:compileDebugKotlin FAILED\x1B[0m",
+          "e: file:///workspace/app/src/main/java/App.kt:12:5 Unresolved reference: missingToken",
+          "FAILURE: Build failed with an exception.",
+          "* What went wrong:",
+          "Execution failed for task ':app:compileDebugKotlin'.",
+          "BUILD FAILED in 42s",
+        ].join("\n")
+      );
+      return;
+    }
+
+    // Mock GHE REST `/api/v3/repos/mobile/android-app/pulls/42`
+    if (u.pathname === "/api/v3/repos/mobile/android-app/pulls/42") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          number: 42,
+          state: "open",
+          merged: false,
+          merged_at: null,
+          draft: false,
+          mergeable: prMergeable,
+          mergeable_state: prMergeState,
+          html_url: "https://ghe.corp.internal/mobile/android-app/pull/42",
+          head: { sha: "deadbeef1234567", ref: "feat/proj-777" },
+          base: { ref: "main" },
+          user: { login: "dev-alice" },
+        })
+      );
+      return;
+    }
+
+    // Mock GHE GraphQL `/api/graphql`
+    if (u.pathname === "/api/graphql" && req.method === "POST") {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const payload = JSON.parse(body || "{}");
+        if (String(payload.query || "").includes("ReviewThreads")) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    reviewDecision: "REVIEW_REQUIRED",
+                    reviewThreads: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: unresolvedThread
+                        ? [
+                            {
+                              id: "PRRT_kwDO123",
+                              isResolved: false,
+                              comments: {
+                                nodes: [
+                                  {
+                                    databaseId: 991,
+                                    body: "CURSOR_AUTOMATION_ID: run-1\nNull pointer when list is empty",
+                                    createdAt: "2026-12-01T10:06:00Z",
+                                    path: "src/App.kt",
+                                    line: 12,
+                                    author: { login: "cursor" },
+                                  },
+                                ],
+                              },
+                            },
+                          ]
+                        : [],
+                    },
+                  },
+                },
+              },
+            })
+          );
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [] } } } } }));
+      });
+      return;
+    }
+
+    // Mock GHE Commit Statuses (Jenkins webhook StatusContext!)
+    if (u.pathname === "/api/v3/repos/mobile/android-app/commits/deadbeef1234567/status") {
+      let statuses = [];
+      let state = "pending";
+      const blueOceanUrl = `${mockOrigin}/blue/organizations/jenkins/Mobile%2Fandroid-app/detail/PR-42/7/pipeline`;
+      if (pollPhase === "no-checks-yet") {
+        statuses = [];
+        state = "pending";
+        // Next poll simulates Jenkins registering its pending build
+        pollPhase = "pending";
+      } else if (pollPhase === "pending") {
+        statuses = [
+          {
+            context: "continuous-integration/jenkins/pr-merge",
+            state: "pending",
+            description: "Build #7 is running",
+            target_url: blueOceanUrl,
+          },
+          {
+            context: "Code Review Gate",
+            state: "pending",
+            description: "Waiting for review approval",
+            target_url: "",
+          },
+        ];
+        state = "pending";
+        pollPhase = "failing";
+      } else if (pollPhase === "failing") {
+        statuses = [
+          {
+            context: "continuous-integration/jenkins/pr-merge",
+            state: "failure",
+            description: "Build #7 failed",
+            target_url: blueOceanUrl,
+          },
+        ];
+        state = "failure";
+      } else if (pollPhase === "green") {
+        statuses = [
+          {
+            context: "continuous-integration/jenkins/pr-merge",
+            state: "success",
+            description: "Build #8 passed",
+            target_url: blueOceanUrl,
+          },
+          {
+            context: "Code Review Gate",
+            state: "pending",
+            description: "Waiting for owner approval",
+            target_url: "",
+          },
+        ];
+        state = "success";
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ state, statuses }));
+      return;
+    }
+
+    if (u.pathname === "/api/v3/repos/mobile/android-app/commits/deadbeef1234567/check-runs") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ total_count: 0, check_runs: [] }));
+      return;
+    }
+
+    if (u.pathname === "/api/v3/repos/mobile/android-app/issues/42/comments") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify([
+          {
+            id: 501,
+            user: { login: "jenkins-ci-bot", type: "Bot" },
+            created_at: "2026-12-01T10:07:00Z",
+            body: "Jenkins PR Build #7 FAILED on stage `Compile & Unit Test`.",
+          },
+        ])
+      );
+      return;
+    }
+
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  mockOrigin = `http://127.0.0.1:${port}`;
+
+  const prevEnv = {
+    GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    GITHUB_API_URL: process.env.GITHUB_API_URL,
+    GITHUB_GRAPHQL_URL: process.env.GITHUB_GRAPHQL_URL,
+    JENKINS_TOKEN: process.env.JENKINS_TOKEN,
+  };
+
+  try {
+    process.env.GITHUB_TOKEN = "ghe-test-token";
+    process.env.GITHUB_API_URL = `${mockOrigin}/api/v3`;
+    process.env.GITHUB_GRAPHQL_URL = `${mockOrigin}/api/graphql`;
+    delete process.env.JENKINS_TOKEN;
+
+    // Verify Blue Ocean & classic URL normalization
+    const candidates = resolveJenkinsBuildBaseCandidates(
+      `${mockOrigin}/blue/organizations/jenkins/Mobile%2Fandroid-app/detail/PR-42/7/pipeline`
+    );
+    assert.equal(candidates[0], `${mockOrigin}/job/Mobile/job/android-app/job/PR-42/7`);
+
+    // A. GITHUB_TOKEN alone (no JENKINS_TOKEN): waits through initial 0-check webhook grace -> pending -> detects Jenkins failure + PR bot comment!
+    const progressEvents = [];
+    const baseOpts = parseWatchPrArgs(["--repo", repo, "--interval", "0.05", "--timeout", "10", "--no-checks-grace", "2"]);
+    const failVerdict = await watchPullRequest(baseOpts, {
+      emit: (ev) => progressEvents.push(ev),
+    });
+    assert.equal(failVerdict.exitCode, 4);
+    assert.equal(failVerdict.kind, "BLOCKER");
+    assert.equal(failVerdict.blocker.kind, "failing-checks");
+    assert.ok(progressEvents.some((e) => e.kind === "RETRY"), "Should wait during initial 0-check Jenkins registration grace");
+    assert.ok(progressEvents.some((e) => e.kind === "WAITING" && e.reason.pending.length === 1), "Should ignore Code Review Gate in pending count");
+    assert.equal(failVerdict.blocker.ci.failed[0].name, "continuous-integration/jenkins/pr-merge");
+    assert.equal(failVerdict.blocker.ci.failed[0].jenkinsConsoleExcerpt, undefined);
+    assert.match(failVerdict.blocker.recentBotComments[0].bodyExcerpt, /Jenkins PR Build #7 FAILED/);
+
+    // B. With optional JENKINS_TOKEN set: automatically fetches & compacts `/consoleText` error stacktrace (ANSI-stripped)!
+    process.env.JENKINS_TOKEN = "ci-user:secret-api-token";
+    pollPhase = "failing";
+    const enrichedFail = await watchPullRequest(baseOpts);
+    assert.equal(enrichedFail.exitCode, 4);
+    assert.ok(jenkinsAuthSeen.startsWith("Basic "));
+    assert.match(enrichedFail.blocker.ci.failed[0].jenkinsConsoleExcerpt, /Unresolved reference: missingToken/);
+    assert.doesNotMatch(enrichedFail.blocker.ci.failed[0].jenkinsConsoleExcerpt, /\x1B\[/);
+
+    // C. Strict pstack triage priority: Conflicts (exit 2) > Review Threads (exit 3) > Failing Checks (exit 4)
+    unresolvedThread = true;
+    const threadVerdict = await watchPullRequest(baseOpts);
+    assert.equal(threadVerdict.exitCode, 3);
+    assert.equal(threadVerdict.blocker.kind, "review-threads");
+    assert.equal(threadVerdict.blocker.threads[0].isBugbot, true);
+
+    prMergeable = false;
+    prMergeState = "dirty";
+    const conflictVerdict = await watchPullRequest(baseOpts);
+    assert.equal(conflictVerdict.exitCode, 2);
+    assert.equal(conflictVerdict.blocker.kind, "merge-conflicts");
+
+    // D. Once conflict & thread are resolved and Jenkins passes -> READY (exit 0), even while human `REVIEW_REQUIRED` / `Code Review Gate` awaits owner!
+    prMergeable = true;
+    prMergeState = "blocked";
+    unresolvedThread = false;
+    pollPhase = "green";
+    const readyVerdict = await watchPullRequest(baseOpts);
+    assert.equal(readyVerdict.exitCode, 0);
+    assert.equal(readyVerdict.kind, "READY");
+    assert.equal(readyVerdict.scope.pr.context.number, 42);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(repo, { recursive: true, force: true });
   }
 });

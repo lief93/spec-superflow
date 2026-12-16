@@ -49,6 +49,16 @@ export function resolveGitHubApiBase(host) {
   return `https://${host}/api/v3`;
 }
 
+export function resolveGitHubGraphqlUrl(host) {
+  if (process.env.GITHUB_GRAPHQL_URL) return process.env.GITHUB_GRAPHQL_URL.replace(/\/+$/, "");
+  if (process.env.GITHUB_API_URL) {
+    const base = process.env.GITHUB_API_URL.replace(/\/+$/, "");
+    return base.endsWith("/api/v3") ? `${base.slice(0, -7)}/api/graphql` : `${base}/graphql`;
+  }
+  if (!host || host.toLowerCase() === "github.com") return "https://api.github.com/graphql";
+  return `https://${host}/api/graphql`;
+}
+
 function parseArgs(argv) {
   const args = {
     repo: process.cwd(),
@@ -1069,6 +1079,28 @@ export async function publishPullRequest(opts) {
     } else if (ghCliResult?.error) {
       return { ok: false, stage: "GH_PR_CREATE", error: ghCliResult.error };
     }
+  }
+
+  if (prResult?.number && ticketCtx?.runRoot) {
+    try {
+      const statePath = path.join(ticketCtx.runRoot, "state.json");
+      const prev = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : {};
+      const nextState = {
+        ...prev,
+        lastOpenedPr: {
+          host: ghRemote.host,
+          owner: ghRemote.owner,
+          repo: ghRemote.repo,
+          number: prResult.number,
+          url: prResult.url || "",
+          headBranch,
+          baseBranch,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+      fs.mkdirSync(ticketCtx.runRoot, { recursive: true });
+      fs.writeFileSync(statePath, JSON.stringify(nextState, null, 2), "utf8");
+    } catch {}
   }
 
   const queueAdvance =
