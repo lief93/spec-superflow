@@ -3515,6 +3515,64 @@ test("20. Standard Dev-Loop PreToolUse Auto-Approval Matrix (Zero Injection Bypa
       assert.equal(cacheOut.mode, "cache-hit");
       assert.equal(cacheOut.cached, true);
       assert.equal(apiHits, 2, "figma_fetch.mjs cache-hit must make 0 network requests");
+
+      // 4. Multi-Layer Copilot Attribution Defense (`git -C ... commit --trailer`, PostToolUse/commit-tree strip preserving dirty local files, & pushed-commit audit)
+      const preGateTrailer = await evaluatePreCommitGates({
+        repoDir: repo,
+        commandLine:
+          'git -C "." commit -m "feat: add card" --trailer "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"',
+      });
+      assert.equal(preGateTrailer.blocked, true);
+      assert.match(preGateTrailer.reason, /\[AI_ATTRIBUTION_FORBIDDEN\]/);
+
+      // Simulate VS Code SCM / unhooked subagent injecting Copilot trailer & Copilot author across 2 commits while dirty unstaged file exists!
+      fs.writeFileSync(path.join(repo, "gradle.properties"), "nexusToken=keep-me-unstaged\n");
+      execSync("git add gradle.properties && git commit -m \"chore: base props\"", { cwd: repo, stdio: "ignore" });
+      const cleanBaseSha = execSync("git rev-parse HEAD", { cwd: repo, encoding: "utf8" }).trim();
+
+      fs.writeFileSync(path.join(repo, "src/Card1.kt"), "class Card1\n");
+      execSync(
+        'git add src/Card1.kt && git commit -m "feat: card 1\n\nCo-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>"',
+        { cwd: repo, stdio: "ignore" }
+      );
+      fs.writeFileSync(path.join(repo, "src/Card2.kt"), "class Card2\n");
+      execSync(
+        'git add src/Card2.kt && GIT_AUTHOR_NAME="Copilot" GIT_AUTHOR_EMAIL="copilot@github.com" git commit -m "feat: card 2\n\nCo-authored-by: GitHub Copilot <copilot@github.com>"',
+        { cwd: repo, stdio: "ignore" }
+      );
+      // Leave unstaged local developer edit on `gradle.properties`!
+      fs.writeFileSync(path.join(repo, "gradle.properties"), "nexusToken=local-dev-secret-DO-NOT-TOUCH\n");
+
+      const cleanAudit = await runFinalDiffAudit({ repo, base: cleanBaseSha, committedOnly: true });
+      assert.equal(cleanAudit.ok, true, JSON.stringify(cleanAudit.hardFailures));
+      const logBodies = execSync(`git log ${cleanBaseSha}..HEAD --format="%an <%ae> | %cn <%ce> | %B"`, {
+        cwd: repo,
+        encoding: "utf8",
+      });
+      assert.doesNotMatch(logBodies, /copilot/i, `All Copilot trailers & author overrides must be stripped: ${logBodies}`);
+      assert.equal(
+        fs.readFileSync(path.join(repo, "gradle.properties"), "utf8"),
+        "nexusToken=local-dev-secret-DO-NOT-TOUCH\n",
+        "Unstaged local developer file must remain 100% untouched by commit-tree sanitization"
+      );
+
+      // Pushed commit that still carries Copilot trailer (cannot be rewritten safely) -> MUST hard-fail final-diff-audit!
+      const bareRemote = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-bare-attr-"));
+      try {
+        execSync("git init --bare", { cwd: bareRemote, stdio: "ignore" });
+        execSync(`git remote set-url origin "${bareRemote}"`, { cwd: repo, stdio: "ignore" });
+        fs.writeFileSync(path.join(repo, "src/Card3.kt"), "class Card3\n");
+        execSync(
+          'git add src/Card3.kt && git commit -m "feat: pushed with copilot\n\nCo-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>"',
+          { cwd: repo, stdio: "ignore" }
+        );
+        execSync("git push -u origin feat/mip-6927", { cwd: repo, stdio: "ignore" });
+        const pushedAudit = await runFinalDiffAudit({ repo, base: cleanBaseSha, committedOnly: true });
+        assert.equal(pushedAudit.ok, false);
+        assert.ok(pushedAudit.hardFailures.some((f) => f.includes("[AI_ATTRIBUTION_FORBIDDEN]")));
+      } finally {
+        fs.rmSync(bareRemote, { recursive: true, force: true });
+      }
     } finally {
       await new Promise((resolve) => srv.close(resolve));
       if (prevTok === undefined) delete process.env.FIGMA_TOKEN;

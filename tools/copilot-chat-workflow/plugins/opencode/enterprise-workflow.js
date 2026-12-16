@@ -51,9 +51,11 @@ async function loadWorkflowModules() {
       const scriptsDir = resolveScriptsDir();
       const memUrl = pathToFileURL(path.join(scriptsDir, "memory-engine.mjs")).href;
       const hookUrl = pathToFileURL(path.join(scriptsDir, "vscode-hook-runner.mjs")).href;
+      const auditUrl = pathToFileURL(path.join(scriptsDir, "final-diff-audit.mjs")).href;
       const mem = await import(memUrl);
       const hook = await import(hookUrl);
-      return { mem, hook };
+      const audit = await import(auditUrl);
+      return { mem, hook, audit };
     })().catch((err) => {
       cachedModulesPromise = null;
       throw err;
@@ -226,9 +228,13 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const args = input?.args || callArgsCache.get(input?.callID) || {};
         callArgsCache.delete(input?.callID);
 
-        const { mem } = await loadWorkflowModules();
+        const { mem, hook, audit } = await loadWorkflowModules();
         const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
         const repoDir = getRepoDir(targetFile, commandLine);
+
+        if (BASH_TOOL_RE.test(toolName) && commandLine && hook.GIT_COMMIT_COMMAND_RE?.test(commandLine)) {
+          audit.sanitizeUnpushedAiCommits?.(repoDir);
+        }
 
         if (output && typeof output.output === "string" && BASH_TOOL_RE.test(toolName)) {
           output.output = mem.compactBuildOutput(commandLine, output.output);

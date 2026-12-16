@@ -18,10 +18,236 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { isTestFile } from "./file-classify.mjs";
 import { auditDiffAgainstMemory } from "./memory-engine.mjs";
 import { getRecordedBaseBranch } from "./jira-fetch.mjs";
+
+export const AI_COMMIT_TRAILER_LINE_RE =
+  /^\s*(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by)\s*:.*(?:copilot|github-copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|\bbot\b|\bai\b|users\.noreply\.github\.com)\b.*$|^\s*(?:🤖\s*)?generated\s+(?:with|by)\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)\b.*$/i;
+
+export const AI_COMMIT_TRAILER_ANY_RE =
+  /\b(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by)\s*:[^\n]*(?:copilot|github-copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|\bbot\b|\bai\b|users\.noreply\.github\.com)|(?:🤖\s*)?generated\s+(?:with|by)\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)\b/i;
+
+export const AI_GIT_IDENTITY_RE =
+  /\b(?:github\s*copilot|copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt)\b|\b\d+\+copilot@users\.noreply\.github\.com\b|\bcopilot@github\.com\b/i;
+
+export function stripAiAttributionFromMessage(rawBody = "") {
+  const filteredLines = String(rawBody || "")
+    .split(/\r?\n/)
+    .filter((line) => !AI_COMMIT_TRAILER_LINE_RE.test(line));
+  const cleaned = filteredLines
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
+  return cleaned ? `${cleaned}\n` : "";
+}
+
+function getConfiguredHumanGitIdentity(gitTop) {
+  try {
+    const name = execSync("git config user.name", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    const email = execSync("git config user.email", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (name && email && !AI_GIT_IDENTITY_RE.test(`${name} <${email}>`)) {
+      return { name, email };
+    }
+  } catch {}
+  return null;
+}
+
+function readCommitMeta(gitTop, sha) {
+  const res = spawnSync(
+    "git",
+    ["log", "-1", "--format=%H%x00%T%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B", sha],
+    { cwd: gitTop, encoding: "utf8" }
+  );
+  if (res.status !== 0) return null;
+  const parts = res.stdout.split("\0");
+  if (parts.length < 10) return null;
+  const [hash, tree, parentsRaw, an, ae, aI, cn, ce, cI, ...bodyParts] = parts;
+  return {
+    hash: hash.trim(),
+    tree: tree.trim(),
+    parents: parentsRaw.trim() ? parentsRaw.trim().split(/\s+/) : [],
+    an,
+    ae,
+    aI: aI.trim(),
+    cn,
+    ce,
+    cI: cI.trim(),
+    body: bodyParts.join("\0"),
+  };
+}
+
+/**
+ * Surgically strips AI attribution trailers and AI author/committer overrides from unpushed linear
+ * commits via `git commit-tree` (0 working-tree or index mutations, preserving unstaged local files).
+ */
+export function sanitizeUnpushedAiCommits(gitTop, baseSha = "") {
+  try {
+    const origHead = execSync("git rev-parse HEAD", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!origHead) return { rewritten: 0 };
+
+    // Determine safe rewrite boundary: never rewrite commits already pushed to `@{u}`!
+    let lowerBound = baseSha || "";
+    try {
+      const upstreamSha = execSync("git rev-parse @{u}", {
+        cwd: gitTop,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (upstreamSha) {
+        const mbUp = execSync(`git merge-base "${upstreamSha}" HEAD`, {
+          cwd: gitTop,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        if (!lowerBound) {
+          lowerBound = mbUp;
+        } else {
+          // Pick whichever ancestor is closer to HEAD so pushed commits are never rewritten
+          const isBaseAncestorOfUp =
+            spawnSync("git", ["merge-base", "--is-ancestor", lowerBound, mbUp], { cwd: gitTop }).status === 0;
+          if (isBaseAncestorOfUp) lowerBound = mbUp;
+        }
+      }
+    } catch {
+      // No upstream tracking branch yet -> entire baseSha..HEAD (or HEAD~1..HEAD) is unpushed
+      if (!lowerBound) {
+        try {
+          lowerBound = execSync("git rev-parse HEAD~1", {
+            cwd: gitTop,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          }).trim();
+        } catch {
+          lowerBound = "";
+        }
+      }
+    }
+
+    const revArgs = lowerBound ? ["rev-list", "--reverse", `${lowerBound}..HEAD`] : ["rev-list", "--reverse", "HEAD"];
+    const listRes = spawnSync("git", revArgs, { cwd: gitTop, encoding: "utf8" });
+    if (listRes.status !== 0) return { rewritten: 0 };
+    const commits = listRes.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (commits.length === 0) return { rewritten: 0 };
+
+    const metas = commits.map((c) => readCommitMeta(gitTop, c));
+    if (metas.some((m) => !m || m.parents.length > 1)) {
+      // Do not rewrite across merge commits
+      return { rewritten: 0 };
+    }
+
+    const human = getConfiguredHumanGitIdentity(gitTop);
+    const needsRewrite = metas.some((m) => {
+      const hasTrailer = AI_COMMIT_TRAILER_ANY_RE.test(m.body);
+      const hasAiAuthor = human && AI_GIT_IDENTITY_RE.test(`${m.an} <${m.ae}> ${m.cn} <${m.ce}>`);
+      return hasTrailer || hasAiAuthor;
+    });
+    if (!needsRewrite) return { rewritten: 0 };
+
+    let curParent = metas[0].parents[0] || "";
+    let rewrittenCount = 0;
+    for (const m of metas) {
+      const cleanedBody = stripAiAttributionFromMessage(m.body) || m.body;
+      const authorIsAi = human && AI_GIT_IDENTITY_RE.test(`${m.an} <${m.ae}>`);
+      const committerIsAi = human && AI_GIT_IDENTITY_RE.test(`${m.cn} <${m.ce}>`);
+      const nextAn = authorIsAi ? human.name : m.an;
+      const nextAe = authorIsAi ? human.email : m.ae;
+      const nextCn = committerIsAi ? human.name : m.cn;
+      const nextCe = committerIsAi ? human.email : m.ce;
+
+      if (
+        curParent === (m.parents[0] || "") &&
+        cleanedBody === m.body &&
+        nextAn === m.an &&
+        nextAe === m.ae &&
+        nextCn === m.cn &&
+        nextCe === m.ce
+      ) {
+        curParent = m.hash;
+        continue;
+      }
+
+      const ctArgs = ["commit-tree", m.tree];
+      if (curParent) ctArgs.push("-p", curParent);
+      const ctRes = spawnSync("git", ctArgs, {
+        cwd: gitTop,
+        input: cleanedBody,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: nextAn,
+          GIT_AUTHOR_EMAIL: nextAe,
+          GIT_AUTHOR_DATE: m.aI,
+          GIT_COMMITTER_NAME: nextCn,
+          GIT_COMMITTER_EMAIL: nextCe,
+          GIT_COMMITTER_DATE: m.cI,
+        },
+      });
+      if (ctRes.status !== 0) return { rewritten: 0 };
+      curParent = ctRes.stdout.trim();
+      rewrittenCount++;
+    }
+
+    if (rewrittenCount > 0 && curParent && curParent !== origHead) {
+      const symRes = spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: gitTop, encoding: "utf8" });
+      const targetRef = symRes.status === 0 && symRes.stdout.trim() ? symRes.stdout.trim() : "HEAD";
+      const upRes = spawnSync(
+        "git",
+        ["update-ref", "-m", "workflow: strip AI attribution from commit", targetRef, curParent, origHead],
+        { cwd: gitTop, encoding: "utf8" }
+      );
+      if (upRes.status === 0) {
+        return { rewritten: rewrittenCount, oldHead: origHead, newHead: curParent };
+      }
+    }
+  } catch {}
+  return { rewritten: 0 };
+}
+
+export function auditCommitRangeForAiAttribution(gitTop, baseSha) {
+  const violations = [];
+  if (!baseSha) return violations;
+  try {
+    const listRes = spawnSync("git", ["rev-list", `${baseSha}..HEAD`], { cwd: gitTop, encoding: "utf8" });
+    if (listRes.status !== 0) return violations;
+    const commits = listRes.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const sha of commits) {
+      const m = readCommitMeta(gitTop, sha);
+      if (!m) continue;
+      const shortSha = m.hash.slice(0, 7);
+      if (AI_COMMIT_TRAILER_ANY_RE.test(m.body)) {
+        violations.push(
+          `[AI_ATTRIBUTION_FORBIDDEN] Commit ${shortSha} message contains an AI attribution trailer ('Co-authored-by' / 'Generated with'). Strip AI trailers from commits before PR.`
+        );
+      }
+      if (AI_GIT_IDENTITY_RE.test(`${m.an} <${m.ae}>`) || AI_GIT_IDENTITY_RE.test(`${m.cn} <${m.ce}>`)) {
+        violations.push(
+          `[AI_ATTRIBUTION_FORBIDDEN] Commit ${shortSha} has an AI git author/committer ('${m.an} <${m.ae}>' / '${m.cn} <${m.ce}>'). Commits must use the developer's human git user.name and user.email.`
+        );
+      }
+    }
+  } catch {}
+  return violations;
+}
 
 function parseArgs(argv) {
   const args = { repo: process.cwd(), base: "", committedOnly: false };
@@ -86,6 +312,7 @@ export async function runFinalDiffAudit({ repo, base = "", committedOnly = false
   const gitTop = getGitTop(repo);
   const effectiveBase = getRecordedBaseBranch(gitTop, base) || "main";
   const baseSha = resolveBase(gitTop, effectiveBase);
+  sanitizeUnpushedAiCommits(gitTop, baseSha);
   const diffRange = committedOnly ? `${baseSha}..HEAD` : baseSha;
 
   const diffNames = execSync(`git diff --name-only ${diffRange} --`, { cwd: gitTop, encoding: "utf8" })
@@ -184,6 +411,11 @@ export async function runFinalDiffAudit({ repo, base = "", committedOnly = false
     for (const v of memAudit.violations) {
       hardFailures.push(v);
     }
+  }
+
+  // 4. Commit History AI Attribution Audit (`baseSha..HEAD` messages, trailers & author/committer identity)
+  for (const attrViolation of auditCommitRangeForAiAttribution(gitTop, baseSha)) {
+    hardFailures.push(attrViolation);
   }
 
   return {

@@ -650,6 +650,7 @@ export function recallSession({ repo = process.cwd() } = {}) {
   const lines = [
     `<project-memory project="${dirs.slug}">`,
     `Persist new/corrected durable project norms immediately with: ${memScriptCmd} --mode=remember --repo "${gitTop || repo}" --title "..." --paths "..." --enforcement advise|block-write|require-companion --command "..." --body "..."`,
+    "Commit hygiene: never add Co-authored-by / --trailer / AI attribution lines or override git user.name/user.email.",
   ];
 
   if (topics.length === 0) {

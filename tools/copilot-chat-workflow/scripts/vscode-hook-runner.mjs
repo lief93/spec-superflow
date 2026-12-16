@@ -15,7 +15,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
-import { runFinalDiffAudit } from "./final-diff-audit.mjs";
+import {
+  runFinalDiffAudit,
+  AI_COMMIT_TRAILER_ANY_RE,
+  sanitizeUnpushedAiCommits,
+} from "./final-diff-audit.mjs";
 import { getRecordedBaseBranch } from "./jira-fetch.mjs";
 import {
   recallSession,
@@ -71,15 +75,16 @@ function getWorkingTreeDirtyFiles(gitTop) {
   }
 }
 
-const AI_COMMIT_TRAILER_RE =
-  /\b(?:co-authored-by|assisted-by|generated[- ]by)\s*:[^\n]*(?:copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|bot\b|ai\b|users\.noreply\.github\.com)|generated with\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)/i;
+export const GIT_COMMIT_COMMAND_RE =
+  /\bgit\b(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[a-z-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?))*\s+commit\b/;
+const AI_COMMIT_TRAILER_RE = AI_COMMIT_TRAILER_ANY_RE;
 const GIT_AUTHOR_OVERRIDE_RE =
-  /\s--author(?:=|\s)|\bgit\s+[^\n;&|]*-c\s+["']?user\.(?:name|email)=|\bGIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)=/;
+  /\s--author(?:=|\s)|\s--trailer(?:=|\s+)["']?[^\n"']*(?:copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|users\.noreply\.github\.com)|\bgit\s+[^\n;&|]*-c\s+["']?user\.(?:name|email)=|\bGIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)=/i;
 
 function detectAiCommitAttribution(gitTop, cmd) {
   if (GIT_AUTHOR_OVERRIDE_RE.test(cmd) || AI_COMMIT_TRAILER_RE.test(cmd)) {
     return (
-      "[AI_ATTRIBUTION_FORBIDDEN] Do not add 'Co-authored-by' / AI attribution trailers or '--author' / 'user.name' overrides to git commits. " +
+      "[AI_ATTRIBUTION_FORBIDDEN] Do not add 'Co-authored-by' / '--trailer' / AI attribution lines or '--author' / 'user.name' overrides to git commits. " +
       "Re-run git commit strictly under the repository's configured human git user with a clean commit message."
     );
   }
@@ -103,7 +108,7 @@ function detectAiCommitAttribution(gitTop, cmd) {
 
 export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
   const cmd = String(commandLine || "");
-  if (!/\bgit\s+commit\b/.test(cmd) || /--allow-empty/.test(cmd)) {
+  if (!GIT_COMMIT_COMMAND_RE.test(cmd) || /--allow-empty/.test(cmd)) {
     return { blocked: false };
   }
   const gitTop = getGitTop(repoDir);
@@ -792,9 +797,12 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 3b: PostToolUse -> 0-token-distance rule injection + Advisory Repo Linter
+  // Timing 3b: PostToolUse -> Auto-strip any IDE-injected AI commit trailer + 0-token-distance rule injection + Advisory Repo Linter
   if (/^postToolUse$/i.test(eventName)) {
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
+    if (commandLine && GIT_COMMIT_COMMAND_RE.test(commandLine)) {
+      sanitizeUnpushedAiCommits(gitTop);
+    }
     const resolvedPostTarget = targetFile || input.filePath || input.path || input.file || "";
     const memPost = checkFileAccess({
       repo: gitTop,
@@ -821,8 +829,9 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 5: Stop -> Project Memory Companion/Readonly Definition-of-Done Audit
+  // Timing 5: Stop -> Strip any IDE-injected AI commit trailers & Project Memory Companion/Readonly Definition-of-Done Audit
   if (/^(subagentStop|agentStop|stop)$/i.test(eventName)) {
+    sanitizeUnpushedAiCommits(gitTop);
     const canonical = /^subagent/i.test(eventName) ? "SubagentStop" : "Stop";
     if (canonical === "Stop") {
       const dirtyFiles = getWorkingTreeDirtyFiles(gitTop);

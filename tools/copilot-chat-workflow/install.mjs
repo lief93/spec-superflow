@@ -145,6 +145,7 @@ function ensureVsCodeSettings({ uninstall = false } = {}) {
 
   obj["chat.useAgentSkills"] = true;
   obj["chat.useHooks"] = true;
+  obj["git.addAICoAuthor"] = "off";
   if (obj["chat.tools.terminal.enableAutoApprove"] === undefined) {
     obj["chat.tools.terminal.enableAutoApprove"] = true;
   }
