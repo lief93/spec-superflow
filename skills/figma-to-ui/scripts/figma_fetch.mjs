@@ -10,7 +10,8 @@
  *   node figma_fetch.mjs --reapply-registry <outDir> [--repo <repoDir>] [--registry <component_registry.json>]
  *
  * Outputs (platform-agnostic):
- *   <outDir>/framelink.json       - Untouched Framelink denoised tree (nodes + globalVars)
+ *   <outDir>/probe_summary.json   - <2KB denoised semantic outline & component candidates for Step 1/2 probing/architecture (0 coordinates/colors)
+ *   <outDir>/framelink.json       - Untouched Framelink denoised tree (nodes + globalVars) for Step 3 UI layout
  *   <outDir>/math_hints.json      - Math normalizations + matched_components + figma_component_candidates + component_registry_path
  *   <outDir>/assets/*.png         - Native isolated transparent 2x PNG exports for 6-primitive non-text graphics
  *   <outDir>/assets_manifest.json - Platform-agnostic mapping + matched_components + component_thresholds
@@ -559,6 +560,154 @@ function findSiblingScreensUsingPattern(docRoot, { compId = "", namePattern = ""
   return matches;
 }
 
+/**
+ * Builds a lightweight (<2-3KB) zero-coordinate, zero-style semantic summary (`probe_summary.json`)
+ * for Step 1 (`sf-how`) codebase probing and Step 2 (`sf-design` / `architect`) domain modeling.
+ * Collapses identical repeated rows via `repeat_count` while preserving structurally distinct variants.
+ */
+function buildProbeSummary(root, { matchedComponents = [], figmaComponentCandidates = [], registryExists = false, registryPath = "" } = {}) {
+  const GENERIC_WRAPPER_RE = /^(frame|group|auto\s*layout|container|wrapper|content|body|list|column|row|section)(\s+\d+)?$/i;
+
+  function collectDirectOrLeafTexts(n, out, maxItems = 6) {
+    if (!n || n.visible === false || n.opacity === 0 || out.length >= maxItems) return;
+    if (n.type === "TEXT") {
+      const t = String(n.characters || "").replace(/\s+/g, " ").trim().slice(0, 42);
+      if (t && !out.includes(t)) out.push(t);
+      return;
+    }
+    for (const ch of n.children || []) collectDirectOrLeafTexts(ch, out, maxItems);
+  }
+
+  function summarizeNode(n, depth = 0) {
+    if (!n || n.visible === false || n.opacity === 0) return null;
+    if (/^(status\s*bar|home\s*indicator)$/i.test(String(n.name || "").trim())) return null;
+    if (n.type === "VECTOR" || n.type === "BOOLEAN_OPERATION" || n.type === "LINE" || n.type === "ELLIPSE") return null;
+
+    const visibleKids = (n.children || []).filter((c) => c && c.visible !== false && c.opacity !== 0);
+    // Unwrap trivial single-child generic layout wrappers
+    if (
+      depth >= 1 &&
+      visibleKids.length === 1 &&
+      n.type !== "INSTANCE" &&
+      n.type !== "COMPONENT" &&
+      GENERIC_WRAPPER_RE.test(String(n.name || "").trim())
+    ) {
+      return summarizeNode(visibleKids[0], depth);
+    }
+
+    if (n.type === "TEXT") {
+      const t = String(n.characters || "").replace(/\s+/g, " ").trim().slice(0, 42);
+      return t ? { text: t } : null;
+    }
+
+    const props = n.componentProperties ? extractProps(n) : undefined;
+    if (depth >= 3 || n.type === "INSTANCE" || n.type === "COMPONENT") {
+      const texts = [];
+      collectDirectOrLeafTexts(n, texts, 5);
+      const childInstNames = [];
+      const scanChildInstances = (sub) => {
+        for (const c of sub.children || []) {
+          if (!c || c.visible === false || c.opacity === 0) continue;
+          if (c.type === "INSTANCE" || c.type === "COMPONENT") {
+            const nm = String(c.name || "").trim();
+            if (nm && !childInstNames.includes(nm) && childInstNames.length < 5) childInstNames.push(nm);
+          } else {
+            scanChildInstances(c);
+          }
+        }
+      };
+      scanChildInstances(n);
+      if (!texts.length && !childInstNames.length && n.type !== "INSTANCE" && n.type !== "COMPONENT") return null;
+      const leaf = { name: String(n.name || n.type).trim() };
+      if (n.type === "INSTANCE" || n.type === "COMPONENT") leaf.kind = "component_instance";
+      if (props && Object.keys(props).length > 0) leaf.variant_props = props;
+      if (texts.length > 0) leaf.sample_texts = texts;
+      if (childInstNames.length > 0) leaf.sub_components = childInstNames;
+      return leaf;
+    }
+
+    const childSummaries = [];
+    for (const ch of visibleKids) {
+      const s = summarizeNode(ch, depth + 1);
+      if (s) childSummaries.push(s);
+    }
+
+    // Deduplicate structurally identical sibling items while keeping distinct variants separate
+    const dedupedChildren = [];
+    const seenShapeIdx = new Map();
+    for (const item of childSummaries) {
+      if (item.text && Object.keys(item).length === 1) {
+        if (dedupedChildren.length < 16) dedupedChildren.push(item);
+        continue;
+      }
+      const shapeSig = JSON.stringify({
+        name: item.name || "",
+        kind: item.kind || "",
+        props: item.variant_props || null,
+        textCount: (item.sample_texts || []).length,
+        subs: item.sub_components || [],
+        childNames: (item.children || []).map((c) => c.name || (c.text ? "TEXT" : "")),
+      });
+      if (seenShapeIdx.has(shapeSig)) {
+        const target = dedupedChildren[seenShapeIdx.get(shapeSig)];
+        target.repeat_count = (target.repeat_count || 1) + 1;
+      } else if (dedupedChildren.length < 16) {
+        seenShapeIdx.set(shapeSig, dedupedChildren.length);
+        dedupedChildren.push(item);
+      }
+    }
+
+    if (dedupedChildren.length === 0) return null;
+    // Collapse pure text-only leaf blocks into compact sample_texts
+    if (dedupedChildren.every((c) => c.text && Object.keys(c).length === 1)) {
+      return {
+        name: String(n.name || "block").trim(),
+        sample_texts: dedupedChildren.map((c) => c.text).slice(0, 6),
+      };
+    }
+    return {
+      name: String(n.name || "section").trim(),
+      children: dedupedChildren,
+    };
+  }
+
+  const rootSummary = summarizeNode(root, 0);
+  const matchedByCode = new Map();
+  for (const m of matchedComponents) {
+    if (!matchedByCode.has(m.use_code_component)) {
+      matchedByCode.set(m.use_code_component, {
+        use_code_component: m.use_code_component,
+        tier: m.tier,
+        signature: m.signature || undefined,
+        matched_figma_name: m.figma_name,
+      });
+    }
+  }
+
+  const unmatchedCandidates = figmaComponentCandidates
+    .filter((c) => !c.matched)
+    .slice(0, 25)
+    .map((c) => ({
+      figma_name: c.figma_name,
+      ...(c.component_set_name ? { component_set_name: c.component_set_name } : {}),
+      ...(c.instance_count > 1 ? { instance_count: c.instance_count } : {}),
+      ...(c.is_page_shell_candidate ? { is_page_shell_candidate: true } : {}),
+      ...(c.component_properties && Object.keys(c.component_properties).length > 0
+        ? { variant_props: c.component_properties }
+        : {}),
+    }));
+
+  return {
+    screen_name: root.name,
+    note: "Denoised semantic outline for Step 1/2 codebase probing & architecture (0 coordinates/styles). Read framelink.json & math_hints.json only in Step 3 UI implementation.",
+    component_registry_exists: registryExists,
+    component_registry_path: registryPath,
+    matched_repo_components: [...matchedByCode.values()],
+    unmatched_figma_candidates: unmatchedCandidates,
+    structure_outline: rootSummary ? rootSummary.children || [rootSummary] : [],
+  };
+}
+
 async function main() {
   if (isReapplyMode) {
     const rawObj = JSON.parse(fs.readFileSync(path.join(outDir, "raw_v1.json"), "utf8"));
@@ -594,6 +743,19 @@ async function main() {
       mf.matched_components = matchedComponents;
       fs.writeFileSync(manifestPath, JSON.stringify(mf, null, 2));
     }
+    fs.writeFileSync(
+      path.join(outDir, "probe_summary.json"),
+      JSON.stringify(
+        buildProbeSummary(root, {
+          matchedComponents,
+          figmaComponentCandidates,
+          registryExists,
+          registryPath,
+        }),
+        null,
+        2
+      )
+    );
     console.log(
       JSON.stringify(
         {
@@ -874,8 +1036,22 @@ async function main() {
     )
   );
 
+  fs.writeFileSync(
+    path.join(outDir, "probe_summary.json"),
+    JSON.stringify(
+      buildProbeSummary(root, {
+        matchedComponents,
+        figmaComponentCandidates,
+        registryExists,
+        registryPath,
+      }),
+      null,
+      2
+    )
+  );
+
   console.log(
-    `✅ Fetched ${root.name}: framelink.json + ${exportedAssets.length} native PNGs + ${matchedComponents.length} matched repo components (registry=${registryExists ? "loaded" : `missing -> bootstrap ${registryPath}`}) -> ${outDir}`
+    `✅ Fetched ${root.name}: probe_summary.json + framelink.json + ${exportedAssets.length} native PNGs + ${matchedComponents.length} matched repo components (registry=${registryExists ? "loaded" : `missing -> bootstrap ${registryPath}`}) -> ${outDir}`
   );
 }
 

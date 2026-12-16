@@ -1958,6 +1958,17 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
     // 0 files created inside `repo`!
     assert.equal(fs.existsSync(path.join(repo, "component_registry.json")), false);
 
+    // Cold-run `probe_summary.json` MUST exist, stay <2KB, strip all `box_dp` coordinates, and list unmatched candidates for Step 1 probing!
+    const probeSummaryPath = path.join(figmaOut, "probe_summary.json");
+    assert.equal(fs.existsSync(probeSummaryPath), true);
+    const coldProbeRaw = fs.readFileSync(probeSummaryPath, "utf8");
+    assert.ok(Buffer.byteLength(coldProbeRaw, "utf8") < 2048, "probe_summary.json must stay < 2KB");
+    assert.doesNotMatch(coldProbeRaw, /"box_dp"/);
+    const coldProbe = JSON.parse(coldProbeRaw);
+    assert.equal(coldProbe.component_registry_exists, false);
+    assert.ok(coldProbe.unmatched_figma_candidates.some((c) => c.figma_name === "Common Header"));
+    assert.ok(coldProbe.unmatched_figma_candidates.some((c) => c.figma_name === "Primary CTA"));
+
     // Write external `component_registry.json` using strict DEFAULT 80% / 0.72 micro-diff thresholds (NO custom relaxation!)
     fs.mkdirSync(path.dirname(coldJson.component_registry_path), { recursive: true });
     fs.writeFileSync(
@@ -1996,6 +2007,14 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
     const warmJson = JSON.parse(warmReapply.stdout.trim());
     assert.equal(warmJson.component_registry_exists, true);
     assert.equal(warmJson.matched_count, 2);
+    const warmProbe = JSON.parse(fs.readFileSync(probeSummaryPath, "utf8"));
+    assert.equal(warmProbe.component_registry_exists, true);
+    assert.equal(warmProbe.matched_repo_components.length, 2);
+    assert.ok(
+      warmProbe.matched_repo_components.some(
+        (m) => m.use_code_component === "StatefulPageScaffold" && /StatefulPageScaffold\(/.test(m.signature)
+      )
+    );
 
     // 3. Real pixel Dual-Threshold verification via `verify_dual_gate.mjs` (when jimp/pixelmatch/ssim.js node_modules are cached locally)
     if (fs.existsSync(path.join(nodePathCandidate, "jimp"))) {

@@ -14,8 +14,8 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - Map Figma values onto the repository's established conventions and design system whenever the codebase already defines them; use raw Figma numeric/style literals only in greenfield repos or dimensions where the repository has no established convention. Never bypass or wrap-override repository conventions just to chase raw Figma numbers.
 3. **AUTO-BOOTSTRAPPED EXTERNAL COMPONENT REGISTRY + SIBLING PRECEDENT**:
    - External per-project registry lives at `~/.agent-workflow/memory/projects/<project-slug>/component_registry.json` (`math_hints.json` exposes its exact `component_registry_path` and `component_registry_exists`). Never write `component_registry.json` inside the target Git repository.
-   - **First-run bootstrap (or new unmatched Figma instances)**: When `component_registry_exists` is `false` (or `figma_component_candidates` contains unmatched components), scan the repository's shared UI component directory and 2–3 existing sibling screens (`git log`) to map existing code components across 3 tiers:
-     - `"page_shell"`: unified page container/scaffold used by sibling screens (e.g. encapsulating page chrome/top-bar and state slots; use `"figma_box_region": "top_bar"` or `"figma_name_contains"` to bind its top-bar chrome while keeping the `content` body under strict pixel verification);
+   - **First-run bootstrap (or new unmatched Figma instances)**: When `component_registry_exists` is `false` (or `figma_component_candidates` contains unmatched components), scan the repository's shared UI component directory and 2–3 complete data-driven sibling screens (`git log`) to map existing code components across 3 tiers:
+     - `"page_shell"`: the complete outer page container/scaffold actually used by data-driven sibling screens (owning cross-cutting page state/error parameters as well as top-bar chrome; bind `"figma_box_region": "top_bar"` or `"figma_name_contains"` so visual verification masks/aligns its header band while runtime state/error handling delegates to the container rather than hand-rolling duplicate branches inside `content`);
      - `"business_composite"`: shared composite cards/rows (`figma_component_set_ids`, `figma_component_ids`, or `child_component_ids`);
      - `"atomic"`: shared Design System controls (buttons, inputs, switches, bars).
    - **Sibling-page precedent & strict default threshold (`px >= 80.0%, SSIM >= 0.72`)**:
@@ -26,8 +26,8 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - Build custom `content` with responsive containers (`Column`/`Row`/`Box`/`LazyColumn` on Compose; `VStack`/`HStack`/`ZStack`/`List` on SwiftUI; `Column`/`Row`/`Stack`/`List` on ArkUI).
    - Target **`0` `.offset()` calls** (use flow padding and spacing; reserve `.offset()` strictly for genuinely bleeding/overlapping decorations).
    - Respect `raw_v1.json` bottom-to-top z-order (`children` array order).
-5. **DATA-DRIVEN MODELS (CLEAN PRODUCTION SIGNATURES)**:
-   - Define typed UI state & item models (`data class` / `struct` / `interface`) matching sibling screens' state-hoisting/ViewModel conventions. Keep production screen/component signatures free of hardcoded mock/preview default payloads—pass sample/preview state strictly at `@Preview` or snapshot-test call sites.
+5. **DATA-DRIVEN MODELS (DISCRIMINATED VARIANTS & CLEAN PRODUCTION SIGNATURES)**:
+   - Define typed UI state & item models matching sibling screens' state-hoisting/ViewModel and outer container conventions. When a list or screen contains structurally distinct card/item variants, model them as a discriminated union (`sealed interface` / `enum`) with a thin dispatcher routing each variant to its own focused composable/view rather than one flat model + multi-branch mega-function. Keep production screen/component signatures free of hardcoded mock/preview default payloads—pass sample/preview state strictly at `@Preview` or snapshot-test call sites.
 6. **REUSE REPOSITORY ICON/ASSET SYSTEM BEFORE EXPORTED PNGS**:
    - Check whether the repository already provides an icon or graphic through its shared icon library, vector resources, or asset module first (excluding icons already owned inside reused repository components); copy exported non-text graphic PNGs from `assets_manifest.json` only for genuinely new bespoke illustrations/graphics absent from the repository's asset system, rendering them at their `box_dp` dimensions.
 7. **NO FONT-WIDTH HACKS**:
@@ -44,7 +44,7 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
      ```
      Then **STOP immediately** and ask the user to confirm the exact target screen Frame `node-id` / URL.
 1. **Fetch & Auto-Match External Registry (or Reuse Step 1 Grounding Output)**:
-   Store per-task Figma output inside `<repoRoot>/.audit/<issue-key>/figma-<nodeId>` (automatically excluded via `.git/info/exclude`). If `raw_v1.json` was already fetched there during Step 1 Grounding, reuse it directly (run `--reapply-registry` if `component_registry.json` changed); otherwise fetch now:
+   Store per-task Figma output inside `<repoRoot>/.audit/<issue-key>/figma-<nodeId>` (automatically excluded via `.git/info/exclude`). Step 1/2 probing & design read only the lightweight `<2KB` `probe_summary.json`; Step 3 UI implementation reads the full layout files (`framelink.json`, `math_hints.json`, `assets_manifest.json`, `raw_v1.json`). If `raw_v1.json` was already fetched there during Step 1, reuse it directly (run `--reapply-registry` if `component_registry.json` changed); otherwise fetch now:
    ```bash
    FIGMA_TOKEN=$FIGMA_TOKEN node <skill_dir>/scripts/figma_fetch.mjs <fileKey> <nodeId> <repoRoot>/.audit/<issue-key>/figma-<nodeId> --repo <repoRoot>
    ```
