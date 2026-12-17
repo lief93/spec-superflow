@@ -29,7 +29,6 @@ import {
   resolveGitHubApiBase,
   inspectUpstreamBaseSync,
   publishPullRequest,
-  stageScreenshotsToOrphanBranch,
 } from "../scripts/open-pr.mjs";
 import {
   watchPullRequest,
@@ -407,14 +406,14 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
     const activeBranch = execSync("git symbolic-ref --short HEAD", { cwd: repo, encoding: "utf8" }).trim();
     assert.equal(activeBranch, "feat/proj-909");
 
-    // 3. Structured PR Body: auto-embeds clickable Jira link, Checklist from feature_list.json, and orphan-branch UI Screenshots with 0 PR diff pollution!
-    const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-pr-assets-"));
+    // An existing local UI comparison must not create an attachment commit or a second remote ref.
+    const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-pr-body-"));
     const bareRemote = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-pr-origin-"));
     const prevWf = process.env.AGENT_WORKFLOW_HOME;
     try {
       process.env.AGENT_WORKFLOW_HOME = wfHome;
       execSync(`git init --bare "${bareRemote}"`, { stdio: "ignore" });
-      execSync(`git remote add localbare "${bareRemote}"`, { cwd: repo, stdio: "ignore" });
+      execSync(`git remote set-url --push origin "${bareRemote}"`, { cwd: repo, stdio: "ignore" });
 
       const jiraScript = path.resolve(__dirname, "../scripts/jira-fetch.mjs");
       spawnSync(
@@ -454,7 +453,7 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "spec", verdict: "PASS", summary: "All steps met", base: "main" });
       recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "standards", verdict: "PASS", summary: "Clean idioms", base: "main" });
 
-      // Stage 2 fake PNG screenshots in external run folder `<issueDir>/screenshots/`
+      // Simulate screenshots left over from an earlier run.
       const shotsDir = path.join(path.dirname(flRes.listPath), "screenshots");
       fs.mkdirSync(shotsDir, { recursive: true });
       const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -463,31 +462,34 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       fs.writeFileSync(refPng, pngMagic);
       fs.writeFileSync(actPng, pngMagic);
 
-      // Verify real Git plumbing upload to `localbare` pushes `refs/heads/pr-assets/feat-proj-909` with 0 files touched in working tree!
-      const uploadRes = stageScreenshotsToOrphanBranch({
-        gitTop: repo,
-        remoteName: "localbare",
-        ghRemote: { host: "ghe.corp.internal", owner: "mobile", repo: "demo" },
-        headBranch: "feat/proj-909",
-        screenshots: [
-          { label: "Figma Reference", filePath: refPng, externalUrl: "" },
-          { label: "Rendered UI", filePath: actPng, externalUrl: "" },
-        ],
-        dryRun: false,
+      const gh = path.join(wfHome, "gh");
+      fs.writeFileSync(gh, `#!/bin/sh
+case "$1 $2" in
+  "--version ") exit 0 ;;
+  "pr list") echo '[]' ;;
+  "pr create")
+    while [ "$1" != "--body-file" ] && [ "$#" -gt 0 ]; do shift; done
+    cp "$2" "$AGENT_WORKFLOW_HOME/published.md" || exit 1
+    echo "https://github.com/acme/demo/pull/1" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+      const publish = spawnSync(process.execPath, [
+        path.join(WORKFLOW_ROOT, "scripts/open-pr.mjs"), "--repo", repo, "--base", "main", "--allow-behind-base",
+      ], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: wfHome + path.delimiter + process.env.PATH, GIT_ALLOW_PROTOCOL: "file", GH_TOKEN: "", GITHUB_TOKEN: "" },
       });
-      assert.equal(uploadRes.pushed, true);
-      assert.equal(uploadRes.assetBranch, "pr-assets/feat-proj-909");
-      const bareFiles = execSync(
-        `git --git-dir="${bareRemote}" ls-tree --name-only refs/heads/pr-assets/feat-proj-909`,
-        { encoding: "utf8" }
-      ).trim();
-      assert.match(bareFiles, /01-01-figma-reference\.png/);
-      assert.match(bareFiles, /02-02-ui-rendered\.png/);
-      // Feature branch & working tree remain 100% free of `.png` pollution!
-      const featDiffFiles = execSync("git diff --name-only main..feat/proj-909", { cwd: repo, encoding: "utf8" }).trim();
-      assert.doesNotMatch(featDiffFiles, /\.png$/);
+      assert.equal(publish.status, 0, publish.stderr || publish.stdout);
+      assert.equal(JSON.parse(publish.stdout).action, "created");
+      const refs = execSync(`git --git-dir="${bareRemote}" for-each-ref --format="%(refname)" refs/heads`, { encoding: "utf8" });
+      assert.equal(refs.trim(), "refs/heads/feat/proj-909");
+      const publishedBody = fs.readFileSync(path.join(wfHome, "published.md"), "utf8");
+      assert.doesNotMatch(publishedBody, /UI Screenshots|pr-assets|<img|\.png/);
+      assert.match(publishedBody, /## Checklist/);
+      assert.deepEqual(fs.readFileSync(actPng), pngMagic);
 
-      // Verify full `publishPullRequest` structured body includes Jira link, Figma link, UI Screenshots table, and [x] Checklist!
+      // The preview keeps the design link, Jira ticket, and verification checklist.
       const richPr = await publishPullRequest({
         repo,
         base: "main",
@@ -499,9 +501,7 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       assert.match(richPr.body, /## Jira/);
       assert.match(richPr.body, /\[PROJ-909\]\(https:\/\/jira\.corp\.internal\/browse\/PROJ-909\)/);
       assert.match(richPr.body, /\[Figma Design\]\(https:\/\/www\.figma\.com\/design\/abc123\/Profile\?node-id=1-2\)/);
-      assert.match(richPr.body, /## UI Screenshots/);
-      assert.match(richPr.body, /blob\/pr-assets\/feat-proj-909\/01-01-figma-reference\.png\?raw=true/);
-      assert.match(richPr.body, /blob\/pr-assets\/feat-proj-909\/02-02-ui-rendered\.png\?raw=true/);
+      assert.doesNotMatch(richPr.body, /UI Screenshots|pr-assets|<img|\.png/);
       assert.match(richPr.body, /## Checklist/);
       assert.match(richPr.body, /- \[x\] \*\*\[ui\]\*\* Render updated Profile Header card matching Figma spec/);
       assert.match(richPr.body, /\n  - Open Profile while loading -> shows loading state/);
@@ -510,8 +510,7 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       assert.doesNotMatch(richPr.body, /\n  - Tap Edit Profile opens the Edit Profile screen/);
       assert.doesNotMatch(richPr.body, /Dual-axis blind review passed|golden-reference/i);
 
-      // 4. Auto-discover snapshots from repository's existing `snapshots/` directory (while ignoring `res/drawable/*.png`
-      //    icons AND stripping any accidental `Co-authored-by: Copilot` line from PR body)!
+      // Repository snapshots and icons must not be embedded in the PR briefing either.
       fs.rmSync(shotsDir, { recursive: true, force: true });
       fs.mkdirSync(path.join(repo, "app/src/test/snapshots/images"), { recursive: true });
       fs.mkdirSync(path.join(repo, "app/src/main/res/drawable"), { recursive: true });
@@ -530,37 +529,7 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       });
       assert.equal(repoSnapPr.ok, true);
       assert.doesNotMatch(repoSnapPr.body, /Co-authored-by:/i);
-      assert.match(repoSnapPr.body, /## UI Screenshots/);
-      assert.doesNotMatch(repoSnapPr.body, /\|\s*Before\b/);
-      assert.match(repoSnapPr.body, /blob\/feat\/proj-909\/app\/src\/test\/snapshots\/images\/ProfileHeader_snap\.png\?raw=true/);
-      assert.doesNotMatch(repoSnapPr.body, /ic_back_arrow\.png/);
-
-      // 5. No-Figma UI change where baseline snapshot ALREADY existed on `main` (`M`) -> side-by-side `Before | After` table!
-      execSync("git checkout main", { cwd: repo, stdio: "ignore" });
-      fs.mkdirSync(path.join(repo, "app/src/test/snapshots/images"), { recursive: true });
-      fs.writeFileSync(path.join(repo, "app/src/test/snapshots/images/ExistingCard_snap.png"), "PNG_BASELINE_V1");
-      commitWithDate(repo, "test(ui): baseline ExistingCard snapshot on main", "2026-11-03T11:10:00Z");
-
-      execSync("git checkout -b feat/update-card main", { cwd: repo, stdio: "ignore" });
-      fs.writeFileSync(path.join(repo, "app/src/test/snapshots/images/ExistingCard_snap.png"), "PNG_UPDATED_V2");
-      commitWithDate(repo, "feat(ui): update ExistingCard layout and snapshot", "2026-11-03T11:20:00Z");
-      recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "spec", verdict: "PASS", base: "main" });
-      recordReviewVerdict({ repo, issueKey: "PROJ-909", reviewer: "standards", verdict: "PASS", base: "main" });
-
-      const beforeAfterPr = await publishPullRequest({
-        repo,
-        base: "main",
-        branch: "feat/update-card",
-        body: "## Why\nAdjust ExistingCard spacing.",
-        dryRun: true,
-      });
-      assert.equal(beforeAfterPr.ok, true);
-      assert.match(beforeAfterPr.body, /\|\s*Before\s*\|\s*After\s*\|/);
-      assert.match(beforeAfterPr.body, /blob\/main\/app\/src\/test\/snapshots\/images\/ExistingCard_snap\.png\?raw=true/);
-      assert.match(
-        beforeAfterPr.body,
-        /blob\/feat\/update-card\/app\/src\/test\/snapshots\/images\/ExistingCard_snap\.png\?raw=true/
-      );
+      assert.doesNotMatch(repoSnapPr.body, /UI Screenshots|<img|ProfileHeader_snap|ic_back_arrow/);
     } finally {
       if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
       else process.env.AGENT_WORKFLOW_HOME = prevWf;
@@ -2221,7 +2190,7 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
       assert.equal(gateWithoutReg.status, 1);
 
       // With `component_registry.json` at strict default `80% / 0.72`, micro-diff TopBar + Button PASSES (`exit 0`)
-      // AND automatically stages `01-figma-reference.png` + `02-ui-rendered.png` into `<repo>/.audit/<issue>/screenshots/` for PR attachment!
+      // Local verification does not stage duplicate PR attachments.
       fs.mkdirSync(path.join(repo, ".audit"), { recursive: true });
       fs.writeFileSync(
         path.join(repo, ".audit", "state.json"),
@@ -2234,8 +2203,8 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
       );
       assert.equal(gateWithReg.status, 0, `Expected PASS at 80%/0.72 but got:\n${gateWithReg.stdout}\n${gateWithReg.stderr}`);
       assert.match(gateWithReg.stdout, /PAGE SHELL CONTENT SYNC: dy=-16dp/);
-      assert.equal(fs.existsSync(path.join(repo, ".audit", "UI-200", "screenshots", "01-figma-reference.png")), true);
-      assert.equal(fs.existsSync(path.join(repo, ".audit", "UI-200", "screenshots", "02-ui-rendered.png")), true);
+      assert.equal(fs.existsSync(path.join(repo, ".audit", "UI-200", "screenshots")), false);
+      assert.ok(fs.existsSync(gtPng) && fs.existsSync(goodPng));
 
       // 3b. NEGATIVE WRONG-THEME BUG: Dark `#263238` TopBar against Light `#F2F4F8` Figma Header MUST FAIL default `80% / 0.72`!
       const renderedWrongHeader = renderedMicroDiff.clone();

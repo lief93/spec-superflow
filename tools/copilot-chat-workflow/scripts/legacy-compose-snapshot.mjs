@@ -26,7 +26,6 @@ import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { getWorkflowHome } from "./memory-engine.mjs";
-import { computeWorkspaceRunRoot } from "./jira-fetch.mjs";
 
 export function detectAndroidNamespace(gitTop) {
   for (const rel of ["app/build.gradle", "app/build.gradle.kts"]) {
@@ -375,29 +374,6 @@ export function runLegacyComposeSnapshot(opts) {
     fs.mkdirSync(path.dirname(opts.outPng), { recursive: true });
     fs.copyFileSync(renderedPng, opts.outPng);
   }
-
-  // Auto-stage rendered UI screenshot(s) into active external run's `screenshots/` folder for `open-pr.mjs`!
-  let stagedScreenshots = [];
-  try {
-    const runRoot = computeWorkspaceRunRoot(gitTop);
-    const stateFile = path.join(runRoot, "state.json");
-    if (fs.existsSync(stateFile)) {
-      const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-      const issueDir = st.issueDir || (st.activeIssueKey ? path.join(runRoot, st.activeIssueKey) : "");
-      if (issueDir) {
-        const shotsDir = path.join(issueDir, "screenshots");
-        fs.mkdirSync(shotsDir, { recursive: true });
-        if (groundTruthPng && fs.existsSync(groundTruthPng)) {
-          const refDest = path.join(shotsDir, "01-figma-reference.png");
-          fs.copyFileSync(groundTruthPng, refDest);
-          stagedScreenshots.push(refDest);
-        }
-        const actualDest = path.join(shotsDir, "02-ui-rendered.png");
-        fs.copyFileSync(opts.outPng || renderedPng, actualDest);
-        stagedScreenshots.push(actualDest);
-      }
-    }
-  } catch {}
 
   // 5. Run Dual-Layer Orthogonal Pixel/SSIM Gate if `--figma-dir` has `ground_truth.png`
   if (groundTruthPng && fs.existsSync(groundTruthPng)) {

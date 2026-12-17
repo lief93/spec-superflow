@@ -885,61 +885,7 @@ async function main() {
   }
   if (failNonTextTiles === 0) console.log("  ALL 32 NON-TEXT TILES PASSED (px>=94%, SSIM>=0.85)!");
 
-function resolveActiveIssueScreenshotsDir(fgFile, actFile) {
-  // 1. Check if `fgFile` lives inside `<repo>/.audit/<issue-key>/figma-*/...`
-  const checkAuditChild = (startPath) => {
-    let cur = path.dirname(path.resolve(startPath));
-    let prev = "";
-    while (cur && cur !== prev) {
-      const parent = path.dirname(cur);
-      if (path.basename(parent) === ".audit") return path.join(cur, "screenshots");
-      prev = cur;
-      cur = parent;
-    }
-    return "";
-  };
-  const fromFg = checkAuditChild(fgFile);
-  if (fromFg) return fromFg;
-
-  // 2. Otherwise walk up from `actFile` and `process.cwd()` looking for `<repo>/.audit/state.json`
-  for (const seed of [path.dirname(path.resolve(actFile)), process.cwd()]) {
-    let cur = seed;
-    let prev = "";
-    while (cur && cur !== prev) {
-      const stateFile = path.join(cur, ".audit", "state.json");
-      if (fs.existsSync(stateFile)) {
-        try {
-          const st = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-          const issueDir = st.issueDir || (st.activeIssueKey ? path.join(cur, ".audit", st.activeIssueKey) : "");
-          if (issueDir) return path.join(issueDir, "screenshots");
-        } catch {}
-      }
-      prev = cur;
-      cur = path.dirname(cur);
-    }
-  }
-  return "";
-}
-
-function autoStageScreenshotsForPr(fgFile, actFile, isPass) {
-  try {
-    const shotsDir = resolveActiveIssueScreenshotsDir(fgFile, actFile);
-    if (!shotsDir) return;
-    const refDest = path.join(shotsDir, "01-figma-reference.png");
-    const actDest = path.join(shotsDir, "02-ui-rendered.png");
-    if (!isPass && fs.existsSync(actDest)) return;
-    fs.mkdirSync(shotsDir, { recursive: true });
-    if (fs.existsSync(fgFile) && path.resolve(fgFile) !== path.resolve(refDest)) {
-      fs.copyFileSync(fgFile, refDest);
-    }
-    if (fs.existsSync(actFile) && path.resolve(actFile) !== path.resolve(actDest)) {
-      fs.copyFileSync(actFile, actDest);
-    }
-  } catch {}
-}
-
   const totalFail = failNonTextComp + failRegisteredComp + failTextNodes + failNonTextTiles;
-  autoStageScreenshotsForPr(figmaPath, renderedPath, totalFail === 0);
   console.log(
     `\nFINAL VERDICT: ${
       totalFail === 0

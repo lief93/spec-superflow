@@ -8,13 +8,8 @@
  *      blind-review signoff fails.
  *   2. Protects default trunk: if HEAD is still on `main`/`master`, automatically cuts a
  *      feature branch (`feat/<issue-key>` or `fix/<issue-key>`) before pushing.
- *   3. Uploads UI screenshots (from `--screenshot` or `<issueDir>/screenshots/*.png`) via pure
- *      Git plumbing (`hash-object` -> `mktree` -> `commit-tree`) to an orphan asset ref
- *      `refs/heads/pr-assets/<branch-slug>` — ZERO PNG pollution in working tree or PR diff!
- *   4. Guarantees every PR body carries structured `## Jira` link, `## UI Screenshots` (when
- *      present), and `## Checklist` (populated from `feature_list.json` & blind-review signoff),
- *      while respecting repository `.github/pull_request_template.md` when present.
- *   5. Pushes branch to `origin` and creates/updates the Pull Request via `gh` CLI or REST API
+ *   3. Builds the PR briefing with Jira/design links and a checklist from feature_list.json.
+ *   4. Pushes the feature branch and creates/updates the Pull Request via gh CLI or REST API
  *      (GitHub.com & GitHub Enterprise Server `/api/v3`).
  */
 import fs from "node:fs";
@@ -24,8 +19,6 @@ import { execSync, spawnSync } from "node:child_process";
 import { computeWorkspaceRunRoot, advanceBatchQueue } from "./jira-fetch.mjs";
 import { runFinalDiffAudit } from "./final-diff-audit.mjs";
 import { resolveFeatureListPaths, verifyFeatureList } from "./feature-list.mjs";
-
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 
 export function parseGitHubRemote(remoteUrl) {
   const clean = String(remoteUrl || "").trim();
@@ -68,7 +61,6 @@ function parseArgs(argv) {
     body: "",
     bodyFile: "",
     jiraUrl: "",
-    screenshots: [],
     advanceQueue: false,
     draft: process.env.GITHUB_PR_DRAFT === "true",
     remote: "origin",
@@ -83,7 +75,6 @@ function parseArgs(argv) {
     else if (a === "--body" && argv[i + 1]) args.body = argv[++i];
     else if (a === "--body-file" && argv[i + 1]) args.bodyFile = path.resolve(argv[++i]);
     else if (a === "--jira-url" && argv[i + 1]) args.jiraUrl = argv[++i].trim();
-    else if (a === "--screenshot" && argv[i + 1]) args.screenshots.push(argv[++i].trim());
     else if (a === "--advance-queue") args.advanceQueue = true;
     else if (a === "--remote" && argv[i + 1]) args.remote = argv[++i].trim();
     else if (a === "--draft") args.draft = true;
@@ -177,330 +168,6 @@ export function detectRepoPrTemplate(gitTop) {
   return null;
 }
 
-function humanizeScreenshotLabel(filename) {
-  const base = path.basename(filename, path.extname(filename)).replace(/^\d+[-_]?/, "");
-  if (/figma|ref|ground.?truth|design/i.test(base)) return "Figma Reference";
-  if (/actual|render|impl|ui/i.test(base)) return "Rendered UI";
-  if (/comp|diff/i.test(base)) return "Visual Comparison";
-  return base.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) || "UI Screenshot";
-}
-
-const REPO_SNAPSHOT_DIR_RE =
-  /(?:^|\/)(?:snapshots?|__snapshots__|screenshots?|roborazzi|paparazzi|goldens?|visual[-_]?tests?)(?:\/|$)/i;
-const APP_ICON_ASSET_DIR_RE =
-  /(?:^|\/)(?:res\/(?:drawable|mipmap)[^/]*|Assets\.xcassets|AppIcon\.appiconset|rawfile|resources\/base\/media)\//i;
-
-function isCleanlyTrackedInHead(gitTop, absFilePath) {
-  try {
-    const rel = path.relative(gitTop, absFilePath).replace(/\\/g, "/");
-    if (!rel || rel.startsWith("..")) return null;
-    const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "--", rel], {
-      cwd: gitTop,
-      stdio: "ignore",
-    });
-    if (tracked.status !== 0) return null;
-    const clean = spawnSync("git", ["diff", "HEAD", "--quiet", "--", rel], {
-      cwd: gitTop,
-      stdio: "ignore",
-    });
-    return clean.status === 0 ? rel : null;
-  } catch {
-    return null;
-  }
-}
-
-function gitCatFileExists(gitTop, revSpec) {
-  try {
-    const proc = spawnSync("git", ["cat-file", "-e", revSpec], { cwd: gitTop, stdio: "ignore" });
-    return proc.status === 0;
-  } catch {
-    return false;
-  }
-}
-
-export function collectScreenshotSpecs(gitTop, explicitSpecs = [], issueDir = "", compareRef = "", baseBranch = "") {
-  const items = [];
-  const seenPaths = new Set();
-
-  const addSpec = (raw, autoDiscovered = false) => {
-    if (!raw) return;
-    let label = "";
-    let target = String(raw).trim();
-    const eqIdx = target.indexOf("=");
-    if (eqIdx > 0 && !/^https?:\/\//i.test(target.slice(0, eqIdx + 3))) {
-      label = target.slice(0, eqIdx).trim();
-      target = target.slice(eqIdx + 1).trim();
-    }
-    if (/^https?:\/\//i.test(target)) {
-      if (seenPaths.has(target)) return;
-      seenPaths.add(target);
-      items.push({ label: label || "UI Screenshot", externalUrl: target, filePath: "", autoDiscovered });
-      return;
-    }
-    const abs = path.isAbsolute(target) ? target : path.resolve(gitTop, target);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile() || !IMAGE_EXT_RE.test(abs)) return;
-    const real = fs.realpathSync(abs);
-    if (seenPaths.has(real)) return;
-    seenPaths.add(real);
-    items.push({
-      label: label || humanizeScreenshotLabel(abs),
-      filePath: real,
-      externalUrl: "",
-      autoDiscovered,
-    });
-  };
-
-  for (const spec of explicitSpecs) addSpec(spec, false);
-  if (items.length > 0) {
-    return items;
-  }
-
-  if (issueDir) {
-    const shotsDir = path.join(issueDir, "screenshots");
-    if (fs.existsSync(shotsDir) && fs.statSync(shotsDir).isDirectory()) {
-      const files = fs
-        .readdirSync(shotsDir)
-        .filter((f) => IMAGE_EXT_RE.test(f))
-        .sort();
-      for (const f of files) addSpec(path.join(shotsDir, f), true);
-    }
-  }
-
-  // If `verify_dual_gate.mjs` already populated `.audit/<issue>/screenshots/`, use them directly!
-  if (items.length > 0) {
-    return items;
-  }
-
-  // Auto-discover newly added/updated UI snapshots in the repository's existing snapshot/screenshot directories
-  // (e.g. Paparazzi `src/test/snapshots/`, Roborazzi, iOS `__Snapshots__/`, HarmonyOS/web `screenshots/`):
-  //   - With Figma (`figma-*/ground_truth.png` present): `Figma Reference` | `Rendered UI`
-  //   - Without Figma + existing snapshot modified (`M`/`R` against `compareRef`): `Before` | `After` side-by-side!
-  //   - Without Figma + brand-new snapshot (`A`/untracked, no prior image): single `After` preview!
-  try {
-    const diffRange = compareRef ? `${compareRef}..HEAD` : "HEAD~1..HEAD";
-    const baseRev = compareRef || baseBranch || "HEAD~1";
-    const statusLines = execSync(`git diff --name-status -M "${diffRange}" --`, {
-      cwd: gitTop,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .split(/\r?\n/)
-      .filter(Boolean);
-
-    const snapshotChanges = [];
-    const seenRel = new Set();
-    for (const line of statusLines) {
-      const parts = line.split("\t");
-      const code = (parts[0] || "").trim();
-      if (!code || code.startsWith("D")) continue;
-      const isRename = code.startsWith("R") && parts.length >= 3;
-      const oldRel = isRename ? parts[1].trim() : (parts[1] || "").trim();
-      const newRel = isRename ? parts[2].trim() : oldRel;
-      if (!newRel || seenRel.has(newRel)) continue;
-      if (!IMAGE_EXT_RE.test(newRel) || !REPO_SNAPSHOT_DIR_RE.test(newRel) || APP_ICON_ASSET_DIR_RE.test(newRel)) {
-        continue;
-      }
-      seenRel.add(newRel);
-      const hadPrior = (code.startsWith("M") || isRename) && gitCatFileExists(gitTop, `${baseRev}:${oldRel}`);
-      snapshotChanges.push({ newRel, oldRel: hadPrior ? oldRel : "", hadPrior });
-    }
-
-    const untrackedImgs = execSync("git ls-files --others --exclude-standard", {
-      cwd: gitTop,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .split(/\r?\n/)
-      .filter(Boolean);
-    for (const rel of untrackedImgs) {
-      if (seenRel.has(rel)) continue;
-      if (!IMAGE_EXT_RE.test(rel) || !REPO_SNAPSHOT_DIR_RE.test(rel) || APP_ICON_ASSET_DIR_RE.test(rel)) continue;
-      seenRel.add(rel);
-      const hadPrior = gitCatFileExists(gitTop, `${baseRev}:${rel}`);
-      snapshotChanges.push({ newRel: rel, oldRel: hadPrior ? rel : "", hadPrior });
-    }
-
-    const cappedChanges = snapshotChanges.sort((a, b) => a.newRel.localeCompare(b.newRel)).slice(0, 4);
-    if (cappedChanges.length > 0) {
-      let figmaGt = "";
-      if (issueDir && fs.existsSync(issueDir)) {
-        const figmaDirs = fs
-          .readdirSync(issueDir)
-          .filter((d) => d.startsWith("figma-"))
-          .sort();
-        for (const fd of figmaDirs) {
-          const gt = path.join(issueDir, fd, "ground_truth.png");
-          if (fs.existsSync(gt)) {
-            figmaGt = gt;
-            break;
-          }
-        }
-      }
-
-      if (figmaGt) {
-        addSpec(`Figma Reference=${figmaGt}`, true);
-        for (const ch of cappedChanges) {
-          addSpec(path.join(gitTop, ch.newRel), true);
-        }
-      } else {
-        const multi = cappedChanges.length > 1;
-        for (const ch of cappedChanges) {
-          const absNew = path.join(gitTop, ch.newRel);
-          if (!fs.existsSync(absNew)) continue;
-          const shortTitle = humanizeScreenshotLabel(absNew);
-          if (ch.hadPrior && ch.oldRel) {
-            items.push({
-              label: multi ? `Before (${shortTitle})` : "Before",
-              filePath: "",
-              externalUrl: "",
-              baseRelPath: ch.oldRel,
-              baseRev,
-              baseBranchName: baseBranch || "",
-              autoDiscovered: true,
-            });
-            addSpec(`${multi ? `After (${shortTitle})` : "After"}=${absNew}`, true);
-          } else {
-            addSpec(`${shortTitle}=${absNew}`, true);
-          }
-        }
-      }
-    }
-  } catch {}
-
-  return items;
-}
-
-/**
- * Uploads local UI screenshot files to an orphan Git ref (`refs/heads/pr-assets/<branch-slug>`)
- * using pure Git object plumbing (`hash-object` -> `mktree` -> `commit-tree` -> `push`).
- * Leaves HEAD, `.git/index`, working tree, and the PR feature branch 100% untouched!
- */
-export function stageScreenshotsToOrphanBranch({
-  gitTop,
-  remoteName = "origin",
-  ghRemote,
-  headBranch,
-  screenshots = [],
-  dryRun = false,
-}) {
-  if (!Array.isArray(screenshots) || screenshots.length === 0) {
-    return { assetBranch: "", uploaded: [] };
-  }
-
-  const branchSlug = String(headBranch || "pr")
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  const assetBranch = `pr-assets/${branchSlug}`;
-  const host = ghRemote?.host || "github.com";
-  const owner = ghRemote?.owner || "owner";
-  const repo = ghRemote?.repo || "repo";
-
-  const resolved = [];
-  const treeEntries = [];
-
-  screenshots.forEach((item, idx) => {
-    if (item.externalUrl) {
-      resolved.push({ label: item.label, url: item.externalUrl, source: "external-url" });
-      return;
-    }
-    // Prior baseline snapshot (`Before`) from target `baseBranch` (or `baseRev` blob if `baseBranch` isn't a named branch ref)
-    if (item.baseRelPath) {
-      const cleanBaseBranch = String(item.baseBranchName || "").trim();
-      const isNamedBranch =
-        cleanBaseBranch &&
-        !cleanBaseBranch.startsWith("HEAD") &&
-        !/^[0-9a-f]{7,40}$/i.test(cleanBaseBranch) &&
-        (gitCatFileExists(gitTop, `${remoteName}/${cleanBaseBranch}:${item.baseRelPath}`) ||
-          gitCatFileExists(gitTop, `${cleanBaseBranch}:${item.baseRelPath}`));
-      if (isNamedBranch) {
-        const encodedBase = cleanBaseBranch.split("/").map(encodeURIComponent).join("/");
-        const encodedPath = item.baseRelPath.split("/").map(encodeURIComponent).join("/");
-        const baseWebUrl = `https://${host}/${owner}/${repo}/blob/${encodedBase}/${encodedPath}?raw=true`;
-        resolved.push({ label: item.label, url: baseWebUrl, fileName: path.basename(item.baseRelPath), source: "base-branch" });
-        return;
-      }
-      const safeBeforeName = `${String(idx + 1).padStart(2, "0")}-before-${path
-        .basename(item.baseRelPath)
-        .replace(/[^a-zA-Z0-9._-]+/g, "-")}`;
-      if (!dryRun && item.baseRev) {
-        const blobProc = spawnSync("git", ["rev-parse", `${item.baseRev}:${item.baseRelPath}`], {
-          cwd: gitTop,
-          encoding: "utf8",
-        });
-        if (blobProc.status === 0 && blobProc.stdout.trim()) {
-          treeEntries.push(`100644 blob ${blobProc.stdout.trim()}\t${safeBeforeName}`);
-        }
-      }
-      resolved.push({
-        label: item.label,
-        url: `https://${host}/${owner}/${repo}/blob/${assetBranch}/${safeBeforeName}?raw=true`,
-        fileName: safeBeforeName,
-        source: "orphan-asset-branch",
-      });
-      return;
-    }
-    // If the snapshot image is already committed cleanly on `headBranch` inside the repo's snapshot folder,
-    // reference its native `headBranch` blob URL directly (works even on GHE servers blocking `pr-assets/*` branch names!)
-    const trackedRel = isCleanlyTrackedInHead(gitTop, item.filePath);
-    if (trackedRel) {
-      const encodedBranch = headBranch.split("/").map(encodeURIComponent).join("/");
-      const encodedPath = trackedRel.split("/").map(encodeURIComponent).join("/");
-      const headWebUrl = `https://${host}/${owner}/${repo}/blob/${encodedBranch}/${encodedPath}?raw=true`;
-      resolved.push({ label: item.label, url: headWebUrl, fileName: path.basename(trackedRel), source: "head-branch" });
-      return;
-    }
-    const safeName = `${String(idx + 1).padStart(2, "0")}-${path
-      .basename(item.filePath)
-      .replace(/[^a-zA-Z0-9._-]+/g, "-")}`;
-    const rawWebUrl = `https://${host}/${owner}/${repo}/blob/${assetBranch}/${safeName}?raw=true`;
-
-    if (!dryRun) {
-      const hashProc = spawnSync("git", ["hash-object", "-w", "--", item.filePath], {
-        cwd: gitTop,
-        encoding: "utf8",
-      });
-      if (hashProc.status === 0 && hashProc.stdout.trim()) {
-        treeEntries.push(`100644 blob ${hashProc.stdout.trim()}\t${safeName}`);
-      }
-    }
-    resolved.push({ label: item.label, url: rawWebUrl, fileName: safeName, source: "orphan-asset-branch" });
-  });
-
-  let commitSha = "";
-  let pushed = false;
-  if (!dryRun && treeEntries.length > 0) {
-    const treeProc = spawnSync("git", ["mktree"], {
-      cwd: gitTop,
-      input: `${treeEntries.join("\n")}\n`,
-      encoding: "utf8",
-    });
-    if (treeProc.status === 0 && treeProc.stdout.trim()) {
-      const treeSha = treeProc.stdout.trim();
-      const commitProc = spawnSync(
-        "git",
-        ["commit-tree", treeSha, "-m", `chore(pr-assets): attach UI screenshots for ${headBranch}`],
-        { cwd: gitTop, encoding: "utf8" }
-      );
-      if (commitProc.status === 0 && commitProc.stdout.trim()) {
-        commitSha = commitProc.stdout.trim();
-        const pushProc = spawnSync(
-          "git",
-          ["push", remoteName, `${commitSha}:refs/heads/${assetBranch}`, "--force"],
-          { cwd: gitTop, encoding: "utf8" }
-        );
-        pushed = pushProc.status === 0;
-      }
-    }
-  }
-
-  return {
-    assetBranch,
-    commitSha,
-    pushed: dryRun ? false : pushed,
-    uploaded: resolved,
-  };
-}
-
 export function buildStructuredPrBody({
   rawBody = "",
   issueKey = "",
@@ -509,7 +176,6 @@ export function buildStructuredPrBody({
   issues = [],
   figmaUrls = [],
   featureList = null,
-  screenshots = [],
 }) {
   const sections = [];
   const strippedAiRaw = String(rawBody || "")
@@ -558,35 +224,7 @@ export function buildStructuredPrBody({
     sections.push(trimmedRaw);
   }
 
-  // 3. UI Screenshots Section (2-column side-by-side pairs for Before/After or Figma/Rendered, single preview when 1 image)
-  const hasScreenshotSection = /^##\s+(UI\s+)?Screenshots?\b/im.test(trimmedRaw);
-  if (!hasScreenshotSection && Array.isArray(screenshots) && screenshots.length > 0) {
-    const shotLines = ["## UI Screenshots"];
-    const renderTable = (cols) => {
-      const width = cols.length === 1 ? 340 : 280;
-      shotLines.push(
-        "",
-        `| ${cols.map((c) => c.label).join(" | ")} |`,
-        `| ${cols.map(() => ":---:").join(" | ")} |`,
-        `| ${cols.map((c) => `<img src="${c.url}" alt="${c.label}" width="${width}" />`).join(" | ")} |`
-      );
-    };
-    if (screenshots.length === 1) {
-      renderTable(screenshots);
-    } else if (screenshots.length % 2 === 0) {
-      for (let i = 0; i < screenshots.length; i += 2) {
-        renderTable(screenshots.slice(i, i + 2));
-      }
-    } else {
-      renderTable(screenshots.slice(0, 3));
-      for (const extra of screenshots.slice(3)) {
-        shotLines.push("", `**${extra.label}**`, `<img src="${extra.url}" alt="${extra.label}" width="300" />`);
-      }
-    }
-    sections.push(shotLines.join("\n"));
-  }
-
-  // 4. Requirement Acceptance Criteria & Plain-Language Test Scenarios Checklist (from feature_list.json)
+  // 3. Requirement Acceptance Criteria & Plain-Language Test Scenarios Checklist (from feature_list.json)
   const hasChecklistSection = /^##\s+Checklist\b/im.test(trimmedRaw);
   if (!hasChecklistSection && Array.isArray(featureList) && featureList.length > 0) {
     const checkLines = ["## Checklist"];
@@ -943,33 +581,7 @@ export async function publishPullRequest(opts) {
     return { ok: false, stage: "REMOTE_PARSE", error: `Unsupported GitHub remote URL: ${remoteUrl}` };
   }
 
-  // 5. Collect & upload UI screenshots (auto-discovers repo snapshot folders + `.audit/<issue>/screenshots/`, zero PR diff pollution)
-  const screenshotSpecs = collectScreenshotSpecs(
-    gitTop,
-    opts.screenshots || [],
-    ticketCtx?.issueDir || "",
-    compareRef,
-    baseBranch
-  );
-  const assetRes = stageScreenshotsToOrphanBranch({
-    gitTop,
-    remoteName,
-    ghRemote,
-    headBranch,
-    screenshots: screenshotSpecs,
-    dryRun: Boolean(opts.dryRun),
-  });
-  // `base-branch` & `head-branch` snapshots live on pushed branches; `orphan-asset-branch` images embed when `dryRun` or `assetRes.pushed`
-  const embeddableScreenshots = assetRes.uploaded.filter(
-    (u) =>
-      u.source === "external-url" ||
-      u.source === "base-branch" ||
-      u.source === "head-branch" ||
-      opts.dryRun ||
-      assetRes.pushed
-  );
-
-  // 6. Resolve PR Title & Structured Body (`## Jira`, briefing, `## UI Screenshots`, `## Checklist`)
+  // 5. Resolve PR title and structured body.
   let rawBody = opts.body || "";
   if (!rawBody && opts.bodyFile && fs.existsSync(opts.bodyFile)) {
     rawBody = fs.readFileSync(opts.bodyFile, "utf8");
@@ -1020,7 +632,6 @@ export async function publishPullRequest(opts) {
     issues: ticketCtx?.ticket?.issues || [],
     figmaUrls: ticketCtx?.ticket?.figmaUrls || [],
     featureList: ticketCtx?.featureList || null,
-    screenshots: embeddableScreenshots,
   });
   const repoTemplate = detectRepoPrTemplate(gitTop);
   const bq = ticketCtx?.batchQueue;
@@ -1041,21 +652,19 @@ export async function publishPullRequest(opts) {
       title,
       body,
       issueKeys: allIssueKeys,
-      screenshots: embeddableScreenshots,
-      assetBranch: assetRes.assetBranch,
       repoPrTemplate: repoTemplate?.relPath || null,
       remainingQueuedIssues: remainingInQueue,
       draft: Boolean(opts.draft),
     };
   }
 
-  // 7. Push feature branch to remote
+  // 6. Push feature branch to remote
   execSync(`git push -u ${remoteName} "${headBranch}"`, {
     cwd: gitTop,
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-  // 8. Create or update PR (try `gh` CLI first, fall back to REST API if `gh` unavailable or fails)
+  // 7. Create or update PR (try `gh` CLI first, fall back to REST API if `gh` unavailable or fails)
   const ghCliResult = openOrUpdateViaGhCli({
     gitTop,
     ...ghRemote,
@@ -1117,8 +726,6 @@ export async function publishPullRequest(opts) {
     title,
     issueKeys: allIssueKeys,
     draft: Boolean(opts.draft),
-    screenshots: embeddableScreenshots,
-    assetBranch: assetRes.pushed ? assetRes.assetBranch : null,
     remainingQueuedIssues: queueAdvance ? queueAdvance.remainingIssues || [] : remainingInQueue,
     queueAdvance,
     ...prResult,
