@@ -36,16 +36,18 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
 ## Mandatory 2-Stage Workflow
 
 ### Stage 1: Fetch, Bootstrap Component Registry (First Run), Build, Render & Verify (Up to 3 Rounds)
+Online requests inherit FIGMA_TOKEN from the process environment. Never put the token on the command line.
+
 0. **Screen Node Pre-Flight (STOP & ASK IF TARGET SCREEN IS UNCERTAIN)**:
    - Check the fetched Figma node outline (`figmaTargets` or `probe_summary.json`) against the ticket. If the URL lacks a screen `node-id`, points to a multi-screen page/section/flow board, or does not clearly match the requested screen, inspect available frames via `--discover` if needed:
      ```bash
-     FIGMA_TOKEN=$FIGMA_TOKEN node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs --discover <fileKey> [--query "<keywords>"]
+     node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs --discover <fileKey> [--query "<keywords>"]
      ```
      Then **STOP immediately** and ask the user to confirm the exact target screen Frame `node-id` / URL—never guess UI from text.
 1. **Fetch & Auto-Match External Registry (or Reuse Step 1 Grounding Output)**:
    Store per-task Figma output inside `<repoRoot>/.audit/<issue-key>/figma-<nodeId>` (automatically excluded via `.git/info/exclude`). Step 1/2 probing & design read only the lightweight `<2KB` `probe_summary.json`; Step 3 UI implementation reads the full layout files (`framelink.json`, `math_hints.json`, `assets_manifest.json`, `raw_v1.json`). If `raw_v1.json` was already fetched there during Step 1, reuse it directly (run `--reapply-registry` if `component_registry.json` changed); otherwise fetch now:
    ```bash
-   FIGMA_TOKEN=$FIGMA_TOKEN node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs <fileKey> <nodeId> <repoRoot>/.audit/<issue-key>/figma-<nodeId> --repo <repoRoot>
+   node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs <fileKey> <nodeId> <repoRoot>/.audit/<issue-key>/figma-<nodeId> --repo <repoRoot>
    ```
 2. **Read Structured Truth & Bootstrap/Update Component Registry if Needed**:
    - Read `<externalFigmaOutDir>/math_hints.json` (`workspace_registry_path`, `component_registry_path`, `component_registry_exists`, `matched_components`, `figma_component_candidates`, `viewport_bg_color`, `clamped_radii`, `scaled_texts`, `boxes`), `framelink.json`, `assets_manifest.json`, and `raw_v1.json`.

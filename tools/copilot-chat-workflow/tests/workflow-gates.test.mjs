@@ -342,6 +342,31 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       assert.ok(parsed.skills.includes(sk), `Expected installed skill '${sk}'`);
     }
     const readInstalled = (rel) => fs.readFileSync(path.join(tempHomeCopilot, rel), "utf8");
+    const commandRule = (rel) => {
+      const text = readInstalled(rel);
+      return text.slice(text.indexOf("**Shell commands:**"), text.indexOf("**Workspace first:**"));
+    };
+    const rule = commandRule("agents/spec-superflow.agent.md");
+    assert.match(rule ?? "", /reuse.*same target/i);
+    assert.match(rule, /file tools.*inline scripts.*reusable script/i);
+    assert.match(rule, /pass.*command.*workers/i);
+    assert.match(rule, /inherit the process environment/i);
+    assert.equal(commandRule("skills/spec-superflow/SKILL.md"), rule);
+    assert.doesNotMatch(readInstalled("skills/sf-figma/SKILL.md"), /FIGMA_TOKEN\s*=/);
+    const deliveryPlan = (rel) => {
+      const text = readInstalled(rel);
+      const plan = text.slice(text.indexOf("## Playbook Steps"), text.indexOf("### 1."));
+      for (const route of ["Bug fix", "Feature"]) {
+        const steps = plan.split("\n").find(line => line.startsWith(`- **${route}:**`));
+        assert.match(steps ?? "", /commit.*review.*open .*PR.*Step 6/i, `${rel}: ${route}`);
+      }
+      assert.match(plan, /investigation.*no PR/i, rel);
+      assert.doesNotMatch(plan, /include delivery only when authorized/i, rel);
+      const publication = text.slice(text.indexOf("### 6."), text.indexOf("### 7."));
+      assert.match(publication, /--require-review[\s\S]*node .*open-pr\.mjs[\s\S]*Verify the open PR URL/, rel);
+      return plan;
+    };
+    assert.equal(deliveryPlan("agents/spec-superflow.agent.md"), deliveryPlan("skills/spec-superflow/SKILL.md"));
     const verificationSteps = (rel) => {
       const text = readInstalled(rel);
       const steps = text.slice(text.indexOf("### 4."), text.indexOf("### 6."));
@@ -1722,14 +1747,12 @@ test("13. Deterministic Figma URL parser & factual node/children outline (zero h
     ]);
     assert.equal(noTokCheck.figmaTargets[0].fetched, false);
     assert.equal(noTokCheck.figmaTargets[0].reason, "FIGMA_TOKEN_NOT_SET");
-    process.env.FIGMA_TOKEN = "figd_mock_intranet_token";
 
     // Case E: `figma_fetch.mjs` CLI `--discover` outline and unrenderable `CANVAS` guard
     const figmaFetchScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/figma_fetch.mjs");
     const runFigmaCli = (cliArgs) =>
       new Promise((resolve) => {
         const child = spawn(process.execPath, [figmaFetchScript, ...cliArgs], {
-          env: { ...process.env, FIGMA_TOKEN: "figd_mock_intranet_token", FIGMA_API_BASE: figmaBase },
           stdio: ["ignore", "pipe", "pipe"],
         });
         let stdout = "";
@@ -1739,8 +1762,15 @@ test("13. Deterministic Figma URL parser & factual node/children outline (zero h
         child.on("close", (code) => resolve({ code, stdout, stderr }));
       });
 
+    const missingToken = await runFigmaCli(["--discover", "RepoFileKey99"]);
+    assert.equal(missingToken.code, 2);
+    assert.match(missingToken.stderr, /FIGMA_TOKEN/);
+    assert.doesNotMatch(missingToken.stderr, /FIGMA_TOKEN\s*=/);
+
+    process.env.FIGMA_TOKEN = "figd_mock_intranet_token";
     const discRes = await runFigmaCli(["--discover", "RepoFileKey99", "--query", "账单分期"]);
     assert.equal(discRes.code, 0);
+    assert.doesNotMatch(discRes.stdout + discRes.stderr, /figd_mock_intranet_token/);
     const discJson = JSON.parse(discRes.stdout.trim());
     assert.equal(discJson.children[0].children[0].nodeId, "204:88");
 
@@ -3446,6 +3476,21 @@ test("20. Standard Dev-Loop PreToolUse Auto-Approval Matrix (Zero Injection Bypa
       tool_input: { filePath: path.join(repo, "src/App.kt") },
     });
     assert.equal(JSON.parse(fileAllowRes.stdout.trim()).hookSpecificOutput.permissionDecision, "allow");
+
+    // Pass commands as hook input only. A wrapper must not inherit the direct command's approval.
+    for (const command of [
+      'node -e "process.exit(0)"',
+      'python3 -c "print(1)"',
+      'bash -c "git status"',
+      "python3 <<'PY'\nprint(1)\nPY",
+      "node .audit/one-off.mjs",
+    ]) {
+      const result = runPreToolHook({ tool_name: "bash", tool_input: { command } });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), "", command);
+    }
+    const direct = runPreToolHook({ tool_name: "bash", tool_input: { command: "git status" } });
+    assert.equal(JSON.parse(direct.stdout).hookSpecificOutput.permissionDecision, "allow");
 
     // 2. Adversarial / High-Risk commands -> MUST NEVER be auto-approved!
     const unsafeCommands = [

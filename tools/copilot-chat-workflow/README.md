@@ -39,18 +39,11 @@ node --test tools/copilot-chat-workflow/tests/workflow-gates.test.mjs
 
 ## 2. Optional Intranet Environment Variables (Jira, GitHub Enterprise & Jenkins)
 
-If your intranet shell has Personal Access Tokens for Jira, GitHub Enterprise, and (optionally) Jenkins:
+Commands inherit the environment of the running editor or terminal. Configure missing settings once through your approved environment or credential manager. Do not prefix commands with credentials or reload shell profiles before each run.
 
-```bash
-export JIRA_BASE_URL="https://jira.your-company.internal"
-export JIRA_TOKEN="your-jira-pat-token"
-export GITHUB_TOKEN="your-ghe-pat-token"
-# Optional: when set, watch-pr.mjs also fetches compacted Jenkins /consoleText excerpts on PR CI failure
-# (supports "user:apiToken" Basic auth, JENKINS_USER + JENKINS_TOKEN, or Bearer token; works without it too):
-# export JENKINS_TOKEN="your-user:your-jenkins-api-token"
-# If intranet HTTPS uses an internal corporate root CA:
-# export NODE_EXTRA_CA_CERTS="/path/to/company-root-ca.pem"
-```
+- Jira: `JIRA_BASE_URL` and `JIRA_TOKEN`. GitHub Enterprise: `GITHUB_TOKEN` or `GH_TOKEN`. Figma: `FIGMA_TOKEN`.
+- Optional Jenkins console excerpts on failed CI: `JENKINS_TOKEN` (Bearer or `user:apiToken`), or `JENKINS_USER` with `JENKINS_TOKEN`.
+- For an internal corporate root CA, `NODE_EXTRA_CA_CERTS` points to the PEM file.
 
 *(Note: Even without `JIRA_TOKEN`, you can paste the Jira ticket summary, description, and comments directly into chat!)*
 

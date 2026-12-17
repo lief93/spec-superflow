@@ -3,10 +3,10 @@
  * Platform-Agnostic Figma Fetcher & Deterministic Normalizer (Android / iOS / HarmonyOS)
  * 100% Official Figma Web REST API (NO Desktop Plugin needed!) + Open-Source Framelink denoiser.
  *
- * Usage:
- *   FIGMA_TOKEN=figd_xxx node figma_fetch.mjs <fileKey> <nodeId> <outDir> [component_registry.json] [--repo <repoDir>]
- *   FIGMA_TOKEN=figd_xxx node figma_fetch.mjs --discover <fileKey> [--query "<screen keywords>"]
- *   FIGMA_TOKEN=figd_xxx node figma_fetch.mjs --check-siblings <fileKey> [--component-id <id>] [--name "<pattern>"] [--exclude-node <nodeId>]
+ * Usage (online requests inherit FIGMA_TOKEN):
+ *   node figma_fetch.mjs <fileKey> <nodeId> <outDir> [component_registry.json] [--repo <repoDir>]
+ *   node figma_fetch.mjs --discover <fileKey> [--query "<screen keywords>"]
+ *   node figma_fetch.mjs --check-siblings <fileKey> [--component-id <id>] [--name "<pattern>"] [--exclude-node <nodeId>]
  *   node figma_fetch.mjs --reapply-registry <outDir> [--repo <repoDir>] [--registry <component_registry.json>]
  *
  * Outputs (platform-agnostic):
@@ -224,11 +224,13 @@ if (isReapplyMode) {
 } else if (!canUseLocalCache && (!fileKey || (!isDiscoverMode && !isSiblingCheckMode && !nodeId) || !token)) {
   console.error(
     "Usage:\n" +
-      "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs <fileKey> <nodeId> [outDir] [component_registry.json] [--repo <repoDir>] [--force]\n" +
-      "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs --discover <fileKey> [--query \"<screen keywords>\"]\n" +
-      "  FIGMA_TOKEN=figd_xxx node figma_fetch.mjs --check-siblings <fileKey> [--component-id <id>] [--name \"<pattern>\"]\n" +
+      "  node figma_fetch.mjs <fileKey> <nodeId> [outDir] [component_registry.json] [--repo <repoDir>] [--force]\n" +
+      "  node figma_fetch.mjs --discover <fileKey> [--query \"<screen keywords>\"]\n" +
+      "  node figma_fetch.mjs --check-siblings <fileKey> [--component-id <id>] [--name \"<pattern>\"]\n" +
       "  node figma_fetch.mjs --reapply-registry <outDir> [--repo <repoDir>]\n" +
-      "[BLOCKER] A concrete single-screen <nodeId> and FIGMA_TOKEN are mandatory. NEVER guess UI from Jira text if <nodeId> is missing!"
+      "[BLOCKER] " + (!token
+        ? "Online requests require FIGMA_TOKEN in the process environment."
+        : "Provide a file key. For a screen fetch, specify the exact node ID; never guess it from Jira text.")
   );
   process.exit(2);
 }
