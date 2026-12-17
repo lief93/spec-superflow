@@ -1,0 +1,66 @@
+{
+  "name": "sf-native-todo",
+  "displayName": "Spec Superflow Native Todo",
+  "description": "Forward the current Copilot chat's progress to VS Code's native todo list.",
+  "version": "0.1.0",
+  "publisher": "spec-superflow",
+  "engines": {
+    "vscode": "^1.150.0"
+  },
+  "type": "commonjs",
+  "main": "./extension.js",
+  "scripts": {
+    "test": "node --test extension.test.js",
+    "build": "node build.mjs"
+  },
+  "contributes": {
+    "languageModelTools": [
+      {
+        "name": "sfTodo",
+        "toolReferenceName": "sfTodo",
+        "displayName": "Update Native Todo List",
+        "canBeReferencedInPrompt": true,
+        "modelDescription": "Manage the current VS Code chat's native todo list for multi-step tasks. Use sfTodo to plan and update progress. Send the entire list on every update, keeping IDs stable and at most one task in progress. An empty list clears the current list.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "todoList"
+          ],
+          "properties": {
+            "todoList": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "completed"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

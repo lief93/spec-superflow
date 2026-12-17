@@ -27,6 +27,8 @@ node tools/copilot-chat-workflow/install.mjs
 
 For VS Code only, run `node tools/copilot-chat-workflow/install.mjs --copilot-only` instead. This installs the shared runtime and Copilot files, binds hooks to the installing Node executable, registers the workspace-relative skill directory in user settings, and merges scoped terminal rules. No per-repo settings are needed. Reinstall if that Node executable moves. Existing opt-outs are reported in `vscodeSettings.blocked`; JSONC that cannot be parsed is left untouched. User settings do not override managed policies or workspace trust.
 
+Optional on VS Code 1.150: build the [native Todo bridge](native-todo/README.md) from source inside your network. The workflow installer does not download or install it.
+
 Copilot can select a user skill before a new repository's skills are indexed. The managed user skills are therefore discovery entries: they point to the full workspace instructions and local references. Seeing a user path on “Read skill” is expected; check the subsequent file reads for `.audit/.runtime/skills/`. Do not approve reads of external copies as a workaround.
 
 Verify installation with the offline gate unit test suite:
