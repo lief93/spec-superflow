@@ -12,7 +12,8 @@ import {
   isAutoApprovableSafeCommand,
   isAutoApprovableWorkspaceFileTool,
 } from "../scripts/vscode-hook-runner.mjs";
-import { SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES } from "../install.mjs";
+import { ensureVsCodeSettings, installCopilotEntry, SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES } from "../install.mjs";
+import { resolveVerifyDualGateScript } from "../scripts/legacy-compose-snapshot.mjs";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
 import http from "node:http";
 import { spawn } from "node:child_process";
@@ -305,7 +306,7 @@ test("4. final-diff-audit is 100% language-agnostic: never false-blocks TypeScri
 });
 
 test("5. install.mjs installs single master Spec Superflow agent, all 12 composable sf-* atomic skills (zero rigid role files or WASM binaries), and supports --uninstall", () => {
-  const tempHomeCopilot = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-install-test-"));
+  const tempHomeCopilot = fs.mkdtempSync(path.join(os.tmpdir(), "ewf install 测试-"));
   try {
     const out = execSync(`node "${INSTALL_SCRIPT}" --target "${tempHomeCopilot}"`, { encoding: "utf8" });
     const parsed = JSON.parse(out);
@@ -340,6 +341,25 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     for (const sk of expectedSkills) {
       assert.ok(parsed.skills.includes(sk), `Expected installed skill '${sk}'`);
     }
+    const readInstalled = (rel) => fs.readFileSync(path.join(tempHomeCopilot, rel), "utf8");
+    const verificationSteps = (rel) => {
+      const text = readInstalled(rel);
+      const steps = text.slice(text.indexOf("### 4."), text.indexOf("### 6."));
+      assert.ok(steps.includes("Read .audit/.runtime/skills/sf-sequence/SKILL.md"), rel);
+      assert.ok(steps.includes('Verify on the matching surface. "Inconclusive" or wrong-surface is not a pass. Flag it.'), rel);
+      assert.ok(steps.includes("Port shared-primitive improvements to all consumers and verify each."), rel);
+      const integrated = steps.indexOf("verify the integrated result");
+      assert.ok(steps.indexOf("Verify on the matching surface.") < integrated, rel);
+      assert.ok(integrated < steps.indexOf("run `git commit`"), rel);
+      assert.ok(text.indexOf("### 6.") < text.indexOf("Execute **`sf-review`**"), rel);
+      assert.doesNotMatch(text, /stage\/commit .*failing RED test/, rel);
+      return steps;
+    };
+    assert.equal(verificationSteps("agents/spec-superflow.agent.md"), verificationSteps("skills/spec-superflow/SKILL.md"));
+    const sequence = readInstalled("skills/sf-sequence/SKILL.md");
+    assert.match(sequence, /module.*cannot replace.*app build/i);
+    assert.match(sequence, /rerun the failed check/i);
+    assert.match(readInstalled("skills/sf-debug/SKILL.md"), /Unit tests show branch behavior, not bug absence/);
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-no-comments/references/comment-sicko.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-hillclimb/references/benchmark-checklist.md")));
@@ -351,13 +371,65 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/pick-golden-refs.mjs")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/signature-and-quality-gate.mjs")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "scripts/vscode-hook-runner.mjs")));
+    const hooks = JSON.parse(readInstalled("hooks/workflow-guards.json")).hooks;
+    assert.equal(Object.keys(hooks).length, 8);
+    for (const hook of Object.values(hooks).flat()) {
+      assert.equal(hook.command, parsed.hookCommand);
+      assert.ok(hook.command.includes(process.execPath));
+      assert.ok(hook.command.includes(tempHomeCopilot));
+    }
+    if (process.platform !== "win32") {
+      const cwd = path.join(tempHomeCopilot, "empty repo");
+      fs.mkdirSync(cwd);
+      execSync("git init -q", { cwd });
+      for (const event of ["SessionStart", "SubagentStart", "UserPromptSubmit"]) {
+        const out = execSync(hooks[event][0].command, {
+          cwd, encoding: "utf8", input: JSON.stringify({ cwd, hook_event_name: event, prompt: "test" }),
+          env: { ...process.env, PATH: "/usr/bin:/bin", AGENT_WORKFLOW_HOME: tempHomeCopilot },
+        });
+        assert.match(JSON.parse(out).hookSpecificOutput.additionalContext, /\.audit\/\.runtime\/skills\/<name>\/SKILL.md/);
+      }
+      const run = spawnSync(process.execPath, [".audit/.runtime/scripts/feature-list.mjs", "--mode=show", "--repo", ".", "--issue", "TEST-1"], { cwd, encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(JSON.parse(run.stdout).issueKey, "TEST-1");
+    }
 
+    for (const name of expectedSkills) {
+      const rel = "skills/" + name + "/SKILL.md";
+      const full = readInstalled(rel);
+      installCopilotEntry(path.join(tempHomeCopilot, "skills"), name);
+      const entry = readInstalled(rel);
+      assert.equal(entry.split("---")[1], full.split("---")[1]);
+      assert.ok(entry.includes(".audit/.runtime/skills/" + name + "/SKILL.md"));
+      assert.ok(!entry.includes("](mocking.md)"));
+    }
     execSync(`node "${INSTALL_SCRIPT}" --target "${tempHomeCopilot}" --uninstall`, { encoding: "utf8" });
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "agents/spec-superflow.agent.md")));
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "hooks/workflow-guards.json")));
   } finally {
     fs.rmSync(tempHomeCopilot, { recursive: true, force: true });
   }
+});
+
+test("VS Code settings register local skills idempotently and respect explicit restrictions", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-settings-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const settingsPath = path.join(root, "settings.json");
+  const rules = "chat.tools.terminal.autoApprove";
+  const skills = "chat.agentSkillsLocations";
+  const read = () => JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  fs.writeFileSync(settingsPath, JSON.stringify({ [rules]: true, [skills]: { ".custom": true } }));
+  assert.deepEqual(ensureVsCodeSettings({ settingsPath }).blocked, []);
+  assert.deepEqual(read()[skills], { ".custom": true, ".audit/.runtime/skills": true });
+  assert.deepEqual(read()[rules], SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES);
+  assert.equal(ensureVsCodeSettings({ settingsPath }).updated, false);
+  fs.writeFileSync(settingsPath, JSON.stringify({ "chat.useHooks": false, [rules]: { rg: false }, [skills]: { ".audit/.runtime/skills": false } }));
+  assert.equal(ensureVsCodeSettings({ settingsPath }).blocked.length, 2);
+  assert.equal(read()[rules].rg, false);
+  assert.equal(read()["chat.useHooks"], false);
+  fs.writeFileSync(settingsPath, "// keep me\n{}");
+  assert.ok(ensureVsCodeSettings({ settingsPath }).blocked.length);
+  assert.equal(fs.readFileSync(settingsPath, "utf8"), "// keep me\n{}");
 });
 
 test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main, and blocks PR if final-diff-audit fails", async () => {
@@ -3162,8 +3234,24 @@ test("19. Workspace-Internal .audit/.runtime Real-File Mirror (Zero Out-of-Works
     const session = recallSession({ repo });
     assert.match(session.context, /node \.audit\/\.runtime\/scripts\/memory-engine\.mjs/);
 
+    for (const name of ["spec-superflow", "sf-sequence", "sf-debug", "sf-test", "sf-pickup", "sf-conflict", "sf-babysit"]) {
+      const rel = path.join(name, "SKILL.md");
+      assert.equal(
+        fs.readFileSync(path.join(repo, ".audit", ".runtime", "skills", rel), "utf8"),
+        fs.readFileSync(path.join(srcSkills, rel), "utf8"),
+        `Workspace must receive the current rules for ${name}`
+      );
+    }
     const mirroredJira = path.join(repo, ".audit", ".runtime", "scripts", "jira-fetch.mjs");
     const mirroredReview = path.join(repo, ".audit", ".runtime", "skills", "sf-review", "SKILL.md");
+    assert.equal(resolveVerifyDualGateScript(repo), path.join(repo, ".audit/.runtime/skills/sf-figma/scripts/verify_dual_gate.mjs"));
+    assert.equal(syncWorkspaceRuntime(repo).copiedFiles, 0);
+    const original = fs.readFileSync(mirroredReview);
+    const timestamp = fs.statSync(mirroredReview).mtime;
+    fs.writeFileSync(mirroredReview, Buffer.alloc(original.length, 65));
+    fs.utimesSync(mirroredReview, timestamp, timestamp);
+    assert.equal(syncWorkspaceRuntime(repo).copiedFiles, 1);
+    assert.deepEqual(fs.readFileSync(mirroredReview), original);
     const mirroredFigmaFetch = path.join(repo, ".audit", ".runtime", "skills", "sf-figma", "scripts", "figma_fetch.mjs");
     for (const p of [mirroredJira, mirroredReview, mirroredFigmaFetch]) {
       assert.ok(fs.existsSync(p), `Expected mirrored file to exist: ${p}`);

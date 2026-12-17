@@ -59,6 +59,7 @@ Map each probe to a specific prediction, changing one variable at a time. Tag ev
 
 ## Phase 6 — Cleanup + post-mortem
 
-- [ ] Original repro no longer reproduces and regression test passes
+- [ ] Verify on the same surface. The original repro now passes. "Inconclusive" or wrong-surface is not a pass. Flag it. Unit tests show branch behavior, not bug absence.
+- [ ] Capture the original failing and passing outputs and run the regression test when applicable.
 - [ ] All `[DEBUG-...]` probes and temporary scratch files removed (`0` repo clutter)
 - [ ] Confirmed root cause stated clearly in the commit / PR message

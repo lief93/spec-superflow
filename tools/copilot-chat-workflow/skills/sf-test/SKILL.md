@@ -26,7 +26,7 @@ Before writing a single test import:
 **DO NOT write a pile of speculative shape-only tests detached from real behavior.** Horizontal bulk-testing tests *imagined* data shapes rather than *actual* behavior, producing insensitive tautological tests that pass when behavior breaks and fail on harmless refactors.
 
 **Correct approach — Vertical behavioral slices:**
-- **For Bug fixes (`sf-debug` + `sf-sequence`):** When the bug has a clear, practical local test seam, write ONE focused RED reproduction test for the exact symptom → verify it fails for the expected reason → write the minimal fix to go GREEN → commit failing-test-first then fix. When no practical test seam exists (pure UI layout, build config, device/bridge-only surface), **prefer no new test over a bad mock-only test** and verify on the closest real surface instead.
+- **For Bug fixes (`sf-debug` + `sf-sequence`):** When the bug has a clear, practical local test seam, write ONE focused RED reproduction test for the exact symptom → verify it fails for the expected reason → write the minimal fix to go GREEN → replay the original symptom and commit the passing test and fix together. When no practical test seam exists (pure UI layout, build config, device/bridge-only surface), **prefer no new test over a bad mock-only test** and verify on the original failing surface instead.
 - **For Features (`sf-sequence`):** Exercise real behavioral scenarios one by one through the module's public / existing seam (`0` pausing to ask the human to confirm internal seams when codebase architecture already defines them), asserting real state transitions, boundary inputs, and error handling.
 
 ## Workflow

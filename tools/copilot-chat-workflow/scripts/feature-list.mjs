@@ -21,6 +21,7 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { execSync } from "node:child_process";
 import { computeWorkspaceRunRoot, getRecordedBaseBranch } from "./jira-fetch.mjs";
@@ -554,9 +555,9 @@ function parseCliArgs(argv) {
 function isDirectCliRun(metaUrl) {
   const entry = process.argv[1];
   if (!entry || entry.startsWith("/$bunfs/")) return false;
-  if (metaUrl === `file://${entry}`) return true;
+  if (metaUrl === pathToFileURL(entry).href) return true;
   try {
-    return metaUrl === `file://${fs.realpathSync(entry)}`;
+    return metaUrl === pathToFileURL(fs.realpathSync(entry)).href;
   } catch {
     return false;
   }

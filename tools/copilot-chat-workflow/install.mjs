@@ -14,6 +14,7 @@
  *
  * Usage:
  *   node install.mjs                      # install across all local agent harnesses
+ *   node install.mjs --copilot-only       # shared runtime + VS Code, no other harnesses
  *   node install.mjs --target DIR         # install into a single isolated root (for testing)
  *   node install.mjs --git-hook REPO_DIR  # also wire untracked .git/hooks/pre-commit AST audit
  *   node install.mjs --uninstall          # cleanly remove installed files
@@ -21,7 +22,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,6 +40,8 @@ function parseArgs(argv) {
       args.configureVscode = false;
     } else if (argv[i] === "--git-hook" && argv[i + 1]) {
       args.gitHookRepo = path.resolve(argv[++i]);
+    } else if (argv[i] === "--copilot-only") {
+      args.copilotOnly = true;
     } else if (argv[i] === "--uninstall") {
       args.uninstall = true;
     } else if (argv[i] === "--no-vscode-settings") {
@@ -121,58 +124,59 @@ export const SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES = {
   grep: true,
 };
 
-function ensureVsCodeSettings({ uninstall = false } = {}) {
-  const settingsPath = getVsCodeUserSettingsPath();
-  if (!fs.existsSync(path.dirname(settingsPath))) return { updated: false, settingsPath };
-  let obj = {};
-  if (fs.existsSync(settingsPath)) {
-    try {
-      obj = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-    } catch {
-      return { updated: false, settingsPath };
-    }
+const skillLocation = ".audit/.runtime/skills";
+
+export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCodeUserSettingsPath() } = {}) {
+  if (!fs.existsSync(path.dirname(settingsPath))) {
+    return { updated: false, settingsPath, blocked: ["VS Code user directory not found"] };
+  }
+  const raw = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, "utf8") : "{}";
+  let obj;
+  try {
+    obj = JSON.parse(raw);
+  } catch {
+    return { updated: false, settingsPath, blocked: ["Cannot safely edit JSONC or invalid JSON; settings unchanged"] };
+  }
+  const isMap = (value) => value && typeof value === "object" && !Array.isArray(value);
+  const locations = {
+    "chat.agentFilesLocations": "~/.copilot/agents",
+    "chat.hookFilesLocations": "~/.copilot/hooks",
+    "chat.agentSkillsLocations": skillLocation,
+  };
+  const terminal = "chat.tools.terminal.autoApprove";
+  if (!isMap(obj) || Object.keys(locations).some(k => k in obj && !isMap(obj[k])) ||
+      (terminal in obj && typeof obj[terminal] !== "boolean" && !isMap(obj[terminal]))) {
+    return { updated: false, settingsPath, blocked: ["Invalid settings type; settings unchanged"] };
   }
 
+  const before = JSON.stringify(obj);
+  const flags = ["chat.useAgentSkills", "chat.useHooks", "chat.tools.terminal.enableAutoApprove"];
   if (uninstall) {
-    if (typeof obj["chat.tools.terminal.autoApprove"] === "object" && obj["chat.tools.terminal.autoApprove"] !== null) {
-      for (const k of Object.keys(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES)) {
-        delete obj["chat.tools.terminal.autoApprove"][k];
-      }
+    for (const [key, value] of Object.entries(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES)) {
+      if (JSON.stringify(obj[terminal]?.[key]) === JSON.stringify(value)) delete obj[terminal][key];
     }
-    fs.writeFileSync(settingsPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
-    return { updated: true, settingsPath, uninstalledRules: true };
+    if (obj["chat.agentSkillsLocations"]?.[skillLocation] === true) delete obj["chat.agentSkillsLocations"][skillLocation];
+  } else {
+    for (const flag of flags) obj[flag] ??= true;
+    obj["git.addAICoAuthor"] ??= "off";
+    for (const [key, location] of Object.entries(locations)) {
+      obj[key] ??= {};
+      obj[key][location] ??= true;
+    }
+    // Older installs used a boolean. Never turn an explicit opt-out into an allowlist.
+    if (obj[terminal] !== false) obj[terminal] = { ...SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES, ...obj[terminal] };
   }
-
-  obj["chat.useAgentSkills"] = true;
-  obj["chat.useHooks"] = true;
-  obj["git.addAICoAuthor"] = "off";
-  if (obj["chat.tools.terminal.enableAutoApprove"] === undefined) {
-    obj["chat.tools.terminal.enableAutoApprove"] = true;
+  const updated = before !== JSON.stringify(obj);
+  if (updated) fs.writeFileSync(settingsPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  if (uninstall) return { updated, settingsPath };
+  const saved = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  const blocked = flags.filter(key => saved[key] !== true);
+  for (const [key, location] of Object.entries(locations)) {
+    if (saved[key]?.[location] !== true) blocked.push(key + ": " + location);
   }
-  const existingAutoApprove =
-    typeof obj["chat.tools.terminal.autoApprove"] === "object" &&
-    obj["chat.tools.terminal.autoApprove"] !== null &&
-    !Array.isArray(obj["chat.tools.terminal.autoApprove"])
-      ? obj["chat.tools.terminal.autoApprove"]
-      : {};
-  obj["chat.tools.terminal.autoApprove"] = {
-    ...SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES,
-    ...existingAutoApprove,
-  };
-  obj["chat.agentFilesLocations"] = {
-    ...(typeof obj["chat.agentFilesLocations"] === "object" && obj["chat.agentFilesLocations"] !== null
-      ? obj["chat.agentFilesLocations"]
-      : {}),
-    "~/.copilot/agents": true,
-  };
-  obj["chat.hookFilesLocations"] = {
-    ...(typeof obj["chat.hookFilesLocations"] === "object" && obj["chat.hookFilesLocations"] !== null
-      ? obj["chat.hookFilesLocations"]
-      : {}),
-    "~/.copilot/hooks": true,
-  };
-  fs.writeFileSync(settingsPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
-  return { updated: true, settingsPath };
+  if (!isMap(saved[terminal])) blocked.push(terminal);
+  const registeredRules = Object.keys(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES).filter(k => Object.hasOwn(saved[terminal], k));
+  return { updated, settingsPath, skillLocation, registeredRules: registeredRules.length, blocked };
 }
 
 const DEPRECATED_SKILLS = [
@@ -259,7 +263,26 @@ function installSkillsToDir(skillsDestRoot) {
   return installed;
 }
 
-function installIntoRoot(target, uninstall) {
+function quoteCommandPath(file) {
+  if (process.platform === "win32") return '"' + file + '"';
+  return "'" + file.replaceAll("'", "'\\''") + "'";
+}
+
+// Copilot may resolve a user skill before the workspace index sees a first-turn mirror.
+// Keep discovery metadata here, but only one authoritative set of instructions in the repo.
+export function installCopilotEntry(skillsDest, name) {
+  const file = path.join(skillsDest, name, "SKILL.md");
+  const header = fs.readFileSync(file, "utf8").match(/^---\r?\n[\s\S]*?\r?\n---\r?\n/);
+  if (!header) throw new Error("Missing skill metadata: " + name);
+  const local = ".audit/.runtime/skills/" + name;
+  fs.writeFileSync(file, header[0] + "\n" + [
+    "This is a discovery entry only. Your first action MUST be to read " + local + "/SKILL.md in full using the file tool, relative to the current Git root.",
+    "Use " + local + "/ for all linked references and resources, including in subagents. Never resolve them against this entry's directory or invoke this skill again.",
+    "If the mirror is missing in a Git repository, report the missing workflow hook. Outside Git only, the full skill is at ~/.agent-workflow/skills/" + name + "/SKILL.md.",
+  ].join("\n") + "\n");
+}
+
+function installIntoRoot(target, uninstall, copilotEntries = false) {
   const manifestPath = path.join(target, ".enterprise-workflow-manifest.json");
   if (uninstall) {
     if (!fs.existsSync(manifestPath)) return { removed: 0 };
@@ -291,16 +314,19 @@ function installIntoRoot(target, uninstall) {
   // 2. Skills
   const skillsDest = path.join(target, "skills");
   for (const dir of installSkillsToDir(skillsDest)) {
+    if (copilotEntries) installCopilotEntry(skillsDest, dir);
     installedPaths.push(path.join("skills", dir));
   }
 
   // 3. Hooks
   const hooksDest = path.join(target, "hooks");
   fs.mkdirSync(hooksDest, { recursive: true });
-  fs.copyFileSync(
-    path.join(__dirname, "hooks", "workflow-guards.json"),
-    path.join(hooksDest, "workflow-guards.json")
-  );
+  const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, "hooks", "workflow-guards.json"), "utf8"));
+  const runner = path.join(target, "scripts", "vscode-hook-runner.mjs");
+  const hookCommand = [process.execPath, runner].map(quoteCommandPath).join(" ");
+  for (const entry of Object.values(hooks.hooks).flat()) entry.command = hookCommand;
+  const hooksFile = path.join(hooksDest, "workflow-guards.json");
+  fs.writeFileSync(hooksFile, JSON.stringify(hooks, null, 2) + "\n");
   installedPaths.push(path.join("hooks", "workflow-guards.json"));
 
   // 4. Scripts
@@ -327,6 +353,7 @@ function installIntoRoot(target, uninstall) {
 
   return {
     installedCount: installedPaths.length,
+    hookCommand,
     agents: fs.readdirSync(agentsDest).filter((f) => f.endsWith(".agent.md")),
     skills: fs.readdirSync(skillsDest),
   };
@@ -341,7 +368,7 @@ function installGitPreCommitHook(repoDir, scriptsDir) {
   const script = [
     "#!/usr/bin/env sh",
     "# Auto-installed untracked local pre-commit AST & constructor-pollution gate (0 repo pollution)",
-    `node "${path.join(scriptsDir, "final-diff-audit.mjs")}" --repo "$(git rev-parse --show-toplevel)"`,
+    `${quoteCommandPath(process.execPath)} ${quoteCommandPath(path.join(scriptsDir, "final-diff-audit.mjs"))} --repo "$(git rev-parse --show-toplevel)"`,
     "",
   ].join("\n");
   fs.writeFileSync(hookFile, script, { mode: 0o755 });
@@ -364,7 +391,7 @@ function main() {
     ? path.resolve(process.env.OPENCODE_CONFIG_DIR)
     : path.join(home, ".config", "opencode");
   const opencodePluginDest = path.join(opencodeConfigDir, "plugins", "enterprise-workflow.js");
-  const skillHarnesses = [
+  const skillHarnesses = args.copilotOnly ? [] : [
     path.join(home, ".agents", "skills"),
     path.join(home, ".claude", "skills"),
     path.join(home, ".cursor", "skills"),
@@ -374,7 +401,7 @@ function main() {
   if (args.uninstall) {
     installIntoRoot(universalRoot, true);
     const cop = installIntoRoot(copilotRoot, true);
-    if (fs.existsSync(opencodePluginDest)) {
+    if (!args.copilotOnly && fs.existsSync(opencodePluginDest)) {
       fs.rmSync(opencodePluginDest, { force: true });
     }
     const allManagedSkills = [
@@ -414,16 +441,18 @@ function main() {
       ensureVsCodeSettings({ uninstall: true });
     }
     console.log(
-      JSON.stringify({ ok: true, uninstalled: true, copilotRemoved: cop.removed, opencodePluginRemoved: true }, null, 2)
+      JSON.stringify({ ok: true, uninstalled: true, copilotRemoved: cop.removed, opencodePluginRemoved: !args.copilotOnly }, null, 2)
     );
     return;
   }
 
   // Install universal runtime + Copilot harness + OpenCode plugin + standard Agent Skills directories
   installIntoRoot(universalRoot, false);
-  const copRes = installIntoRoot(copilotRoot, false);
-  fs.mkdirSync(path.dirname(opencodePluginDest), { recursive: true });
-  fs.copyFileSync(path.join(__dirname, "plugins", "opencode", "enterprise-workflow.js"), opencodePluginDest);
+  const copRes = installIntoRoot(copilotRoot, false, true);
+  if (!args.copilotOnly) {
+    fs.mkdirSync(path.dirname(opencodePluginDest), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, "plugins", "opencode", "enterprise-workflow.js"), opencodePluginDest);
+  }
 
   const syncedSkillRoots = [];
   for (const skRoot of skillHarnesses) {
@@ -432,6 +461,7 @@ function main() {
   }
 
   const vscodeSettings = args.configureVscode ? ensureVsCodeSettings() : { updated: false };
+  if (vscodeSettings.blocked?.length) process.exitCode = 1;
   const gitHook = args.gitHookRepo
     ? installGitPreCommitHook(args.gitHookRepo, path.join(universalRoot, "scripts"))
     : null;
@@ -439,10 +469,11 @@ function main() {
   console.log(
     JSON.stringify(
       {
-        ok: true,
+        ok: !process.exitCode,
+        hookCommand: copRes.hookCommand,
         universalRuntime: universalRoot,
         copilotTarget: copilotRoot,
-        opencodePlugin: opencodePluginDest,
+        opencodePlugin: args.copilotOnly ? null : opencodePluginDest,
         syncedSkillHarnesses: syncedSkillRoots,
         agents: copRes.agents,
         skills: copRes.skills,
@@ -458,9 +489,9 @@ function main() {
 function isDirectCliRun(metaUrl) {
   const entry = process.argv[1];
   if (!entry || entry.startsWith("/$bunfs/")) return false;
-  if (metaUrl === `file://${entry}`) return true;
+  if (metaUrl === pathToFileURL(entry).href) return true;
   try {
-    return metaUrl === `file://${fs.realpathSync(entry)}`;
+    return metaUrl === pathToFileURL(fs.realpathSync(entry)).href;
   } catch {
     return false;
   }

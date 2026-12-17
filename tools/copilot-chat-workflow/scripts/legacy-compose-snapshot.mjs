@@ -24,7 +24,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { getWorkflowHome } from "./memory-engine.mjs";
 
 export function detectAndroidNamespace(gitTop) {
@@ -132,8 +132,9 @@ function isPureUiSafeKotlinFile(absFile) {
   return true;
 }
 
-function resolveVerifyDualGateScript() {
+export function resolveVerifyDualGateScript(gitTop) {
   const candidates = [
+    path.join(gitTop, ".audit", ".runtime", "skills", "sf-figma", "scripts", "verify_dual_gate.mjs"),
     path.join(getWorkflowHome(), "skills", "sf-figma", "scripts", "verify_dual_gate.mjs"),
     path.join(getWorkflowHome(), "skills", "figma-to-ui", "scripts", "verify_dual_gate.mjs"),
     path.resolve(__dirname, "../../../skills/figma-to-ui/scripts/verify_dual_gate.mjs"),
@@ -377,7 +378,7 @@ export function runLegacyComposeSnapshot(opts) {
 
   // 5. Run Dual-Layer Orthogonal Pixel/SSIM Gate if `--figma-dir` has `ground_truth.png`
   if (groundTruthPng && fs.existsSync(groundTruthPng)) {
-    const gateScript = resolveVerifyDualGateScript();
+    const gateScript = resolveVerifyDualGateScript(gitTop);
     const nodePath = resolveNodePathForGate();
     const gateArgs = [gateScript, groundTruthPng, opts.outPng || renderedPng];
     if (manifestPath && fs.existsSync(manifestPath)) gateArgs.push(manifestPath);
@@ -415,9 +416,9 @@ export function runLegacyComposeSnapshot(opts) {
 function isDirectCliRun(metaUrl) {
   const entry = process.argv[1];
   if (!entry || entry.startsWith("/$bunfs/")) return false;
-  if (metaUrl === `file://${entry}`) return true;
+  if (metaUrl === pathToFileURL(entry).href) return true;
   try {
-    return metaUrl === `file://${fs.realpathSync(entry)}`;
+    return metaUrl === pathToFileURL(fs.realpathSync(entry)).href;
   } catch {
     return false;
   }

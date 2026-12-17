@@ -14,6 +14,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { execSync } from "node:child_process";
 import {
   runFinalDiffAudit,
@@ -32,6 +33,7 @@ import {
   checkDestructiveCommandOrLock,
   runSingleFileRepoLinter,
   syncWorkspaceRuntime,
+  WORKSPACE_RUNTIME_HINT,
 } from "./memory-engine.mjs";
 
 const BUILD_CACHE_PATH_RE =
@@ -690,14 +692,15 @@ async function handleVsCodeHook() {
 
   // Timing 2: UserPromptSubmit -> sync workspace runtime + attach <=5 matched memory cards
   if (/^userPromptSubmit$/i.test(eventName)) {
-    syncWorkspaceRuntime(gitTop);
+    const runtime = syncWorkspaceRuntime(gitTop);
     const prompt = String(payload.prompt || payload.user_prompt || payload.message || "");
     const rec = recallForPrompt({ repo: gitTop, prompt, sessionId });
-    if (rec.reminder) {
+    const context = [runtime.synced && WORKSPACE_RUNTIME_HINT, rec.reminder].filter(Boolean).join("\n");
+    if (context) {
       await writeOutAndSetExit({
         hookSpecificOutput: {
           hookEventName: "UserPromptSubmit",
-          additionalContext: rec.reminder,
+          additionalContext: context,
         },
       });
     }
@@ -860,9 +863,9 @@ async function handleVsCodeHook() {
 function isDirectCliRun(metaUrl) {
   const entry = process.argv[1];
   if (!entry || entry.startsWith("/$bunfs/")) return false;
-  if (metaUrl === `file://${entry}`) return true;
+  if (metaUrl === pathToFileURL(entry).href) return true;
   try {
-    return metaUrl === `file://${fs.realpathSync(entry)}`;
+    return metaUrl === pathToFileURL(fs.realpathSync(entry)).href;
   } catch {
     return false;
   }

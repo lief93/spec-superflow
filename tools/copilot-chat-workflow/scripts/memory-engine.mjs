@@ -29,7 +29,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { execSync, spawnSync } from "node:child_process";
 import { isTestFile, isSourceFile } from "./file-classify.mjs";
 
@@ -121,6 +121,9 @@ function syncDirRealFilesIncremental(srcDir, destDir) {
   if (!srcDir || !fs.existsSync(srcDir)) return 0;
   // Guard against syncing a directory onto itself
   if (realPathSafe(srcDir) === realPathSafe(destDir)) return 0;
+  if (fs.lstatSync(destDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error("Refusing to mirror through a symlink: " + destDir);
+  }
   fs.mkdirSync(destDir, { recursive: true });
 
   const keepNames = new Set();
@@ -144,7 +147,7 @@ function syncDirRealFilesIncremental(srcDir, destDir) {
         const dstLstat = fs.lstatSync(destPath);
         if (dstLstat.isSymbolicLink()) {
           fs.unlinkSync(destPath);
-        } else if (dstLstat.isFile() && dstLstat.size === st.size && Math.abs(dstLstat.mtimeMs - st.mtimeMs) < 1000) {
+        } else if (dstLstat.isFile() && dstLstat.size === st.size && fs.readFileSync(srcPath).equals(fs.readFileSync(destPath))) {
           needCopy = false;
         }
       } catch {}
@@ -174,29 +177,34 @@ function syncDirRealFilesIncremental(srcDir, destDir) {
 /**
  * Mirrors lightweight pure-text workflow `scripts/` and `skills/` (excluding `node_modules`)
  * as real physical files inside `<gitTop>/.audit/.runtime/` (locally excluded via `.git/info/exclude`).
- * Eliminates 100% of VS Code out-of-workspace file-read/terminal permission prompts under strict IT policies!
+ * Only the workflow mirror is local; durable memory and dependency caches stay outside the repository.
  */
 export function syncWorkspaceRuntime(repoDir) {
   const gitTop = getGitTopOrNull(repoDir);
   if (!gitTop) return { synced: false, reason: "not-a-git-repo" };
 
+  const runtimeRoot = path.join(gitTop, ".audit", ".runtime");
+  for (const dir of [path.dirname(runtimeRoot), runtimeRoot]) {
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error("Refusing to mirror through a symlink: " + dir);
+    }
+  }
   ensureGitInfoExclude(gitTop, ".audit/");
 
   const sourceRoots = [
     getWorkflowHome(),
     path.join(os.homedir(), ".agent-workflow"),
-    path.join(os.homedir(), ".copilot"),
     path.resolve(__memDirname, ".."),
   ];
   const chosenRoot = sourceRoots.find(
     (r) =>
       r &&
+      path.resolve(r) !== path.join(os.homedir(), ".copilot") &&
       fs.existsSync(path.join(r, "scripts", "memory-engine.mjs")) &&
       fs.existsSync(path.join(r, "skills", "spec-superflow", "SKILL.md"))
   );
   if (!chosenRoot) return { synced: false, reason: "no-workflow-source" };
 
-  const runtimeRoot = path.join(gitTop, ".audit", ".runtime");
   let copiedFiles = 0;
   copiedFiles += syncDirRealFilesIncremental(path.join(chosenRoot, "scripts"), path.join(runtimeRoot, "scripts"));
   copiedFiles += syncDirRealFilesIncremental(path.join(chosenRoot, "skills"), path.join(runtimeRoot, "skills"));
@@ -212,6 +220,9 @@ export function syncWorkspaceRuntime(repoDir) {
 
   return { synced: true, gitTop, runtimeRoot, copiedFiles };
 }
+
+export const WORKSPACE_RUNTIME_HINT =
+  "For spec-superflow and sf-* skills, read .audit/.runtime/skills/<name>/SKILL.md directly from the Git root, including its relative references. Use .audit/.runtime/scripts/ for workflow commands. Pass these paths to subagents; do not load same-name user/global copies.";
 
 /**
  * Computes a stable project slug shared across git worktrees of the same repository.
@@ -649,6 +660,7 @@ export function recallSession({ repo = process.cwd() } = {}) {
   const { dirs, topics } = loadMergedMemories(repo);
   const lines = [
     `<project-memory project="${dirs.slug}">`,
+    ...(syncRes.synced ? [WORKSPACE_RUNTIME_HINT] : []),
     `Persist new/corrected durable project norms immediately with: ${memScriptCmd} --mode=remember --repo "${gitTop || repo}" --title "..." --paths "..." --enforcement advise|block-write|require-companion --command "..." --body "..."`,
     "Commit hygiene: never add Co-authored-by / --trailer / AI attribution lines or override git user.name/user.email.",
   ];
@@ -1527,9 +1539,9 @@ async function main() {
 function isDirectCliRun(metaUrl) {
   const entry = process.argv[1];
   if (!entry || entry.startsWith("/$bunfs/")) return false;
-  if (metaUrl === `file://${entry}`) return true;
+  if (metaUrl === pathToFileURL(entry).href) return true;
   try {
-    return metaUrl === `file://${fs.realpathSync(entry)}`;
+    return metaUrl === pathToFileURL(fs.realpathSync(entry)).href;
   } catch {
     return false;
   }
