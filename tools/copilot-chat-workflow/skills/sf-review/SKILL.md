@@ -10,7 +10,7 @@ Two-axis review of the diff between `HEAD` (including working tree if dirty) and
 - **Standards** — does the code conform to this repository's local conventions, recorded `sf-memory` rules, constructor/test purity, and baseline OOP design quality?
 - **Spec** — does the code faithfully implement the originating Jira ticket / spec / `feature_list.json` steps without unrequested legacy deletions or scope creep?
 
-Both axes run as **parallel read-only sub-agents** (`explore` / `readonly: true`) in fresh isolated contexts so neither sees the author's rationalization or pollutes the other's verdict.
+Both axes run as **parallel read-only sub-agents** in fresh isolated contexts so neither sees the author's rationalization or pollutes the other's verdict. An assigned reviewer performs only its own axis, never spawns another reviewer and never edits the candidate. The only permitted review write is its own prescribed workflow signoff for an active run.
 
 ## Process
 
@@ -53,7 +53,9 @@ On top of Tier A, carry the Fowler smell baseline (_Refactoring_, ch.3) below. *
 
 ### 4. Spawn both read-only sub-agents in parallel
 
-Send a single turn spawning **two parallel read-only sub-agents** (`explore` / `readonly: true`). **Open each sub-agent's kickoff with `Read .audit/.runtime/skills/sf-review/SKILL.md in full before anything else.`** (since fresh sub-agents do not inherit loaded skills unless they read the file directly):
+Coordinator only: launch **two parallel read-only sub-agents**. **Open each sub-agent's kickoff with `Read .audit/.runtime/skills/sf-review/SKILL.md in full before anything else.`** Assign one axis each, the same pinned base and HEAD, and the same diff scope (including `--committed-only` when applicable).
+
+In Copilot SDK use two distinct `task` calls with permitted reviewer capabilities, not a Local-only `readonly` argument. Collect both final reports by agent ID with `read_agent` if asynchronous. For active runs require both reviewers' own signoffs and `feature-list.mjs --mode=verify --require-review` on that same diff. If delegation or signing is denied, report the blocked axis; never grant extra permissions, sign for a reviewer or infer PASS from task completion.
 
 #### Spec Sub-Agent Brief
 - Inspect `git diff <fixed-point>...HEAD` (and working tree diff), `final-diff-audit.mjs` output (`legacyDeletionWarnings`), and `feature-list.mjs --mode=show --repo .` (or user spec).

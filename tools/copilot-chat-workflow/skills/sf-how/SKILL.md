@@ -11,7 +11,7 @@ If the exploration scope is ambiguous on a read-only question, state your interp
 
 ## 1. Explain
 
-Spawn one read-only subagent (`explore` / `readonly: true`) that explores and explains in one pass (when already running inside the spawned read-only `sf-how` subagent, execute the brief below directly). Give it the question and this brief:
+Spawn one read-only subagent to explore and explain in one pass. In Copilot SDK use `task` with the available exploration role, not a Local-only `readonly` parameter. Collect any background result with `read_agent`. If already the assigned explorer, execute the brief directly without spawning again. Give it the question and this brief:
 
 > You are writing an architectural explanation for a senior engineer. Explore the codebase and write an explanation that a senior engineer unfamiliar with this area could read and walk away with a solid mental model. They should understand the architecture well enough to start working in it confidently: entry-to-exit runtime call chain, where each piece of state and error handling is owned across layers, module/file boundaries, existing reusable containers/components/helpers with their real type and function signatures, and any downstream routes or contracts the flow touches (noting explicitly if a target route or screen does not exist yet in `HEAD`). Explore only the currently checked-out `HEAD` tree (and `git log HEAD -- <path>` if historical context is needed—never inspect `git log --all`, `git reflog`, or other branches). You have read-only access to the codebase.
 
