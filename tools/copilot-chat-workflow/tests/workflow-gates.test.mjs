@@ -27,6 +27,7 @@ import {
 } from "../scripts/jira-fetch.mjs";
 import {
   parseGitHubRemote,
+  buildStructuredPrBody,
   resolveGitHubApiBase,
   inspectUpstreamBaseSync,
   publishPullRequest,
@@ -358,11 +359,12 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       const plan = text.slice(text.indexOf("## Playbook Steps"), text.indexOf("### 1."));
       for (const route of ["Bug fix", "Feature"]) {
         const steps = plan.split("\n").find(line => line.startsWith(`- **${route}:**`));
-        assert.match(steps ?? "", /commit.*review.*open .*PR.*Step 6/i, `${rel}: ${route}`);
+        assert.match(steps ?? "", /commit.*review.*open .*PR.*watch/i, `${rel}: ${route}`);
       }
       assert.match(plan, /investigation.*no PR/i, rel);
       assert.doesNotMatch(plan, /include delivery only when authorized/i, rel);
       const publication = text.slice(text.indexOf("### 6."), text.indexOf("### 7."));
+      assert.doesNotMatch(publication, /## Verification/i, rel);
       assert.match(publication, /--require-review[\s\S]*node .*open-pr\.mjs[\s\S]*Verify the open PR URL/, rel);
       return plan;
     };
@@ -455,6 +457,12 @@ test("VS Code settings register local skills idempotently and respect explicit r
   fs.writeFileSync(settingsPath, "// keep me\n{}");
   assert.ok(ensureVsCodeSettings({ settingsPath }).blocked.length);
   assert.equal(fs.readFileSync(settingsPath, "utf8"), "// keep me\n{}");
+});
+
+test("PR cleanup preserves Markdown examples and similarly named sections", () => {
+  const example = "## What changed\n~~~md\n## Verification\n~~~\n\n## Verification settings\nKeep these.";
+  const rawBody = example + "\n\n## Verification\n```text\n## Test output\n```\n\n## Checklist\n- [x] Accepted";
+  assert.equal(buildStructuredPrBody({ rawBody }), example + "\n\n## Checklist\n- [x] Accepted\n");
 });
 
 test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main, and blocks PR if final-diff-audit fails", async () => {
@@ -563,25 +571,70 @@ test("6. open-pr parses GitHub & GHE remotes, auto-cuts feature branch off main,
       fs.writeFileSync(gh, `#!/bin/sh
 case "$1 $2" in
   "--version ") exit 0 ;;
-  "pr list") echo '[]' ;;
+  "pr list")
+    if test -f "$AGENT_WORKFLOW_HOME/draft"; then
+      echo '[{"number":1,"url":"https://github.com/acme/demo/pull/1","isDraft":true}]'
+    elif test -f "$AGENT_WORKFLOW_HOME/published.md"; then
+      echo '[{"number":1,"url":"https://github.com/acme/demo/pull/1"}]'
+    else
+      echo '[]'
+    fi ;;
+  "pr edit") exit 0 ;;
   "pr create")
     while [ "$1" != "--body-file" ] && [ "$#" -gt 0 ]; do shift; done
     cp "$2" "$AGENT_WORKFLOW_HOME/published.md" || exit 1
     echo "https://github.com/acme/demo/pull/1" ;;
+  "api /repos/acme/demo/pulls/1")
+    printf '{"state":"open","mergeable":true,"mergeable_state":"clean","head":{"sha":"%s","ref":"feat/proj-909"},"base":{"ref":"main"}}' "$(git rev-parse HEAD)" ;;
+  "api graphql") echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+  "api /repos/acme/demo/commits/"*/status)
+    if test -f "$AGENT_WORKFLOW_HOME/failed"; then
+      echo '{"state":"failure","statuses":[{"context":"Jenkins","state":"failure"}]}'
+    else
+      echo '{"state":"success","statuses":[{"context":"Jenkins","state":"success"}]}'
+    fi ;;
+  "api /repos/acme/demo/commits/"*/check-runs*) echo '{"check_runs":[]}' ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
-      const publish = spawnSync(process.execPath, [
+      const publishCli = (...flags) => spawnSync(process.execPath, [
         path.join(WORKFLOW_ROOT, "scripts/open-pr.mjs"), "--repo", repo, "--base", "main", "--allow-behind-base",
+        "--body", "## Why\nRefresh profile header.\n\n## Verification\n### Android\nLocal build log",
+        ...flags,
       ], {
         encoding: "utf8",
-        env: { ...process.env, PATH: wfHome + path.delimiter + process.env.PATH, GIT_ALLOW_PROTOCOL: "file", GH_TOKEN: "", GITHUB_TOKEN: "" },
+        timeout: 10000,
+        env: { ...process.env, PATH: wfHome + path.delimiter + process.env.PATH, GIT_ALLOW_PROTOCOL: "file", GH_TOKEN: "", GITHUB_TOKEN: "", GITHUB_API_URL: "", GITHUB_GRAPHQL_URL: "", GITHUB_PR_DRAFT: "" },
       });
+      const publish = publishCli();
       assert.equal(publish.status, 0, publish.stderr || publish.stdout);
       assert.equal(JSON.parse(publish.stdout).action, "created");
+      assert.equal(JSON.parse(publish.stdout).watch.kind, "READY");
+      assert.match(publish.stderr, /PUBLISHED.*acme\/demo\/pull\/1/);
+      fs.writeFileSync(path.join(wfHome, "failed"), "");
+      const updated = publishCli();
+      assert.equal(updated.status, 4, updated.stderr);
+      const result = JSON.parse(updated.stdout);
+      assert.equal(result.action, "updated");
+      assert.equal(result.published, true);
+      assert.equal(result.stage, "PR_WATCH");
+      assert.equal(result.watch.blocker.kind, "failing-checks");
+      for (const flag of ["--no-watch", "--draft", "--dry-run"]) {
+        const skipped = publishCli(flag);
+        assert.equal(skipped.status, 0, skipped.stderr);
+        assert.equal(JSON.parse(skipped.stdout).watch, undefined);
+        assert.doesNotMatch(skipped.stderr, /PUBLISHED/);
+      }
+      fs.writeFileSync(path.join(wfHome, "draft"), "");
+      const existingDraft = publishCli();
+      assert.equal(existingDraft.status, 0, existingDraft.stderr);
+      assert.equal(JSON.parse(existingDraft.stdout).draft, true);
+      assert.doesNotMatch(existingDraft.stderr, /PUBLISHED/);
       const refs = execSync(`git --git-dir="${bareRemote}" for-each-ref --format="%(refname)" refs/heads`, { encoding: "utf8" });
       assert.equal(refs.trim(), "refs/heads/feat/proj-909");
       const publishedBody = fs.readFileSync(path.join(wfHome, "published.md"), "utf8");
+      assert.match(publishedBody, /Refresh profile header\./);
+      assert.doesNotMatch(publishedBody, /## Verification|### Android|Local build log/);
       assert.doesNotMatch(publishedBody, /UI Screenshots|pr-assets|<img|\.png/);
       assert.match(publishedBody, /## Checklist/);
       assert.deepEqual(fs.readFileSync(actPng), pngMagic);
@@ -591,10 +644,12 @@ esac
         repo,
         base: "main",
         branch: "feat/proj-909",
-        body: "## Why\nRefresh profile header.\n\n## What changed\n- Updated `src/App.kt`",
+        body: "## Why\r\nRefresh profile header.\r\n\r\n## verification\r\nLocal test log\r\n\r\n## What changed\r\n- Updated `src/App.kt`",
         dryRun: true,
       });
       assert.equal(richPr.ok, true);
+      assert.doesNotMatch(richPr.body, /## verification|Local test log/i);
+      assert.match(richPr.body, /## What changed\r?\n- Updated `src\/App.kt`/);
       assert.match(richPr.body, /## Jira/);
       assert.match(richPr.body, /\[PROJ-909\]\(https:\/\/jira\.corp\.internal\/browse\/PROJ-909\)/);
       assert.match(richPr.body, /\[Figma Design\]\(https:\/\/www\.figma\.com\/design\/abc123\/Profile\?node-id=1-2\)/);
@@ -2960,12 +3015,24 @@ test("18. watch-pr polls GHE StatusContext & CheckRuns with GITHUB_TOKEN alone, 
   let prMergeState = "blocked";
   let unresolvedThread = false;
   let jenkinsAuthSeen = "";
+  const sonarRequests = [];
+  let sonarDenied = false;
 
   let mockOrigin = "";
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, mockOrigin);
 
-    // Mock Jenkins `/consoleText` endpoint (handles normalized Blue Ocean URL!)
+    if (u.pathname.startsWith("/sonar/api/")) {
+      sonarRequests.push({ u, auth: req.headers.authorization });
+      res.writeHead(sonarDenied ? 403 : 200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(u.pathname.endsWith("/project_status")
+        ? { projectStatus: { status: "ERROR", conditions: [
+          { status: "ERROR", metricKey: "new_coverage", actualValue: "65", errorThreshold: "80" },
+          { status: "OK", metricKey: "coverage" },
+        ] } }
+        : { issues: [{ rule: "kotlin:S123", component: "app:src/App.kt", line: 12, message: "Unused variable", severity: "MAJOR" }] }));
+      return;
+    }
     if (u.pathname === "/job/Mobile/job/android-app/job/PR-42/7/consoleText") {
       jenkinsAuthSeen = req.headers.authorization || "";
       if (!jenkinsAuthSeen.startsWith("Basic ")) {
@@ -3119,8 +3186,17 @@ test("18. watch-pr polls GHE StatusContext & CheckRuns with GITHUB_TOKEN alone, 
     }
 
     if (u.pathname === "/api/v3/repos/mobile/android-app/commits/deadbeef1234567/check-runs") {
+      if (pollPhase === "denied") {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ total_count: 0, check_runs: [] }));
+      const runs = pollPhase === "sonar" ? [{
+        id: 99, name: "SonarQube Code Analysis", status: "completed", conclusion: "failure",
+        details_url: mockOrigin + "/sonar/dashboard?id=mobile%3Aapp&pullRequest=42",
+      }] : [];
+      res.end(JSON.stringify({ total_count: runs.length, check_runs: runs }));
       return;
     }
 
@@ -3152,6 +3228,11 @@ test("18. watch-pr polls GHE StatusContext & CheckRuns with GITHUB_TOKEN alone, 
     GITHUB_API_URL: process.env.GITHUB_API_URL,
     GITHUB_GRAPHQL_URL: process.env.GITHUB_GRAPHQL_URL,
     JENKINS_TOKEN: process.env.JENKINS_TOKEN,
+    JENKINS_API_TOKEN: process.env.JENKINS_API_TOKEN,
+    JENKINS_URL: process.env.JENKINS_URL,
+    SONAR_HOST_URL: process.env.SONAR_HOST_URL,
+    SONAR_TOKEN: process.env.SONAR_TOKEN,
+    SONAR_PROJECT_KEY: process.env.SONAR_PROJECT_KEY,
   };
 
   try {
@@ -3159,6 +3240,8 @@ test("18. watch-pr polls GHE StatusContext & CheckRuns with GITHUB_TOKEN alone, 
     process.env.GITHUB_API_URL = `${mockOrigin}/api/v3`;
     process.env.GITHUB_GRAPHQL_URL = `${mockOrigin}/api/graphql`;
     delete process.env.JENKINS_TOKEN;
+    delete process.env.JENKINS_API_TOKEN;
+    delete process.env.SONAR_PROJECT_KEY;
 
     // Verify Blue Ocean & classic URL normalization
     const candidates = resolveJenkinsBuildBaseCandidates(
@@ -3184,12 +3267,42 @@ test("18. watch-pr polls GHE StatusContext & CheckRuns with GITHUB_TOKEN alone, 
     // B. With optional JENKINS_TOKEN set: automatically fetches & compacts `/consoleText` error stacktrace (ANSI-stripped)!
     process.env.JENKINS_TOKEN = "ci-user:secret-api-token";
     pollPhase = "failing";
+    process.env.JENKINS_URL = mockOrigin + "/other";
+    assert.equal((await watchPullRequest(baseOpts)).exitCode, 4);
+    assert.equal(jenkinsAuthSeen, "");
+    process.env.JENKINS_URL = mockOrigin;
     const enrichedFail = await watchPullRequest(baseOpts);
     assert.equal(enrichedFail.exitCode, 4);
     assert.ok(jenkinsAuthSeen.startsWith("Basic "));
     assert.match(enrichedFail.blocker.ci.failed[0].jenkinsConsoleExcerpt, /Unresolved reference: missingToken/);
     assert.doesNotMatch(enrichedFail.blocker.ci.failed[0].jenkinsConsoleExcerpt, /\x1B\[/);
 
+    pollPhase = "sonar";
+    process.env.SONAR_TOKEN = "mock-sonar-token";
+    process.env.SONAR_HOST_URL = mockOrigin + "/sonar";
+    const sonarFail = await watchPullRequest(baseOpts);
+    assert.equal(sonarFail.exitCode, 4);
+    const sonar = sonarFail.blocker.ci.failed[0].sonar;
+    assert.equal(sonar.status, "ERROR");
+    assert.deepEqual(sonar.conditions.map(c => c.metricKey), ["new_coverage"]);
+    assert.equal(sonar.issues[0].line, 12);
+    assert.equal(sonar.issues[0].rule, "kotlin:S123");
+    assert.equal(sonarRequests.length, 2);
+    for (const {u, auth} of sonarRequests) {
+      assert.equal(auth, "Bearer mock-sonar-token");
+      assert.equal(u.searchParams.get("pullRequest"), "42");
+      assert.equal(u.searchParams.get("projectKey") || u.searchParams.get("componentKeys"), "mobile:app");
+    }
+    assert.doesNotMatch(JSON.stringify(sonarFail), /mock-sonar-token|secret-api-token/);
+    sonarDenied = true;
+    const denied = await watchPullRequest(baseOpts);
+    assert.equal(denied.exitCode, 4);
+    assert.match(denied.blocker.ci.failed[0].sonar.error, /403/);
+    sonarRequests.length = 0;
+    process.env.SONAR_HOST_URL = mockOrigin + "/elsewhere";
+    assert.equal((await watchPullRequest(baseOpts)).exitCode, 4);
+    assert.equal(sonarRequests.length, 0);
+    pollPhase = "failing";
     // C. Strict pstack triage priority: Conflicts (exit 2) > Review Threads (exit 3) > Failing Checks (exit 4)
     unresolvedThread = true;
     const threadVerdict = await watchPullRequest(baseOpts);
@@ -3212,6 +3325,19 @@ test("18. watch-pr polls GHE StatusContext & CheckRuns with GITHUB_TOKEN alone, 
     assert.equal(readyVerdict.exitCode, 0);
     assert.equal(readyVerdict.kind, "READY");
     assert.equal(readyVerdict.scope.pr.context.number, 42);
+    const expected = { headSha: "old-head", headBranch: "feat/proj-777", baseBranch: "main" };
+    const drift = await watchPullRequest({ ...baseOpts, expected });
+    assert.equal(drift.exitCode, 7);
+    assert.equal(drift.blocker.failure.kind, "pr-mismatch");
+    expected.headSha = "deadbeef1234567";
+    pollPhase = "denied";
+    const unreadable = await watchPullRequest({ ...baseOpts, expected });
+    assert.equal(unreadable.exitCode, 7);
+    pollPhase = "empty";
+    const empty = await watchPullRequest({ ...baseOpts, expected, maxQueryErrors: 1, noChecksGraceSeconds: 0 });
+    assert.equal(empty.exitCode, 7);
+    const resumed = await watchPullRequest({ ...baseOpts, maxQueryErrors: 1, noChecksGraceSeconds: 0 });
+    assert.equal(resumed.exitCode, 7);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     for (const [k, v] of Object.entries(prevEnv)) {

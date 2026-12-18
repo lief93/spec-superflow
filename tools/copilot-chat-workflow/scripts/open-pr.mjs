@@ -77,6 +77,7 @@ function parseArgs(argv) {
     else if (a === "--body-file" && argv[i + 1]) args.bodyFile = path.resolve(argv[++i]);
     else if (a === "--jira-url" && argv[i + 1]) args.jiraUrl = argv[++i].trim();
     else if (a === "--advance-queue") args.advanceQueue = true;
+    else if (a === "--no-watch") args.noWatch = true;
     else if (a === "--remote" && argv[i + 1]) args.remote = argv[++i].trim();
     else if (a === "--draft") args.draft = true;
     else if (a === "--ready") args.draft = false;
@@ -169,6 +170,22 @@ export function detectRepoPrTemplate(gitTop) {
   return null;
 }
 
+function omitVerification(body) {
+  let skipping = false;
+  let fence = "";
+  return body.split("\n").filter((line) => {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
+    } else if (marker) {
+      fence = marker;
+    } else if (/^ {0,3}#{1,2}[ \t]+/.test(line)) {
+      skipping = /^ {0,3}##[ \t]+Verification:?(?:[ \t]+#+)?\s*$/i.test(line);
+    }
+    return !skipping;
+  }).join("\n");
+}
+
 export function buildStructuredPrBody({
   rawBody = "",
   issueKey = "",
@@ -182,7 +199,7 @@ export function buildStructuredPrBody({
   const strippedAiRaw = String(rawBody || "")
     .replace(/^\s*(?:co-authored-by|assisted-by|generated[- ]by)\s*:[^\n]*(?:copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|users\.noreply\.github\.com)[^\n]*$/gim, "")
     .replace(/^\s*(?:🤖\s*)?generated with\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)[^\n]*$/gim, "");
-  const trimmedRaw = strippedAiRaw.trim();
+  const trimmedRaw = omitVerification(strippedAiRaw).trim();
   const cleanBase = String(process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
 
   // 1. Jira & Design Links Block (supports both single ticket and multi-Jira combined PRs!)
@@ -285,7 +302,7 @@ function openOrUpdateViaGhCli({ gitTop, host, owner, repo, baseBranch, headBranc
   try {
     const existing = spawnSync(
       "gh",
-      ["pr", "list", "--repo", repoSlug, "--head", headBranch, "--state", "open", "--json", "number,url"],
+      ["pr", "list", "--repo", repoSlug, "--head", headBranch, "--state", "open", "--json", "number,url,isDraft"],
       { cwd: gitTop, encoding: "utf8" }
     );
     if (existing.status === 0 && existing.stdout.trim()) {
@@ -298,7 +315,7 @@ function openOrUpdateViaGhCli({ gitTop, host, owner, repo, baseBranch, headBranc
           { cwd: gitTop, encoding: "utf8" }
         );
         if (edit.status === 0) {
-          return { action: "updated", transport: "gh-cli", number: pr.number, url: pr.url };
+          return { action: "updated", transport: "gh-cli", number: pr.number, url: pr.url, draft: pr.isDraft };
         }
       }
     }
@@ -367,7 +384,7 @@ async function openOrUpdateViaRestApi({ host, owner, repo, baseBranch, headBranc
         throw new Error(`GitHub REST PATCH PR #${pr.number} failed (${patchRes.status}): ${await patchRes.text()}`);
       }
       const updated = await patchRes.json();
-      return { action: "updated", transport: "github-rest-api", number: updated.number, url: updated.html_url };
+      return { action: "updated", transport: "github-rest-api", number: updated.number, url: updated.html_url, draft: updated.draft ?? pr.draft };
     }
   }
 
@@ -660,6 +677,7 @@ export async function publishPullRequest(opts) {
   }
 
   // 6. Push feature branch to remote
+  const headSha = execSync("git rev-parse HEAD", { cwd: gitTop, encoding: "utf8" }).trim();
   execSync(`git push -u ${remoteName} "${headBranch}"`, {
     cwd: gitTop,
     stdio: ["ignore", "pipe", "pipe"],
@@ -692,7 +710,10 @@ export async function publishPullRequest(opts) {
     }
   }
 
-  if (prResult?.number && ticketCtx?.runRoot) {
+  if (!prResult?.number || !prResult.url) {
+    return { ok: false, stage: "PR_IDENTITY", error: "Missing PR number or URL. Reconcile publication before retrying." };
+  }
+  if (ticketCtx?.runRoot) {
     try {
       const statePath = path.join(ticketCtx.runRoot, "state.json");
       const prev = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : {};
@@ -714,6 +735,29 @@ export async function publishPullRequest(opts) {
     } catch {}
   }
 
+  const published = { ...ghRemote, ...prResult, published: true, headBranch, baseBranch, headSha,
+    draft: prResult.draft ?? Boolean(opts.draft) };
+  let watch;
+  if (!published.draft && !opts.draft && !opts.noWatch) {
+    try {
+      const { parsePrUrl, parseArgs: watchArgs, watchPullRequest } = await import("./watch-pr.mjs");
+      const target = parsePrUrl(prResult.url);
+      if (target.number !== prResult.number || ["host", "owner", "repo"].some(k =>
+        target[k].toLowerCase() !== ghRemote[k].toLowerCase())) {
+        return { ...published, ok: false, stage: "PR_IDENTITY", error: "PR URL does not match the published repository and number." };
+      }
+      const emit = opts.onProgress;
+      emit?.({ kind: "PUBLISHED", url: prResult.url, headSha });
+      watch = await watchPullRequest({
+        ...watchArgs(["--repo-dir", gitTop, "--pr", prResult.url, "--interval", "60", "--timeout", "0", "--max-query-errors", "5"]),
+        expected: { headSha, headBranch, baseBranch },
+      }, { emit });
+      if (watch.kind !== "READY") return { ...published, ok: false, stage: "PR_WATCH", watch };
+    } catch (err) {
+      return { ...published, ok: false, stage: "PR_WATCH", error: err.message };
+    }
+  }
+
   const queueAdvance =
     opts.advanceQueue && remainingInQueue.length > 0
       ? advanceBatchQueue({ repo: gitTop, baseBranch })
@@ -721,15 +765,12 @@ export async function publishPullRequest(opts) {
 
   return {
     ok: true,
-    ...ghRemote,
-    baseBranch,
-    headBranch,
+    ...published,
     title,
     issueKeys: allIssueKeys,
-    draft: Boolean(opts.draft),
     remainingQueuedIssues: queueAdvance ? queueAdvance.remainingIssues || [] : remainingInQueue,
     queueAdvance,
-    ...prResult,
+    watch,
   };
 }
 
@@ -746,10 +787,11 @@ function isDirectCliRun(metaUrl) {
 
 if (isDirectCliRun(import.meta.url)) {
   const args = parseArgs(process.argv);
+  args.onProgress = (event) => process.stderr.write(JSON.stringify(event) + "\n");
   publishPullRequest(args)
     .then((res) => {
       process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
-      process.exitCode = res.ok ? 0 : 1;
+      process.exitCode = res.ok ? 0 : res.watch?.exitCode ?? 1;
     })
     .catch((err) => {
       process.stderr.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);

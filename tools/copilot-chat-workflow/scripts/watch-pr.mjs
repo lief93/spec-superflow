@@ -6,10 +6,7 @@
  *      intranet GitHub Enterprise Server (`/api/v3` & `/api/graphql`), with `gh` CLI fallback.
  *   2. Both GitHub `StatusContext` (intranet Jenkins webhook statuses) and `CheckRun`
  *      (GitHub Actions / Apps), plus PR bot comments (Jenkins / Sonar / lint bots).
- *   3. Optional `JENKINS_TOKEN` (or `JENKINS_USER` + `JENKINS_TOKEN`) failure log enrichment:
- *      when a check fails and `JENKINS_TOKEN` is set, automatically follows `target_url`
- *      (classic `/job/.../<n>/` or Blue Ocean `/blue/organizations/jenkins/...`) to fetch and
- *      compact `<buildUrl>/consoleText` error stacktraces without requiring Jenkins config when unset.
+ *   3. Optional Jenkins log excerpts and SonarQube PR quality gates/issues from configured services.
  *
  * Exit codes (100% compatible with upstream pstack `watch-pr`):
  *   0  : READY / MERGED / STATUS (`--status-only`)
@@ -400,6 +397,55 @@ export function extractJenkinsFailureExcerpt(rawText, maxLines = 70) {
   return sliced.join("\n").slice(-6000);
 }
 
+// Check links are untrusted. Credentials belong only to the configured service and path.
+function trustedService(base, link) {
+  if (!base || !link) return null;
+  try {
+    const root = new URL(base);
+    const target = new URL(link);
+    if (!["https:", "http:"].includes(root.protocol) || root.origin !== target.origin ||
+        root.username || root.password || target.username || target.password) return null;
+    const prefix = root.pathname.replace(/\/+$/, "");
+    if (target.pathname !== prefix && !target.pathname.startsWith(prefix + "/")) return null;
+    return { base: root.origin + prefix, target };
+  } catch {
+    return null;
+  }
+}
+
+async function sonarDetails(check, prNumber, fetchFn) {
+  const service = trustedService(process.env.SONAR_HOST_URL, check.link);
+  const token = process.env.SONAR_TOKEN?.trim();
+  if (!service || !token) return check;
+  const params = service.target.searchParams;
+  const key = params.get("id") || params.get("projectKey") || process.env.SONAR_PROJECT_KEY;
+  if (!key || (params.has("pullRequest") && params.get("pullRequest") !== String(prNumber))) return check;
+  if (!/sonar/i.test(check.name + " " + check.workflow) && !params.has("pullRequest")) return check;
+
+  async function get(endpoint, query) {
+    const search = new URLSearchParams({ ...query, pullRequest: String(prNumber) });
+    const res = await fetchFn(`${service.base}/api/${endpoint}?${search}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      redirect: "error", signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+  const sonar = { projectKey: key };
+  try {
+    const { projectStatus } = await get("qualitygates/project_status", { projectKey: key });
+    sonar.status = projectStatus.status;
+    sonar.conditions = (projectStatus.conditions || []).filter(c => c.status !== "OK")
+      .map(({ metricKey, comparator, actualValue, errorThreshold }) => ({ metricKey, comparator, actualValue, errorThreshold }));
+    const { issues } = await get("issues/search", { componentKeys: key, resolved: "false", ps: "10" });
+    sonar.issues = issues.slice(0, 10).map(({ rule, component, line, severity, message }) =>
+      ({ rule, component, line, severity, message: String(message || "").slice(0, 300) }));
+  } catch (err) {
+    sonar.error = /^HTTP \d{3}$/.test(err.message) ? err.message : "Sonar diagnostics unavailable";
+  }
+  return { ...check, sonar };
+}
+
 export async function enrichFailedChecksWithJenkinsLogs(failedChecks, fetchFn = fetch) {
   const authHeader = buildJenkinsAuthHeader();
   if (!authHeader || !Array.isArray(failedChecks) || failedChecks.length === 0) {
@@ -417,9 +463,11 @@ export async function enrichFailedChecksWithJenkinsLogs(failedChecks, fetchFn = 
     let resolvedConsoleUrl = "";
     for (const base of candidates) {
       const consoleUrl = `${base}/consoleText`;
+      if (!trustedService(process.env.JENKINS_URL, consoleUrl)) continue;
       try {
         const res = await fetchFn(consoleUrl, {
           headers: { Authorization: authHeader, Accept: "text/plain" },
+          redirect: "error",
           signal: AbortSignal.timeout(12000),
         });
         if (res.ok) {
@@ -656,6 +704,15 @@ export class GitHubForgeReader {
     });
   }
 
+  async confirmHead(context, expected) {
+    const pr = await this.restGetJson(context.host, `/repos/${context.owner}/${context.repo}/pulls/${context.number}`);
+    if (pr.state !== "open" || pr.draft || pr.head?.sha !== expected.headSha ||
+        pr.head?.ref !== expected.headBranch || pr.base?.ref !== expected.baseBranch) {
+      throw new WatcherQueryError({ kind: "pr-mismatch", retryable: false,
+        detail: "PR changed during CI checks. Reconcile the current PR before resuming." });
+    }
+  }
+
   async pullRequestAndThreads(context) {
     const prObj = await this.restGetJson(
       context.host,
@@ -716,12 +773,8 @@ export class GitHubForgeReader {
       if (!graphqlSucceeded) {
         // Pure REST fallback for older GHE appliances without GraphQL reviewThreads
         const [reviews, comments] = await Promise.all([
-          this.restGetJson(context.host, `/repos/${context.owner}/${context.repo}/pulls/${context.number}/reviews?per_page=100`).catch(
-            () => []
-          ),
-          this.restGetJson(context.host, `/repos/${context.owner}/${context.repo}/pulls/${context.number}/comments?per_page=100`).catch(
-            () => []
-          ),
+          this.restGetJson(context.host, `/repos/${context.owner}/${context.repo}/pulls/${context.number}/reviews?per_page=100`),
+          this.restGetJson(context.host, `/repos/${context.owner}/${context.repo}/pulls/${context.number}/comments?per_page=100`),
         ]);
 
         if (Array.isArray(reviews)) {
@@ -799,12 +852,15 @@ export class GitHubForgeReader {
       this.restGetJson(
         context.host,
         `/repos/${context.owner}/${context.repo}/commits/${encodeURIComponent(headSha)}/status`
-      ).catch(() => null),
+      ),
       this.restGetJson(
         context.host,
         `/repos/${context.owner}/${context.repo}/commits/${encodeURIComponent(headSha)}/check-runs?per_page=100`
-      ).catch(() => null),
+      ),
     ]);
+    if (!Array.isArray(combinedStatus?.statuses) || !Array.isArray(checkRunsObj?.check_runs)) {
+      throw new ChecksUnavailable("Incomplete commit status or check-runs response");
+    }
 
     const checks = [];
     const statuses = Array.isArray(combinedStatus?.statuses) ? combinedStatus.statuses : [];
@@ -949,6 +1005,7 @@ export function classifyPr(row, allowDraft = false) {
       kind: "ready-pr",
       context: row.context,
       url: row.facts.url,
+      headSha: row.facts.headRefOid,
       proof: {
         mergeability: "clear",
         threads: [],
@@ -969,10 +1026,16 @@ export async function readSnapshot({
   startedAtSeconds,
   nowSeconds,
   noChecksGraceSeconds,
+  expected,
   statusOnly = false,
   fetchFn = fetch,
 }) {
   const { facts, threads } = await reader.pullRequestAndThreads(context);
+  if (expected && (facts.headRefOid !== expected.headSha || facts.headRefName !== expected.headBranch ||
+      facts.baseRefName !== expected.baseBranch)) {
+    throw new WatcherQueryError({ kind: "pr-mismatch", retryable: false,
+      detail: "PR head or base changed. Verify the current branch and SHA before resuming." });
+  }
   if (facts.state === "MERGED" || facts.mergedAt !== null) {
     return { kind: "merged", context, facts };
   }
@@ -981,15 +1044,13 @@ export async function readSnapshot({
   }
 
   const checkRead = await reader.resolveChecks(context, facts.headRefOid);
-  if (checkRead.checks.length === 0 && !statusOnly) {
+  if (!checkRead.checks.some(c => c.kind !== "code-review-gate") && !statusOnly &&
+      !threads.length && facts.mergeable !== "CONFLICTING" && facts.mergeStateStatus !== "DIRTY" &&
+      facts.reviewDecision !== "CHANGES_REQUESTED" && !facts.isDraft) {
     const elapsed = nowSeconds - startedAtSeconds;
-    // Wait during the initial webhook registration grace period (or while GitHub reports BLOCKED/UNKNOWN mergeability)
-    // so we never falsely report READY 1 second after pushing a PR before Jenkins registers its `pending` status.
-    if (elapsed < noChecksGraceSeconds || facts.mergeable === "UNKNOWN") {
-      throw new ChecksUnavailable(
-        `no CI checks registered yet on ${facts.headRefOid?.slice(0, 7) || "HEAD"} (waiting for Jenkins/CI webhook, ${Math.round(elapsed)}s/${noChecksGraceSeconds}s)`
-      );
-    }
+    throw new ChecksUnavailable(
+      `No CI checks registered on ${facts.headRefOid?.slice(0, 7) || "HEAD"} after ${Math.round(elapsed)}s`
+    );
   }
 
   let failed = checkRead.checks.filter((c) => c.kind === "failed");
@@ -1004,7 +1065,8 @@ export async function readSnapshot({
   let recentBotComments = [];
   if (failed.length > 0 && !statusOnly) {
     [failed, recentBotComments] = await Promise.all([
-      enrichFailedChecksWithJenkinsLogs(failed, fetchFn),
+      Promise.all(failed.map(c => sonarDetails(c, context.number, fetchFn)))
+        .then(checks => enrichFailedChecksWithJenkinsLogs(checks, fetchFn)),
       reader.recentBotIssueComments(context),
     ]);
   }
@@ -1129,6 +1191,7 @@ export function renderPretty(verdict) {
           if (f.jenkinsConsoleExcerpt) {
             lines.push(`  Jenkins log excerpt (${f.jenkinsConsoleUrl}):\n${f.jenkinsConsoleExcerpt}`);
           }
+          if (f.sonar) lines.push("  Sonar: " + JSON.stringify(f.sonar));
         }
         return `${lines.join("\n")}\n`;
       }
@@ -1202,14 +1265,13 @@ export async function watchPullRequest(rawOptions, runtime = {}) {
         startedAtSeconds: started,
         nowSeconds: clock.now(),
         noChecksGraceSeconds: rawOptions.noChecksGraceSeconds,
+        expected: rawOptions.expected,
         statusOnly: rawOptions.statusOnly,
         fetchFn,
       });
       failures = 0;
     } catch (err) {
       if (!(err instanceof WatcherQueryError)) throw err;
-      // If initial checks haven't registered yet and we passed the grace window cleanly on a repo without CI,
-      // loop once more so `readSnapshot` sees `elapsed >= noChecksGraceSeconds` and resolves `ci-clean`.
       if (err instanceof ChecksUnavailable && clock.now() - started < rawOptions.noChecksGraceSeconds) {
         const waitSec = Math.min(rawOptions.interval, Math.max(0.05, rawOptions.noChecksGraceSeconds - (clock.now() - started)));
         emit(
@@ -1291,6 +1353,14 @@ export async function watchPullRequest(rawOptions, runtime = {}) {
     }
 
     if (decision.kind === "ready" || decision.kind === "merged") {
+      if (decision.kind === "ready" && rawOptions.expected) {
+        try {
+          await reader.confirmHead(context, rawOptions.expected);
+        } catch (err) {
+          return stamp({ kind: "BLOCKER", terminal: true, exitCode: 7,
+            blocker: { kind: "status-query", failures: 1, failure: err.failure || { detail: err.message } } });
+        }
+      }
       return stamp({
         kind: "READY",
         terminal: true,

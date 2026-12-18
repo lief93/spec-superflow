@@ -37,12 +37,16 @@ Verify installation with the offline gate unit test suite:
 node --test tools/copilot-chat-workflow/tests/workflow-gates.test.mjs
 ```
 
-## 2. Optional Intranet Environment Variables (Jira, GitHub Enterprise & Jenkins)
+## 2. Automatic PR watch and optional intranet diagnostics
+
+After creating or updating a PR, `open-pr.mjs` runs `watch-pr.mjs` in the same process every 60 seconds until ready or blocked. Draft requests, `--dry-run` and explicit `--no-watch` skip monitoring. Progress goes to stderr; stdout contains the final JSON. A nonzero result with `published: true` and `stage: PR_WATCH` means publication succeeded. Handle the watcher verdict, do not publish again. After a fix push, resume only the watcher. No automatic merges.
 
 Commands inherit the environment of the running editor or terminal. Configure missing settings once through your approved environment or credential manager. Do not prefix commands with credentials or reload shell profiles before each run.
 
 - Jira: `JIRA_BASE_URL` and `JIRA_TOKEN`. GitHub Enterprise: `GITHUB_TOKEN` or `GH_TOKEN`. Figma: `FIGMA_TOKEN`.
-- Optional Jenkins console excerpts on failed CI: `JENKINS_TOKEN` (Bearer or `user:apiToken`), or `JENKINS_USER` with `JENKINS_TOKEN`.
+- For Jenkins failure logs, configure the trusted `JENKINS_URL` including any service path, plus `JENKINS_TOKEN` (Bearer or `user:apiToken`), or `JENKINS_USER` with `JENKINS_TOKEN`. Token alone no longer authorizes requests to a check URL.
+- For failed SonarQube checks, configure `SONAR_HOST_URL` and `SONAR_TOKEN` (Bearer). The script uses the linked project key or `SONAR_PROJECT_KEY` and the current PR number for failed quality conditions and up to ten unresolved issues.
+- Use trusted HTTPS endpoints. Diagnostics only follow matching service links, without redirects. Missing diagnostics never override GitHub's failed check. No checks registered after grace and retries is a blocker, not a pass.
 - For an internal corporate root CA, `NODE_EXTRA_CA_CERTS` points to the PEM file.
 
 *(Note: Even without `JIRA_TOKEN`, you can paste the Jira ticket summary, description, and comments directly into chat!)*
