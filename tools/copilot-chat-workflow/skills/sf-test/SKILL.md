@@ -17,9 +17,10 @@ See [tests.md](tests.md) for concrete patterns and [mocking.md](mocking.md) for 
 
 ## Mandatory Legacy Repository Test-Stack Rule
 
-Before writing a single test import:
-1. Read **1–2 real existing test files** in the repository's test directories (`git log --no-merges -n 10 --format="%h %cs %s" --stat` on `test` / `ohosTest` / `Tests` / `__tests__`) AND inspect the repository's dependency manifests (`build.gradle*`, `oh-package.json5`, `package.json`, `Cargo.toml`, `pyproject.toml`, `Package.swift`).
+Before adding or changing tests:
+1. Read **1–2 real existing test files** of the same kind in the affected module, starting with the brief's references. Check recent examples (`git log HEAD --no-merges -n 10 --format="%h %cs %s" --stat -- <test-dir>`) and the module's dependency manifests. If no local match exists, use the closest comparable tests as guidance, not mandatory style. If none exist, rely on documented rules and installed dependencies.
 2. Copy the **exact installed test runner, assertion library, coroutine/async test harness, and fake/mock conventions** already present in the repository. **Never** import an uninstalled test framework or add unapproved test dependencies.
+3. Follow established naming, setup and assertion conventions. Reuse applicable test bases, fixtures and helpers instead of recreating them.
 
 ## Anti-Pattern: Horizontal Blind Bulk-Test Slicing
 

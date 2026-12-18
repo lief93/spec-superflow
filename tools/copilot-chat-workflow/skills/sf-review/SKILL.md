@@ -71,6 +71,7 @@ In Copilot SDK use two distinct `task` calls with permitted reviewer capabilitie
 
 #### Standards Sub-Agent Brief
 - Inspect `git diff <fixed-point>...HEAD`, `final-diff-audit.mjs`, `memory-engine.mjs --mode=recall-session`, and **read 1–2 real existing files from recent `<fixed-point>` commits (`git log --no-merges -n 10 --format="%h %cs %s" --stat -- <dir>`) in every touched layer** (production, config/dependencies, and test directories).
+- For changed tests, independently select baseline examples of the same kind in the affected module. Compare naming, test bases, setup, fixtures/helpers, mocks, async handling and assertions. Even on PASS, cite the example paths and what matched or differed in the verdict. If no local example exists, state that and identify any fallback; a different module's style alone is not a violation.
 - Audit against **Step 3** above: any **Tier A** breach (recorded memory/standards, established sibling-file repository conventions & mechanisms, or seam/boundary/test authenticity) is a **Hard Violation** requiring `verdict: FAIL`; **Tier B** Fowler smells are reported only as non-blocking **Judgment Notes** (suppressed whenever Tier A repo precedent endorses the pattern).
 - If an active `feature_list.json` run exists, execute the binding signoff command before returning:
   ```bash
