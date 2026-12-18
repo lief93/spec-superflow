@@ -11,6 +11,14 @@ In a sweep, migration, or multi-step feature, each unit is a bracket: known-good
 
 Deliver in the order that proves the work: write the failing test first, then the fix. Keep them in one green commit when splitting would leave a failing revision. Core types and scaffold before the feature. The baseline before the treatment. Each commit lands on its own.
 
+## Routine client probes
+
+For every client behavior change, including small fixes, the implementer tries to break each affected flow as part of its normal verification. No extra agents needed. Skip device work for changes with no app interaction, such as documentation or unit tests alone.
+
+- Exercise the normal path and a relevant failure or boundary case through the real entry point. For logic alone use the native runner with boundary inputs, repeated events or controlled concurrency. Keep a reproducible input or seed.
+- For interactions, use a test device or emulator and disposable data. Try a plausible disruption (rapid repeat taps, back and re-entry, background/resume, interrupted requests or denied permissions). Check the resulting state and recovery, including unintended duplicate effects. Inspect app-specific crash, exception and hang/ANR logs for the run window without clearing logs. Do not disrupt a user's device, use live transactions or change global settings.
+- Record the target, actions, expected vs observed state and relevant log result. For an in-scope failure, reproduce, fix, add regression coverage where practical and replay both paths. Missing required evidence blocks the commit; do not claim unrelated pre-existing failures as regressions.
+
 ## Before every commit
 
 1. **Choose the check from the change, not the result.** Use the repository's documented build and test commands. A module check is sufficient only for a self-contained change with no wider obligation. For client integration, build the affected app variant. For a shared primitive, trace all consumers, adapt them as needed and verify each on its real path.

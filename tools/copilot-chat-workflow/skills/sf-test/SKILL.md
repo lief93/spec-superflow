@@ -36,7 +36,7 @@ Before adding or changing tests:
 - Respect the pre-agreed public seam from `sf-design` (`0` test-induced constructor pollution on existing production classes).
 - Prioritize critical behaviors, state transitions, and boundary/error conditions over trivial getter/data-class boilerplate.
 
-### 2. Incremental Behavioral Verification & Two Imagined Edits
+### 2. Incremental Behavioral Verification
 For each behavior and branch:
 - Exercise the **real** class / ViewModel / reducer / function under test through its public / pre-agreed seam (never mock the subject itself, and never re-implement business formulas inside the test file).
 - Mock/substitute **only** true external system boundaries per [mocking.md](mocking.md), with one dedicated shape per external operation, and derive expected values from concrete independent literals in the requirement.
@@ -46,7 +46,15 @@ For each behavior and branch:
   2. **Change the internals** while keeping every observable result identical: if the test fails, it is coupled to implementation—re-anchor it to the public seam.
 - Run the repository's real test command and confirm GREEN before advancing.
 
-### 3. Refactor Only While GREEN
+### 3. Prove test sensitivity
+
+For each critical behavior covered by new or changed tests (including regression fixes), demonstrate a real failure and recovery. A focused pre-fix RED for the same symptom followed by GREEN already counts. Otherwise:
+
+1. Run the focused test on the green candidate. In an isolated temporary copy of that exact candidate, change one production behavior (e.g. omit an effect or invert a guard). Confirm the diff contains only that mutation relative to the candidate. Never mutate the developer's working files, change the test to force failure, or stage the mutation.
+2. Rerun the same test. Require the intended assertion to fail, not a build error, timeout or unrelated failure. If it stays green, strengthen the test and repeat. Restore the clean candidate in the copy, confirm no residual diff and rerun the same test to GREEN.
+3. Report the command, the fault, the failing assertion and restored result. If the proof is unavailable, report the gap instead of marking the check passed.
+
+### 4. Refactor Only While GREEN
 - Never refactor while RED. Get to GREEN first, then clean up duplication or shallow wrappers while keeping the behavioral suite GREEN.
 
 ## Checklist Per Test
