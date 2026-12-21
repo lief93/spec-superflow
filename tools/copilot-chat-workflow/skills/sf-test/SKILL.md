@@ -18,9 +18,9 @@ See [tests.md](tests.md) for concrete patterns and [mocking.md](mocking.md) for 
 ## Mandatory Legacy Repository Test-Stack Rule
 
 Before adding or changing tests:
-1. Read **1–2 real existing test files** of the same kind in the affected module, starting with the brief's references. Check recent examples (`git log HEAD --no-merges -n 10 --format="%h %cs %s" --stat -- <test-dir>`) and the module's dependency manifests. If no local match exists, use the closest comparable tests as guidance, not mandatory style. If none exist, rely on documented rules and installed dependencies.
-2. Copy the **exact installed test runner, assertion library, coroutine/async test harness, and fake/mock conventions** already present in the repository. **Never** import an uninstalled test framework or add unapproved test dependencies.
-3. Follow established naming, setup and assertion conventions. Reuse applicable test bases, fixtures and helpers instead of recreating them.
+1. Read **1–2 real existing test files** of the same kind in the **same test directory / source set** of the affected module, starting with the brief's references. Check recent examples (`git log HEAD --no-merges -n 10 --format="%h %cs %s" --stat -- <test-dir>`) and the module's dependency manifests. If no local match exists in that test directory/source set, use the closest comparable tests as guidance, not mandatory style. If none exist, rely on documented rules and installed dependencies.
+2. **The repo overrides:** Copy the **exact installed test runner, assertion library, coroutine/async test harness, and that test suite's established layer seam** (what sibling tests in that directory instantiate for real vs. fake/mock across UI vs. unit/integration suites). **Never** import an uninstalled test framework, add unapproved test dependencies, or override an established suite seam with generic outside testing preferences.
+3. Follow established naming, setup, resource/string lookup, and assertion conventions. Reuse applicable test bases, fixtures, and helpers instead of recreating them or hardcoding localized literals where siblings resolve resources dynamically.
 
 ## Anti-Pattern: Horizontal Blind Bulk-Test Slicing
 
@@ -38,8 +38,8 @@ Before adding or changing tests:
 
 ### 2. Incremental Behavioral Verification
 For each behavior and branch:
-- Exercise the **real** class / ViewModel / reducer / function under test through its public / pre-agreed seam (never mock the subject itself, and never re-implement business formulas inside the test file).
-- Mock/substitute **only** true external system boundaries per [mocking.md](mocking.md), with one dedicated shape per external operation, and derive expected values from concrete independent literals in the requirement.
+- Exercise the **real subject under test** through that suite's public / established seam (never mock the subject itself, and never re-implement business formulas inside the test file).
+- When no established sibling test seam dictates otherwise, mock/substitute **only** true external system boundaries per [mocking.md](mocking.md), with one dedicated shape per external operation, and derive expected values from concrete independent literals in the requirement (using the suite's established resource/helper lookup where applicable).
 - **Cover distinct branches in pairs:** Pair `"this never happens"` (guard/error/invalid/disabled/boundary branch) with `"a case where it does happen"` (valid/active branch) rather than testing only a single happy-path branch.
 - **Judge each test against two imagined edits:**
   1. **Break the behavior** (return a wrong value, skip or double an effect, flip a branch condition): if the test still passes, it proves nothing—rewrite or delete it.

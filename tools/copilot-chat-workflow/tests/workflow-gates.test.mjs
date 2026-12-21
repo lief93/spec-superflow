@@ -387,6 +387,16 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(sequence, /module.*cannot replace.*app build/i);
     assert.match(sequence, /rerun the failed check/i);
     assert.match(readInstalled("skills/sf-debug/SKILL.md"), /Unit tests show branch behavior, not bug absence/);
+    const reviewSkill = readInstalled("skills/sf-review/SKILL.md");
+    assert.match(reviewSkill, /The repo overrides:/);
+    assert.doesNotMatch(reviewSkill, /class\/ViewModel\/function/);
+    assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
+    const testSkill = readInstalled("skills/sf-test/SKILL.md");
+    const mockingDoc = readInstalled("skills/sf-test/mocking.md");
+    assert.match(testSkill, /The repo overrides:/);
+    assert.doesNotMatch(testSkill, /ViewModel/);
+    assert.match(mockingDoc, /The repo overrides:/);
+    assert.doesNotMatch(mockingDoc, /ViewModel/);
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-no-comments/references/comment-sicko.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-hillclimb/references/benchmark-checklist.md")));

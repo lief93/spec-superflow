@@ -1,6 +1,8 @@
 # When to Mock
 
-Mock at **system boundaries** only:
+**The repo overrides:** If existing sibling tests in the target test directory / source set establish a specific layer seam (for example, UI-layer tests driving a screen against a mocked/fake state holder while unit-layer tests exercise the real state holder and domain logic), follow that suite's established seam.
+
+Otherwise, mock at **system boundaries** only:
 
 - External APIs (network/RPC endpoints, payment, email, etc.)
 - Databases (prefer in-memory or local test stand-in when available)
@@ -9,10 +11,9 @@ Mock at **system boundaries** only:
 
 Don't mock:
 
-- Your own domain classes, state models, or reducers
-- Internal collaborators
-- The class / ViewModel / module under test itself
-- Anything you control in-process
+- The subject under test itself
+- Your own classes/modules or internal collaborators within that seam
+- Anything you control inside that seam
 
 ## Designing for Mockability at System Boundaries
 
