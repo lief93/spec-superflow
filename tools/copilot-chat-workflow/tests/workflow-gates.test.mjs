@@ -397,10 +397,14 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
     assert.doesNotMatch(reviewSkill, /Boundary & Type System Discipline:/);
     assert.doesNotMatch(reviewSkill, /Single State Owner & Domain Modeling/);
+    assert.doesNotMatch(reviewSkill, /read 1–2 real existing/);
+    assert.match(reviewSkill, /most similar and most complete/);
     const testSkill = readInstalled("skills/sf-test/SKILL.md");
     const mockingDoc = readInstalled("skills/sf-test/mocking.md");
     assert.match(testSkill, /The repo overrides:/);
     assert.match(testSkill, /without copying the whole repository/);
+    assert.match(testSkill, /most similar and most complete/);
+    assert.doesNotMatch(testSkill, /1–2 real existing/);
     assert.doesNotMatch(testSkill, /ViewModel/);
     assert.doesNotMatch(testSkill, /Refactor Only While GREEN/);
     assert.match(mockingDoc, /The repo overrides:/);
