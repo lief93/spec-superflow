@@ -424,10 +424,18 @@ async function sonarDetails(check, prNumber, fetchFn) {
 
   async function get(endpoint, query) {
     const search = new URLSearchParams({ ...query, pullRequest: String(prNumber) });
-    const res = await fetchFn(`${service.base}/api/${endpoint}?${search}`, {
+    const url = `${service.base}/api/${endpoint}?${search}`;
+    let res = await fetchFn(url, {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       redirect: "error", signal: AbortSignal.timeout(12000),
     });
+    if (res.status === 401) {
+      const basic = Buffer.from(`${token}:`).toString("base64");
+      res = await fetchFn(url, {
+        headers: { Authorization: `Basic ${basic}`, Accept: "application/json" },
+        redirect: "error", signal: AbortSignal.timeout(12000),
+      });
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   }
@@ -905,20 +913,20 @@ export class GitHubForgeReader {
     try {
       const list = await this.restGetJson(
         context.host,
-        `/repos/${context.owner}/${context.repo}/issues/${context.number}/comments?per_page=20`
+        `/repos/${context.owner}/${context.repo}/issues/${context.number}/comments?per_page=100&sort=created&direction=desc`
       );
       if (!Array.isArray(list)) return [];
-      return list
+      const sorted = [...list].sort((a, b) =>
+        String(a?.created_at || "").localeCompare(String(b?.created_at || ""))
+      );
+      return sorted
         .filter((c) => {
           const login = String(c?.user?.login || "").toLowerCase();
           const type = String(c?.user?.type || "").toLowerCase();
           const body = String(c?.body || "").toLowerCase();
           return (
             type === "bot" ||
-            login.includes("jenkins") ||
-            login.includes("sonar") ||
-            login.includes("ci") ||
-            login.includes("bot") ||
+            /(?:^|[-_])ci(?:$|[-_])|\[bot\]$|-bot$|jenkins|sonar|github-actions|bugbot/i.test(login) ||
             body.includes("build failed") ||
             body.includes("jenkins") ||
             body.includes("sonarqube")

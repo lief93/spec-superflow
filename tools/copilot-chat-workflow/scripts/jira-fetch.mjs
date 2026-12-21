@@ -158,9 +158,10 @@ export function isTicketWorkBranch(branchName, issueKeys = []) {
     if (lower.includes(k.toLowerCase())) return true;
   }
   if (
-    /^(?:feat|feature|fix|bugfix|bug|hotfix|chore|task|story|subtask|refactor|test|tests|docs|doc|style|perf|ci|build|wip|pr|draft|spike|exp|tmp|temp|user|users)\//i.test(
+    /^(?:feat|feature|fix|bugfix|bug|chore|task|story|subtask|refactor|test|tests|docs|doc|style|perf|ci|build|wip|pr|draft|spike|exp|tmp|temp|user|users)\//i.test(
       b
-    )
+    ) ||
+    /^hotfix\/[A-Z][A-Z0-9_]+-\d+/i.test(b)
   ) {
     return true;
   }
@@ -192,10 +193,12 @@ function extractExplicitTargetBranchFromPrompt(promptText, repoDir, remote = "or
 function inspectLocalReflogCreationParent(repoDir, curBranch, candidateSet, remote = "origin") {
   if (!curBranch) return "";
   try {
+    const cEnv = { ...process.env, LC_ALL: "C", LANG: "C" };
     const branchLogs = execSync(`git reflog show --format="%gs" "refs/heads/${curBranch}"`, {
       cwd: repoDir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      env: cEnv,
     })
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -220,6 +223,7 @@ function inspectLocalReflogCreationParent(repoDir, curBranch, candidateSet, remo
       cwd: repoDir,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      env: cEnv,
     })
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -763,7 +767,20 @@ function adfToPlainText(node) {
 }
 
 function buildAuthHeader(token) {
-  if (token.includes(":")) return `Basic ${Buffer.from(token).toString("base64")}`;
+  const authType = String(process.env.JIRA_AUTH_TYPE || "").trim().toLowerCase();
+  const user = String(process.env.JIRA_USER || process.env.JIRA_EMAIL || "").trim();
+  if (authType === "bearer") return `Bearer ${token}`;
+  if (authType === "basic") {
+    const creds = user && !token.includes(":") ? `${user}:${token}` : token;
+    return `Basic ${Buffer.from(creds).toString("base64")}`;
+  }
+  if (user) {
+    const creds = token.includes(":") ? token : `${user}:${token}`;
+    return `Basic ${Buffer.from(creds).toString("base64")}`;
+  }
+  if (/^[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]+)?:/.test(token)) {
+    return `Basic ${Buffer.from(token).toString("base64")}`;
+  }
   return `Bearer ${token}`;
 }
 
@@ -772,7 +789,9 @@ async function fetchFromJiraApi(ref) {
   const token = (process.env.JIRA_TOKEN || "").trim();
   if (!baseUrl && ref.url && /^https?:\/\//i.test(ref.url)) {
     const u = new URL(ref.url);
-    baseUrl = `${u.protocol}//${u.host}`;
+    const browseIdx = u.pathname.toLowerCase().indexOf("/browse/");
+    const prefixPath = browseIdx >= 0 ? u.pathname.slice(0, browseIdx).replace(/\/+$/, "") : "";
+    baseUrl = `${u.protocol}//${u.host}${prefixPath}`;
   }
   const key = ref.key;
   if (!baseUrl || !token || !key) return null;
@@ -837,7 +856,7 @@ function buildOfflineTicketPayload(ref, segmentText) {
   const explicitType = lines.find((l) => /^Type\s*:/i.test(l))?.replace(/^Type\s*:\s*/i, "");
   const issueType = explicitType
     ? explicitType.trim()
-    : /bug|crash|defect|error|regression|异常|报错|崩溃/i.test(bodyText)
+    : /^(?:\[?bug\]?|fix\b|hotfix\b)|(?:\bcrash(?:es|ed|ing)?\b|\bdefect\b|\bregression\b|\bbug\b)/i.test(bodyText)
       ? "Bug"
       : "Story";
   const parentMatch = bodyText.match(/(?:Parent|Sub-?task\s+of)\s*:\s*([A-Z][A-Z0-9_]+-\d+)/i);

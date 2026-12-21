@@ -105,7 +105,7 @@ function readActiveIssueKey(repoDir) {
     const statePath = path.join(repoDir, ".audit", "state.json");
     if (!fs.existsSync(statePath)) return "";
     const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
-    return String(parsed?.issueKey || "").trim();
+    return String(parsed?.activeIssueKey || parsed?.issueKey || "").trim();
   } catch {
     return "";
   }

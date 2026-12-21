@@ -79,12 +79,7 @@ function resolveBaseSha(gitTop, base = "") {
   return "HEAD";
 }
 
-/**
- * Computes a commit-split-invariant SHA-256 fingerprint of the net repository diff against `base`.
- * Re-splitting identical code into atomic commits keeps the exact same fingerprint, whereas changing
- * even 1 byte of source or test code immediately invalidates stale review signoffs.
- */
-export function computeRepoDiffFingerprint(repoDir, base = "", { committedOnly = false } = {}) {
+function computeDiffPayload(repoDir, base = "", { committedOnly = false } = {}) {
   const gitTop = getGitTop(repoDir);
   const baseSha = resolveBaseSha(gitTop, base);
   const diffRange = committedOnly ? `${baseSha}..HEAD` : baseSha;
@@ -116,9 +111,32 @@ export function computeRepoDiffFingerprint(repoDir, base = "", { committedOnly =
       }
     } catch {}
   }
+  return { baseSha, diffText, untrackedPayload };
+}
+
+/**
+ * Computes a commit-split-invariant SHA-256 fingerprint of the net repository diff against `base`.
+ * Re-splitting identical code into atomic commits keeps the exact same fingerprint, whereas changing
+ * even 1 byte of source or test code immediately invalidates stale review signoffs.
+ */
+export function computeRepoDiffFingerprint(repoDir, base = "", { committedOnly = false } = {}) {
+  const { baseSha, diffText, untrackedPayload } = computeDiffPayload(repoDir, base, { committedOnly });
   return crypto
     .createHash("sha256")
     .update(`BASE:${baseSha}\n${diffText}\n${untrackedPayload}`, "utf8")
+    .digest("hex");
+}
+
+/**
+ * Computes a base-SHA-independent SHA-256 fingerprint of the three-dot net patch (`<base>...HEAD`
+ * plus untracked files when not `committedOnly`). Clean upstream merges that do not alter a single
+ * byte of this branch's diff preserve this fingerprint, while any 1-byte diff change invalidates it.
+ */
+export function computeThreeDotPatchFingerprint(repoDir, base = "", { committedOnly = false } = {}) {
+  const { diffText, untrackedPayload } = computeDiffPayload(repoDir, base, { committedOnly });
+  return crypto
+    .createHash("sha256")
+    .update(`PATCH:\n${diffText}\n${untrackedPayload}`, "utf8")
     .digest("hex");
 }
 
@@ -218,8 +236,8 @@ export function initFeatureList({ repo = process.cwd(), issueKey = "", items = [
       state = JSON.parse(fs.readFileSync(statePath, "utf8"));
     } catch {}
   }
-  if (!state.issueDir) state.issueDir = paths.issueDir;
-  if (!state.activeIssueKey) state.activeIssueKey = paths.issueKey;
+  if (issueKey || !state.issueDir) state.issueDir = paths.issueDir;
+  if (issueKey || !state.activeIssueKey) state.activeIssueKey = paths.issueKey;
   fs.mkdirSync(paths.runRoot, { recursive: true });
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + "\n", "utf8");
 
@@ -290,6 +308,7 @@ export function recordReviewVerdict({
   const paths = resolveFeatureListPaths(repo, issueKey);
   fs.mkdirSync(paths.issueDir, { recursive: true });
   const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly });
+  const curThreeDotFingerprint = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly });
 
   const normalizedFailed = failedIndices
     .map((x) => Number(x))
@@ -322,6 +341,7 @@ export function recordReviewVerdict({
 
   const roleRecord = {
     diffFingerprint: curFingerprint,
+    threeDotPatchFingerprint: curThreeDotFingerprint,
     verdict: normVerdict,
     failedIndices: role === "spec" ? normalizedFailed : [],
     revokedIndices: role === "spec" ? revokedIndices : [],
@@ -335,13 +355,18 @@ export function recordReviewVerdict({
     if (!fs.existsSync(p)) return null;
     try {
       const obj = JSON.parse(fs.readFileSync(p, "utf8"));
-      return obj && obj.diffFingerprint === curFingerprint ? obj : null;
+      return obj &&
+        (obj.diffFingerprint === curFingerprint ||
+          (obj.threeDotPatchFingerprint && obj.threeDotPatchFingerprint === curThreeDotFingerprint))
+        ? obj
+        : null;
     } catch {
       return null;
     }
   };
   const signoff = {
     diffFingerprint: curFingerprint,
+    threeDotPatchFingerprint: curThreeDotFingerprint,
     spec: readRoleIfFresh(paths.specSignoffPath),
     standards: readRoleIfFresh(paths.standardsSignoffPath),
   };
@@ -353,6 +378,7 @@ export function recordReviewVerdict({
     verdict: normVerdict,
     revokedIndices,
     diffFingerprint: curFingerprint,
+    threeDotPatchFingerprint: curThreeDotFingerprint,
     signoffPath: paths.signoffPath,
     signoff,
   };
@@ -455,9 +481,13 @@ export function verifyFeatureList({
       );
     } else {
       const workingFingerprint = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false });
+      const workingThreeDot = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: false });
       const validFingerprints = allowDirty
         ? new Set([workingFingerprint, computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true })])
         : new Set([workingFingerprint]);
+      const validThreeDotFingerprints = allowDirty
+        ? new Set([workingThreeDot, computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true })])
+        : new Set([workingThreeDot]);
       const readRole = (rolePath, fallbackKey) => {
         if (fs.existsSync(rolePath)) {
           try {
@@ -467,15 +497,27 @@ export function verifyFeatureList({
         if (fs.existsSync(paths.signoffPath)) {
           try {
             const m = JSON.parse(fs.readFileSync(paths.signoffPath, "utf8"));
-            if (m?.[fallbackKey]) return { diffFingerprint: m.diffFingerprint, ...m[fallbackKey] };
+            if (m?.[fallbackKey]) {
+              return {
+                diffFingerprint: m.diffFingerprint,
+                threeDotPatchFingerprint: m.threeDotPatchFingerprint,
+                ...m[fallbackKey],
+              };
+            }
           } catch {}
         }
         return null;
       };
+      const isFreshRecord = (rec) => {
+        if (!rec) return true;
+        if (rec.diffFingerprint && validFingerprints.has(rec.diffFingerprint)) return true;
+        if (rec.threeDotPatchFingerprint && validThreeDotFingerprints.has(rec.threeDotPatchFingerprint)) return true;
+        return !rec.diffFingerprint && !rec.threeDotPatchFingerprint;
+      };
       const specRec = readRole(paths.specSignoffPath, "spec");
       const stdRec = readRole(paths.standardsSignoffPath, "standards");
-      const staleSpec = specRec && specRec.diffFingerprint && !validFingerprints.has(specRec.diffFingerprint);
-      const staleStd = stdRec && stdRec.diffFingerprint && !validFingerprints.has(stdRec.diffFingerprint);
+      const staleSpec = !isFreshRecord(specRec);
+      const staleStd = !isFreshRecord(stdRec);
 
       if (staleSpec || staleStd) {
         violations.push(

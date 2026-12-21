@@ -25,13 +25,13 @@ import { auditDiffAgainstMemory } from "./memory-engine.mjs";
 import { getRecordedBaseBranch } from "./jira-fetch.mjs";
 
 export const AI_COMMIT_TRAILER_LINE_RE =
-  /^\s*(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by)\s*:.*(?:copilot|github-copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|\bbot\b|\bai\b|users\.noreply\.github\.com)\b.*$|^\s*(?:🤖\s*)?generated\s+(?:with|by)\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)\b.*$/i;
+  /^\s*(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by)\s*:.*\b(?:github[-\s]*copilot|copilot|claude|anthropic|cursor|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b.*$|^\s*(?:🤖\s*)?generated\s+(?:with|by)\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b.*$/i;
 
 export const AI_COMMIT_TRAILER_ANY_RE =
-  /\b(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by)\s*:[^\n]*(?:copilot|github-copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|\bbot\b|\bai\b|users\.noreply\.github\.com)|(?:🤖\s*)?generated\s+(?:with|by)\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)\b/i;
+  /\b(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by)\s*:[^\n]*\b(?:github[-\s]*copilot|copilot|claude|anthropic|cursor|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b|(?:🤖\s*)?generated\s+(?:with|by)\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b/i;
 
 export const AI_GIT_IDENTITY_RE =
-  /\b(?:github\s*copilot|copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt)\b|\b\d+\+copilot@users\.noreply\.github\.com\b|\bcopilot@github\.com\b/i;
+  /^(?:github\s*copilot|copilot|claude(?:\s+code)?|anthropic|cursor(?:\s+agent)?|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)(?:\s*\[bot\])?\s*<|<(?:[^<>]*\b(?:copilot|claude-code|github-copilot|cursoragent|codex|antigravity|opencode|aider|cline|devin)\b[^<>]*@|[^<>]*@(?:anthropic\.com|openai\.com|cursor\.sh|cursor\.com|codeium\.com|cognition\.ai))>/i;
 
 export function stripAiAttributionFromMessage(rawBody = "") {
   const filteredLines = String(rawBody || "")
@@ -156,7 +156,9 @@ export function sanitizeUnpushedAiCommits(gitTop, baseSha = "") {
     const human = getConfiguredHumanGitIdentity(gitTop);
     const needsRewrite = metas.some((m) => {
       const hasTrailer = AI_COMMIT_TRAILER_ANY_RE.test(m.body);
-      const hasAiAuthor = human && AI_GIT_IDENTITY_RE.test(`${m.an} <${m.ae}> ${m.cn} <${m.ce}>`);
+      const hasAiAuthor =
+        human &&
+        (AI_GIT_IDENTITY_RE.test(`${m.an} <${m.ae}>`) || AI_GIT_IDENTITY_RE.test(`${m.cn} <${m.ce}>`));
       return hasTrailer || hasAiAuthor;
     });
     if (!needsRewrite) return { rewritten: 0 };
@@ -309,25 +311,47 @@ function resolveBase(gitTop, requested) {
   return "HEAD";
 }
 
-export async function runFinalDiffAudit({ repo, base = "", committedOnly = false }) {
+function repoUsesVisibleForTestingInProd(gitTop, ref) {
+  try {
+    const res = spawnSync("git", ["grep", "-l", "@VisibleForTesting", ref || "HEAD"], {
+      cwd: gitTop,
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    if (res.status !== 0 || !res.stdout) return false;
+    for (const line of res.stdout.split(/\r?\n/)) {
+      const colonIdx = line.indexOf(":");
+      const rel = colonIdx >= 0 ? line.slice(colonIdx + 1).trim() : line.trim();
+      if (rel && !isTestFile(rel)) return true;
+    }
+  } catch {}
+  return false;
+}
+
+export async function runFinalDiffAudit({ repo, base = "", committedOnly = false, stagedOnly = false }) {
   const gitTop = getGitTop(repo);
   const effectiveBase = getRecordedBaseBranch(gitTop, base) || "main";
   const baseSha = resolveBase(gitTop, effectiveBase);
   sanitizeUnpushedAiCommits(gitTop, baseSha);
   const diffRange = committedOnly ? `${baseSha}..HEAD` : baseSha;
 
-  const diffNames = execSync(`git diff --name-only ${diffRange} --`, { cwd: gitTop, encoding: "utf8" })
+  const diffNames = execSync(
+    stagedOnly ? "git diff --cached --name-only --" : `git diff --name-only ${diffRange} --`,
+    { cwd: gitTop, encoding: "utf8" }
+  )
     .split(/\r?\n/)
     .filter(Boolean);
-  const untracked = committedOnly
-    ? []
-    : execSync("git ls-files --others --exclude-standard", { cwd: gitTop, encoding: "utf8" })
-        .split(/\r?\n/)
-        .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f));
+  const untracked =
+    committedOnly || stagedOnly
+      ? []
+      : execSync("git ls-files --others --exclude-standard", { cwd: gitTop, encoding: "utf8" })
+          .split(/\r?\n/)
+          .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f));
   const changedFiles = [...new Set([...diffNames, ...untracked])];
 
   const hardFailures = [];
   const legacyDeletionWarnings = [];
+  const repoAllowsVisibleForTesting = repoUsesVisibleForTestingInProd(gitTop, baseSha);
 
   for (const d of diffNames) {
     if (/^\.audit\//.test(d)) {
@@ -353,7 +377,11 @@ export async function runFinalDiffAudit({ repo, base = "", committedOnly = false
   // 2. Inspect unified diff (plus untracked production files) for universal debug probes, test backdoors, and legacy guard deletions
   let rawDiff = "";
   try {
-    rawDiff = execSync(`git diff ${diffRange} --`, { cwd: gitTop, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+    rawDiff = execSync(stagedOnly ? "git diff --cached --" : `git diff ${diffRange} --`, {
+      cwd: gitTop,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    });
   } catch {}
 
   const checkAddedProductionLine = (fileRel, codeLine) => {
@@ -361,7 +389,7 @@ export async function runFinalDiffAudit({ repo, base = "", committedOnly = false
       hardFailures.push(`[Debug Probe Leftover] ${fileRel}: '${codeLine.trim()}'`);
     }
     if (!isTestFile(fileRel)) {
-      if (/@VisibleForTesting\b|\b__testOnly\b/.test(codeLine)) {
+      if (/\b__testOnly/.test(codeLine) || (!repoAllowsVisibleForTesting && /@VisibleForTesting\b/.test(codeLine))) {
         hardFailures.push(`[Test Backdoor Forbidden] ${fileRel}: '${codeLine.trim()}'`);
       }
     }

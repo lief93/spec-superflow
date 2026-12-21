@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { computeWorkspaceRunRoot, advanceBatchQueue } from "./jira-fetch.mjs";
-import { runFinalDiffAudit } from "./final-diff-audit.mjs";
+import { runFinalDiffAudit, AI_COMMIT_TRAILER_LINE_RE } from "./final-diff-audit.mjs";
 import { resolveFeatureListPaths, verifyFeatureList } from "./feature-list.mjs";
 
 export function parseGitHubRemote(remoteUrl) {
@@ -197,8 +197,9 @@ export function buildStructuredPrBody({
 }) {
   const sections = [];
   const strippedAiRaw = String(rawBody || "")
-    .replace(/^\s*(?:co-authored-by|assisted-by|generated[- ]by)\s*:[^\n]*(?:copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|users\.noreply\.github\.com)[^\n]*$/gim, "")
-    .replace(/^\s*(?:🤖\s*)?generated with\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini)[^\n]*$/gim, "");
+    .split(/\r?\n/)
+    .filter((line) => !AI_COMMIT_TRAILER_LINE_RE.test(line))
+    .join("\n");
   const trimmedRaw = omitVerification(strippedAiRaw).trim();
   const cleanBase = String(process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
 

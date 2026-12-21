@@ -87,7 +87,7 @@ export const GIT_COMMIT_COMMAND_RE =
   /\bgit\b(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[a-z-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?))*\s+commit\b/;
 const AI_COMMIT_TRAILER_RE = AI_COMMIT_TRAILER_ANY_RE;
 const GIT_AUTHOR_OVERRIDE_RE =
-  /\s--author(?:=|\s)|\s--trailer(?:=|\s+)["']?[^\n"']*(?:copilot|claude|anthropic|openai|cursor|codex|gemini|chatgpt|users\.noreply\.github\.com)|\bgit\s+[^\n;&|]*-c\s+["']?user\.(?:name|email)=|\bGIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)=/i;
+  /\s--author(?:=|\s)|\s--trailer(?:=|\s+)["']?[^\n"']*\b(?:github[-\s]*copilot|copilot|claude|anthropic|cursor|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b|\bgit\s+[^\n;&|]*-c\s+["']?user\.(?:name|email)=|\bGIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)=/i;
 
 function detectAiCommitAttribution(gitTop, cmd) {
   if (GIT_AUTHOR_OVERRIDE_RE.test(cmd) || AI_COMMIT_TRAILER_RE.test(cmd)) {
@@ -122,7 +122,22 @@ export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
   const gitTop = getGitTop(repoDir);
   const aiAttrViolation = detectAiCommitAttribution(gitTop, cmd);
   const effectiveBase = getRecordedBaseBranch(gitTop) || "main";
-  const diffCheck = await runFinalDiffAudit({ repo: gitTop, base: effectiveBase });
+  const unquotedCmd = cmd.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, " ");
+  const commitsAllTracked = /(?:^|\s)(?:-[a-zA-Z]*a[a-zA-Z]*|--all)(?=\s|$)/.test(unquotedCmd);
+  let hasStagedChanges = false;
+  try {
+    const stagedNames = execSync("git diff --cached --name-only", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    hasStagedChanges = stagedNames.length > 0;
+  } catch {}
+  const diffCheck = await runFinalDiffAudit({
+    repo: gitTop,
+    base: effectiveBase,
+    stagedOnly: hasStagedChanges && !commitsAllTracked,
+  });
   // During intermediate `sf-sequence` commits (e.g. Commit 1 scaffold before Commit 2 companion test),
   // skip `MEMORY_COMPANION_REQUIRED` on intermediate commits (final-diff-audit & open-pr enforce it at PR time!)
   const commitHardFailures = [

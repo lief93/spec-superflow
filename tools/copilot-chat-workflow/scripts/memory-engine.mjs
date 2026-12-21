@@ -772,15 +772,53 @@ function writeSessionSeenSet(stateDir, sessionId, bucket, set) {
   } catch {}
 }
 
+const GENERIC_RUNTIME_BINS = new Set([
+  "node",
+  "python",
+  "python3",
+  "bash",
+  "sh",
+  "zsh",
+  "gradlew",
+  "gradle",
+  "npm",
+  "pnpm",
+  "yarn",
+  "mvn",
+  "mvnw",
+  "ruby",
+  "perl",
+  "npx",
+  "bun",
+  "deno",
+]);
+
+function extractSpecificSyncToken(actionCommand) {
+  const tokens = String(actionCommand || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  for (const tok of tokens) {
+    if (tok.startsWith("-")) continue;
+    const base = path.basename(tok).replace(/^['"]|['"]$/g, "");
+    if (!base) continue;
+    if (GENERIC_RUNTIME_BINS.has(base.toLowerCase())) continue;
+    if (base === "run" || base === "exec") continue;
+    return base;
+  }
+  return "";
+}
+
 export function recordApprovedSyncCommand({ repo = process.cwd(), commandLine = "" }) {
   if (!commandLine) return { recorded: [] };
+  const normCmdLine = String(commandLine).replace(/\s+/g, " ").trim();
   const { dirs, topics } = loadMergedMemories(repo);
   const recorded = [];
   for (const t of topics) {
     if (!t.actionCommand) continue;
-    const cmdTrim = t.actionCommand.trim();
-    const scriptBase = path.basename(cmdTrim.split(/\s+/)[0]);
-    if (commandLine.includes(cmdTrim) || (scriptBase.length >= 4 && commandLine.includes(scriptBase))) {
+    const cmdTrim = t.actionCommand.replace(/\s+/g, " ").trim();
+    const specificToken = extractSpecificSyncToken(cmdTrim);
+    if (normCmdLine.includes(cmdTrim) || (specificToken.length >= 4 && normCmdLine.includes(specificToken))) {
       recorded.push(t.id);
     }
   }
@@ -1257,7 +1295,7 @@ export function checkDestructiveCommandOrLock({ repo = "", targetFile = "", comm
  */
 export function compactBuildOutput(commandLine, rawOutput) {
   if (typeof rawOutput !== "string" || rawOutput.length < 2500) return rawOutput;
-  if (!/\b(gradlew|gradle|mvn|mvnw|hvigorw|hvigor|ohpm\s+test|xcodebuild|pytest|cargo\s+test|go\s+test|npm\s+test|pnpm\s+test|yarn\s+test|flutter\s+test)\b/.test(String(commandLine || ""))) {
+  if (!/\b(gradlew|gradle|mvn|mvnw|hvigorw|hvigor|ohpm\s+test|xcodebuild|pytest|cargo\s+test|go\s+test|npm\s+test|pnpm\s+test|yarn\s+test|flutter\s+test|node\s+--test)\b/.test(String(commandLine || ""))) {
     return rawOutput;
   }
 
@@ -1276,11 +1314,12 @@ export function compactBuildOutput(commandLine, rawOutput) {
   const hasFailureSignal =
     /\b(BUILD FAILED|FAILURE: Build failed|Tests? failed|AssertionError|Compilation error)\b/.test(rawOutput) ||
     lines.some((l) => /^e:\s|^error(\[[A-Z0-9]+\])?:|\sFAILED\s*$/.test(l.trim()));
-  const hasSuccessSignal = /\b(BUILD SUCCESSFUL|test result: ok)\b/.test(rawOutput);
+  const hasSuccessSignal =
+    /\b(BUILD SUCCESSFUL|BUILD SUCCEEDED|TEST SUCCEEDED|test result: ok|passed|PASS)\b|^\s*ok\s+\S+/m.test(rawOutput);
 
   if (hasSuccessSignal && !hasFailureSignal) {
     const highlights = lines.filter((l) =>
-      /\b(BUILD SUCCESSFUL|tests? completed|passed|Test Suites:)\b/i.test(l)
+      /\b(BUILD SUCCESSFUL|BUILD SUCCEEDED|TEST SUCCEEDED|tests? completed|passed|Test Suites:|PASS)\b|^\s*ok\s+\S+/i.test(l)
     );
     const tail = lines.filter((l) => l.trim() && !isNoiseLine(l)).slice(-10);
     const merged = [...new Set([...highlights.slice(-6), ...tail])];
@@ -1313,7 +1352,10 @@ export function compactBuildOutput(commandLine, rawOutput) {
     return cleaned.join("\n");
   }
 
-  const out = [`[Build failure output distilled: ${lines.length} lines -> ${keepIdx.size} actionable diagnostic lines]`];
+  const label = hasFailureSignal
+    ? `[Build failure output distilled: ${lines.length} lines -> ${keepIdx.size} actionable diagnostic lines]`
+    : `[Build output compacted: ${lines.length} lines -> ${keepIdx.size} lines]`;
+  const out = [label];
   let prev = -2;
   for (const idx of [...keepIdx].sort((a, b) => a - b)) {
     if (prev >= 0 && idx > prev + 1) out.push("  ...");

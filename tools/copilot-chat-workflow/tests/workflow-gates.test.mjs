@@ -14,7 +14,11 @@ import {
 } from "../scripts/vscode-hook-runner.mjs";
 import { ensureVsCodeSettings, installCopilotEntry, SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES } from "../install.mjs";
 import { resolveVerifyDualGateScript } from "../scripts/legacy-compose-snapshot.mjs";
-import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
+import {
+  runFinalDiffAudit,
+  stripAiAttributionFromMessage,
+  auditCommitRangeForAiAttribution,
+} from "../scripts/final-diff-audit.mjs";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import {
@@ -52,6 +56,7 @@ import {
   runSingleFileRepoLinter,
   markBugRedRequiredIfBugPrompt,
   recordBugRedTestResult,
+  recordApprovedSyncCommand,
   syncWorkspaceRuntime,
 } from "../scripts/memory-engine.mjs";
 import {
@@ -4002,6 +4007,390 @@ fs.appendFileSync(${JSON.stringify(cmdLogFile)}, JSON.stringify({
     assert.match(webhookEvents[2].message, /PR #42 is green/);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(wfHome, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("22. Enterprise Hardening Regressions: repo-aware @VisibleForTesting, human noreply Co-authored-by, staged pre-commit audit, Jira subpath, ticket-switch + three-dot signoff, Figma abs cache & PinKeypad, and sync-command token matching", async () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-hardening-home-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  process.env.AGENT_WORKFLOW_HOME = wfHome;
+
+  const jiraRequestedPaths = [];
+  const jiraServer = http.createServer((req, res) => {
+    jiraRequestedPaths.push(req.url || "");
+    if ((req.url || "").startsWith("/jira/rest/api/2/issue/MIP-10")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          key: "MIP-10",
+          fields: {
+            summary: "Enterprise subpath ticket",
+            description: "Support error state UI on account summary.",
+            issuetype: { name: "Story" },
+            status: { name: "In Progress" },
+            labels: [],
+            comment: { comments: [] },
+          },
+        })
+      );
+      return;
+    }
+    if ((req.url || "").startsWith("/v1/files/FAKEKEY/nodes")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          nodes: {
+            "1:2": {
+              document: {
+                id: "1:2",
+                name: "PIN Entry Screen",
+                type: "FRAME",
+                absoluteBoundingBox: { x: 0, y: 0, width: 393, height: 852 },
+                children: [
+                  {
+                    id: "1:3",
+                    name: "PinKeypad",
+                    type: "FRAME",
+                    absoluteBoundingBox: { x: 0, y: 520, width: 393, height: 280 },
+                    children: [],
+                  },
+                  {
+                    id: "1:4",
+                    name: "iOS Keyboard",
+                    type: "FRAME",
+                    absoluteBoundingBox: { x: 0, y: 560, width: 393, height: 292 },
+                    children: [],
+                  },
+                ],
+              },
+              components: {},
+              componentSets: {},
+            },
+          },
+        })
+      );
+      return;
+    }
+    if ((req.url || "").startsWith("/v1/images/FAKEKEY")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ images: { "1:2": `http://127.0.0.1:${jiraPort}/img/gt.png` } }));
+      return;
+    }
+    if ((req.url || "") === "/img/gt.png") {
+      res.writeHead(200, { "Content-Type": "image/png" });
+      res.end(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise((resolve) => jiraServer.listen(0, "127.0.0.1", resolve));
+  const jiraPort = jiraServer.address().port;
+
+  try {
+    // 1. Repo-aware @VisibleForTesting: existing prod usage on base allows @VisibleForTesting, still blocks __testOnly
+    fs.mkdirSync(path.join(repo, "src/main"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, "src/main/Existing.kt"),
+      "package com.app\nclass Existing {\n  @VisibleForTesting internal fun helper() = 1\n}\n"
+    );
+    commitWithDate(repo, "init base with VisibleForTesting", "2026-12-01T10:00:00Z");
+
+    execSync("git checkout -b feat/mip-10", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(
+      path.join(repo, "src/main/Feature.kt"),
+      "package com.app\nclass Feature {\n  @VisibleForTesting internal fun compute() = 42\n}\n"
+    );
+    const vftAllowed = await runFinalDiffAudit({ repo, base: "main" });
+    assert.equal(vftAllowed.ok, true, `Expected @VisibleForTesting allowed when repo uses it: ${vftAllowed.hardFailures.join("; ")}`);
+
+    fs.writeFileSync(
+      path.join(repo, "src/main/Feature.kt"),
+      "package com.app\nclass Feature {\n  fun __testOnlyReset() = Unit\n}\n"
+    );
+    const testOnlyBlocked = await runFinalDiffAudit({ repo, base: "main" });
+    assert.equal(testOnlyBlocked.ok, false);
+    assert.match(testOnlyBlocked.hardFailures.join("\n"), /\[Test Backdoor Forbidden\]/);
+
+    // 2. Human GitHub privacy noreply Co-authored-by is preserved, while Copilot trailer is stripped/blocked
+    const mixedMsg = [
+      "feat: add summary card",
+      "",
+      "Co-authored-by: Alice <12345+alice@users.noreply.github.com>",
+      "Co-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>",
+    ].join("\n");
+    const cleanedMsg = stripAiAttributionFromMessage(mixedMsg);
+    assert.match(cleanedMsg, /Alice <12345\+alice@users\.noreply\.github\.com>/);
+    assert.doesNotMatch(cleanedMsg, /Copilot/);
+
+    const prBody = buildStructuredPrBody({ rawBody: mixedMsg });
+    assert.match(prBody, /Alice <12345\+alice@users\.noreply\.github\.com>/);
+    assert.doesNotMatch(prBody, /Copilot/);
+
+    fs.writeFileSync(path.join(repo, "src/main/Feature.kt"), "package com.app\nclass Feature { fun compute() = 42 }\n");
+    execSync("git add src/main/Feature.kt", { cwd: repo, stdio: "ignore" });
+    const humanCoAuthorCommit = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "feat: add summary card" -m "Co-authored-by: Alice <12345+alice@users.noreply.github.com>"',
+    });
+    assert.equal(humanCoAuthorCommit.blocked, false, humanCoAuthorCommit.reason);
+
+    execSync(
+      'git commit -m "feat: add summary card" -m "Co-authored-by: Alice <12345+alice@users.noreply.github.com>"',
+      { cwd: repo, stdio: "ignore" }
+    );
+    const aiAuditViolations = auditCommitRangeForAiAttribution(repo, "main");
+    assert.deepEqual(aiAuditViolations, []);
+
+    // 3. Staged-only pre-commit gate ignores unrelated unstaged [DEBUG-999] when clean files are staged
+    fs.writeFileSync(path.join(repo, "src/main/UnstagedDirty.kt"), 'val tmp = "[DEBUG-999]"\n');
+    fs.writeFileSync(path.join(repo, "src/main/CleanStaged.kt"), "package com.app\nval clean = 1\n");
+    execSync("git add src/main/CleanStaged.kt", { cwd: repo, stdio: "ignore" });
+    const stagedCleanGate = await evaluatePreCommitGates({
+      repoDir: repo,
+      commandLine: 'git commit -m "feat: commit clean staged file"',
+    });
+    assert.equal(stagedCleanGate.blocked, false, stagedCleanGate.reason);
+    fs.unlinkSync(path.join(repo, "src/main/UnstagedDirty.kt"));
+    execSync('git commit -m "feat: commit clean staged file"', { cwd: repo, stdio: "ignore" });
+
+    // 4. jira-fetch preserves /jira context subpath and does not misclassify "Support error state UI" as Bug
+    const jiraFetchScript = path.join(WORKFLOW_ROOT, "scripts", "jira-fetch.mjs");
+    const jiraLiveRes = await new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [jiraFetchScript, "--repo", repo, "--issue", `http://127.0.0.1:${jiraPort}/jira/browse/MIP-10`],
+        {
+          cwd: repo,
+          env: { ...process.env, JIRA_TOKEN: "pat-secret-token", JIRA_BASE_URL: "" },
+        }
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    assert.equal(jiraLiveRes.status, 0, jiraLiveRes.stderr);
+    assert.ok(jiraRequestedPaths.some((p) => p.startsWith("/jira/rest/api/2/issue/MIP-10")), `Paths: ${jiraRequestedPaths.join(",")}`);
+    const jiraLivePayload = JSON.parse(jiraLiveRes.stdout);
+    assert.equal(jiraLivePayload.ticket.issueKey, "MIP-10");
+    assert.equal(jiraLivePayload.ticket.source, "jira-rest-api");
+
+    const jiraOfflineRes = spawnSync(
+      process.execPath,
+      [jiraFetchScript, "--repo", repo, "--issue", "MIP-11", "--text", "Support error state UI for empty portfolio"],
+      {
+        cwd: repo,
+        encoding: "utf8",
+        env: { ...process.env, JIRA_TOKEN: "", JIRA_BASE_URL: "" },
+      }
+    );
+    assert.equal(jiraOfflineRes.status, 0, jiraOfflineRes.stderr);
+    const jiraOfflinePayload = JSON.parse(jiraOfflineRes.stdout);
+    assert.equal(jiraOfflinePayload.ticket.issueType, "Story");
+
+    // 5. feature-list --mode=init updates activeIssueKey on ticket switch, notify-hook reads activeIssueKey,
+    //    and clean upstream merge preserving three-dot diff keeps review_signoff valid
+    initFeatureList({
+      repo,
+      issueKey: "MIP-10",
+      items: [{ description: "Old ticket item", steps: ["Verify old ticket"] }],
+    });
+    initFeatureList({
+      repo,
+      issueKey: "MIP-20",
+      items: [{ description: "New ticket item", steps: ["Verify new ticket"] }],
+    });
+    const stateJson = JSON.parse(fs.readFileSync(path.join(repo, ".audit", "state.json"), "utf8"));
+    assert.equal(stateJson.activeIssueKey, "MIP-20");
+    assert.match(stateJson.issueDir, /MIP-20$/);
+
+    const notifyEvents = [];
+    const notifyServer = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        try {
+          notifyEvents.push(JSON.parse(body));
+        } catch {}
+        res.writeHead(200);
+        res.end("ok");
+      });
+    });
+    await new Promise((resolve) => notifyServer.listen(0, "127.0.0.1", resolve));
+    const notifyPort = notifyServer.address().port;
+    try {
+      const hookRun = spawnSync(process.execPath, [HOOK_SCRIPT], {
+        cwd: repo,
+        encoding: "utf8",
+        input: JSON.stringify({
+          cwd: repo,
+          session_id: "sess-active-key",
+          hook_event_name: "PreToolUse",
+          tool_name: "ask_user",
+          tool_input: { question: "Proceed with MIP-20?" },
+        }),
+        env: {
+          ...process.env,
+          AGENT_WORKFLOW_HOME: wfHome,
+          SPEC_SUPERFLOW_NOTIFY_WEBHOOK: `http://127.0.0.1:${notifyPort}/notify`,
+          SPEC_SUPERFLOW_NOTIFY_QUESTION_SECONDS: "0",
+        },
+      });
+      assert.equal(hookRun.status, 0, hookRun.stderr);
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline && notifyEvents.length === 0) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.equal(notifyEvents.length, 1);
+      assert.equal(notifyEvents[0].issueKey, "MIP-20");
+      assert.match(notifyEvents[0].title, /^\[MIP-20\]/);
+    } finally {
+      await new Promise((resolve) => notifyServer.close(resolve));
+    }
+
+    // Three-dot patch fingerprint survives clean upstream merge into feature branch
+    markFeaturePassed({ repo, issueKey: "MIP-20", indices: [1] });
+    recordReviewVerdict({ repo, issueKey: "MIP-20", reviewer: "spec", verdict: "PASS", base: "main" });
+    recordReviewVerdict({ repo, issueKey: "MIP-20", reviewer: "standards", verdict: "PASS", base: "main" });
+    assert.equal(verifyFeatureList({ repo, issueKey: "MIP-20", requireReviewSignoff: true, base: "main" }).ok, true);
+
+    execSync("git checkout main", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "src/main/UpstreamOther.kt"), "package com.app\nval upstream = true\n");
+    commitWithDate(repo, "upstream unrelated commit", "2026-12-02T10:00:00Z");
+    execSync("git checkout feat/mip-10", { cwd: repo, stdio: "ignore" });
+    execSync('git merge main -m "Merge main into feat/mip-10"', { cwd: repo, stdio: "ignore" });
+
+    const afterCleanMerge = verifyFeatureList({ repo, issueKey: "MIP-20", requireReviewSignoff: true, base: "main" });
+    assert.equal(afterCleanMerge.ok, true, `Clean upstream merge must preserve signoff: ${afterCleanMerge.violations.join("; ")}`);
+
+    // Changing 1 byte of our feature diff immediately invalidates signoff
+    fs.writeFileSync(path.join(repo, "src/main/Feature.kt"), "package com.app\nclass Feature { fun compute() = 43 }\n");
+    const afterDiffEdit = verifyFeatureList({ repo, issueKey: "MIP-20", requireReviewSignoff: true, base: "main" });
+    assert.equal(afterDiffEdit.ok, false);
+    assert.match(afterDiffEdit.violations.join("\n"), /REVIEW_SIGNOFF_STALE_DIFF/);
+    execSync("git checkout -- src/main/Feature.kt", { cwd: repo, stdio: "ignore" });
+
+    // 6. figma_fetch cache-hit with absolute asset path & PinKeypad not masked as OS chrome
+    const figmaFetchScript = path.resolve(WORKFLOW_ROOT, "..", "..", "skills", "figma-to-ui", "scripts", "figma_fetch.mjs");
+    const figmaOutDir = path.join(repo, ".audit", "MIP-20", "figma-1-2");
+    fs.mkdirSync(path.join(figmaOutDir, "assets"), { recursive: true });
+    const absAssetFile = path.join(figmaOutDir, "assets", "icon.png");
+    fs.writeFileSync(absAssetFile, Buffer.from([137, 80, 78, 71]));
+    fs.writeFileSync(path.join(figmaOutDir, "ground_truth.png"), Buffer.from([137, 80, 78, 71]));
+    const rawFigmaDoc = {
+      document: {
+        id: "1:2",
+        name: "PIN Entry Screen",
+        type: "FRAME",
+        absoluteBoundingBox: { x: 0, y: 0, width: 393, height: 852 },
+        children: [
+          {
+            id: "1:3",
+            name: "PinKeypad",
+            type: "FRAME",
+            absoluteBoundingBox: { x: 0, y: 520, width: 393, height: 280 },
+            children: [],
+          },
+          {
+            id: "1:4",
+            name: "iOS Keyboard",
+            type: "FRAME",
+            absoluteBoundingBox: { x: 0, y: 560, width: 393, height: 292 },
+            children: [],
+          },
+        ],
+      },
+      components: {},
+      componentSets: {},
+    };
+    fs.writeFileSync(path.join(figmaOutDir, "raw_v1.json"), JSON.stringify(rawFigmaDoc));
+    fs.writeFileSync(path.join(figmaOutDir, "framelink.json"), JSON.stringify({ id: "1:2" }));
+    fs.writeFileSync(path.join(figmaOutDir, "math_hints.json"), JSON.stringify({}));
+    fs.writeFileSync(
+      path.join(figmaOutDir, "assets_manifest.json"),
+      JSON.stringify({ assets: [{ node_id: "1:9", file: absAssetFile }] })
+    );
+
+    const cacheHitRun = spawnSync(
+      process.execPath,
+      [figmaFetchScript, "FAKEKEY", "1-2", figmaOutDir, "--repo", repo],
+      { cwd: repo, encoding: "utf8", env: { ...process.env, FIGMA_TOKEN: "" } }
+    );
+    assert.equal(cacheHitRun.status, 0, cacheHitRun.stderr);
+    const cacheHitJson = JSON.parse(cacheHitRun.stdout);
+    assert.equal(cacheHitJson.mode, "cache-hit");
+
+    const figmaFreshDir = path.join(repo, ".audit", "MIP-20", "figma-fresh");
+    const freshFetchRun = await new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [figmaFetchScript, "FAKEKEY", "1-2", figmaFreshDir, "--repo", repo, "--force"],
+        {
+          cwd: repo,
+          env: {
+            ...process.env,
+            FIGMA_TOKEN: "test-figma-token",
+            FIGMA_API_BASE: `http://127.0.0.1:${jiraPort}`,
+          },
+        }
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    assert.equal(freshFetchRun.status, 0, freshFetchRun.stderr);
+    const updatedManifest = JSON.parse(fs.readFileSync(path.join(figmaFreshDir, "assets_manifest.json"), "utf8"));
+    const chromeNames = (updatedManifest.system_chrome_boxes || []).map((b) => b.name);
+    assert.ok(!chromeNames.includes("PinKeypad"), `PinKeypad must not be masked as OS chrome: ${chromeNames.join(",")}`);
+    assert.ok(chromeNames.includes("iOS Keyboard"), `iOS Keyboard should be masked as OS chrome: ${chromeNames.join(",")}`);
+
+    // 7. memory-engine block-write with "node ./scripts/sync_strings.mjs" is NOT unlocked by unrelated "node --version"
+    rememberMemory({
+      repo,
+      scope: "project",
+      id: "generated-strings-sync",
+      title: "Do not hand-edit generated strings",
+      enforcement: "block-write",
+      paths: ["**/generated/strings.json"],
+      actionCommand: "node ./scripts/sync_strings.mjs",
+      body: "Always run sync_strings.mjs instead of hand-editing.",
+    });
+    const unrelatedSync = recordApprovedSyncCommand({ repo, commandLine: "node --version" });
+    assert.deepEqual(unrelatedSync.recorded, []);
+    const stillBlocked = checkFileAccess({
+      repo,
+      event: "before",
+      toolName: "replace_string_in_file",
+      targetFile: "src/generated/strings.json",
+    });
+    assert.equal(stillBlocked.decision, "deny");
+    const auditBeforeRealSync = auditDiffAgainstMemory({
+      repo,
+      base: "main",
+      changedFiles: ["src/generated/strings.json"],
+    });
+    assert.equal(auditBeforeRealSync.ok, false);
+
+    const realSync = recordApprovedSyncCommand({ repo, commandLine: "node ./scripts/sync_strings.mjs --env uat" });
+    assert.deepEqual(realSync.recorded, ["generated-strings-sync"]);
+    const auditAfterRealSync = auditDiffAgainstMemory({
+      repo,
+      base: "main",
+      changedFiles: ["src/generated/strings.json"],
+    });
+    assert.equal(auditAfterRealSync.ok, true);
+  } finally {
+    await new Promise((resolve) => jiraServer.close(resolve));
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
     fs.rmSync(wfHome, { recursive: true, force: true });
     fs.rmSync(repo, { recursive: true, force: true });
   }

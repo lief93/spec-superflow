@@ -198,7 +198,12 @@ function hasCompleteLocalFigmaCache(targetOutDir, expectedNodeId) {
     const mf = JSON.parse(fs.readFileSync(path.join(targetOutDir, "assets_manifest.json"), "utf8"));
     for (const asset of mf.assets || []) {
       const relFile = asset.file || "";
-      if (relFile && !fs.existsSync(path.join(targetOutDir, relFile))) return false;
+      const resolvedAssetPath = relFile
+        ? path.isAbsolute(relFile)
+          ? relFile
+          : path.join(targetOutDir, relFile)
+        : "";
+      if (resolvedAssetPath && !fs.existsSync(resolvedAssetPath)) return false;
     }
     return true;
   } catch {
@@ -1053,7 +1058,14 @@ async function main() {
     const hasText = hasTextDesc(n);
     const isStatusBar = depth <= 2 && (/^status\s*bar$/i.test(n.name || "") || (ry <= 2 && rh <= 46 && rw >= rb.width * 0.85));
     const isHomeInd = /home\s*indicator/i.test(n.name || "") || (ry >= rb.height - 34 && rh <= 34 && rw >= 120 && !hasText);
-    const isOsKeyboard = /keyboard|keypad/i.test(n.name || "") && ry >= rb.height * 0.5 && rh >= 160;
+    const nodeName = n.name || "";
+    const isCustomInAppPad = /(?:^|[^a-z])(?:pin|amount|passcode|numeric|calculator|custom|numpad)/i.test(nodeName);
+    const isOsKeyboard =
+      !isCustomInAppPad &&
+      (/(?:system|ios|android|os|virtual|soft)\s*keyboard|\b(?:ime|gboard)\b/i.test(nodeName) ||
+        (/\bkeyboard\b/i.test(nodeName) && !/keypad/i.test(nodeName))) &&
+      ry >= rb.height * 0.5 &&
+      rh >= 160;
     if (isStatusBar || isHomeInd || isOsKeyboard) {
       systemChromeBoxes.push({ node_id: n.id, name: n.name, kind: isStatusBar ? "status_bar" : isHomeInd ? "home_indicator" : "keyboard", box_dp: [rx, ry, rw, rh] });
     }

@@ -350,7 +350,13 @@ function detectSystemChromeBoxes(manifest, rawIndex, vpW, vpH) {
     const name = n.name || "";
     const isStatusBar = /^status\s*bar$/i.test(name) || (ry <= 2 && rh >= 20 && rh <= 46 && rw >= vpW * 0.85);
     const isHomeInd = /home\s*indicator/i.test(name) || (ry >= vpH - 34 && rh <= 34 && rw >= 120 && ry + rh >= vpH - 2 && !n.characters);
-    const isKeyboard = /keyboard|keypad/i.test(name) && ry >= vpH * 0.5 && rh >= 160;
+    const isCustomInAppPad = /(?:^|[^a-z])(?:pin|amount|passcode|numeric|calculator|custom|numpad)/i.test(name);
+    const isKeyboard =
+      !isCustomInAppPad &&
+      (/(?:system|ios|android|os|virtual|soft)\s*keyboard|\b(?:ime|gboard)\b/i.test(name) ||
+        (/\bkeyboard\b/i.test(name) && !/keypad/i.test(name))) &&
+      ry >= vpH * 0.5 &&
+      rh >= 160;
     if (isStatusBar || isHomeInd || isKeyboard) {
       out.push({ node_id: n.id, name, kind: isStatusBar ? "status_bar" : isHomeInd ? "home_indicator" : "keyboard", box_dp: [rx, ry, rw, rh] });
     }
