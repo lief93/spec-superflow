@@ -13,7 +13,7 @@ The scope is what the user names. Otherwise it is the branch diff from its merge
 
 ## Fan out
 
-Spawn 2 parallel subagents in isolated temporary worktrees (outside the repository, e.g. under `$TMPDIR`, copying or symlinking untracked local build environment files such as `local.properties` or cached package directories when needed by compiled Gradle/Hvigor/Xcode builds) with the current diff applied. Give each adversary the scope, the intent, and this brief:
+Spawn 2 parallel subagents in isolated temporary worktrees (copying or symlinking untracked local build environment files such as `local.properties` or cached package directories when needed by compiled builds) with the current diff applied. Give each adversary the scope, the intent, and this brief:
 
 > Break this change. Prove each finding with an executable run against the real code through the project's native test/build runner (or direct binary/CLI execution), such as a failing test or runtime output showing the wrong behavior. For a design or plan, run a prototype or probe the current tree. Keep any temporary test files strictly inside your isolated temporary worktree (never pollute the main repository). Report each finding with a title, the exact command, the output it printed, and the output the intent requires. Leave out anything you did not run. That covers style, naming, structure, and risks that need a future change to matter. No findings is a valid result.
 

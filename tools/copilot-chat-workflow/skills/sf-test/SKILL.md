@@ -50,12 +50,9 @@ For each behavior and branch:
 
 For each critical behavior covered by new or changed tests (including regression fixes), demonstrate a real failure and recovery. A focused pre-fix RED for the same symptom followed by GREEN already counts. Otherwise:
 
-1. Run the focused test on the green candidate. In an isolated temporary copy of that exact candidate, change one production behavior (e.g. omit an effect or invert a guard). Confirm the diff contains only that mutation relative to the candidate. Never mutate the developer's working files, change the test to force failure, or stage the mutation.
-2. Rerun the same test. Require the intended assertion to fail, not a build error, timeout or unrelated failure. If it stays green, strengthen the test and repeat. Restore the clean candidate in the copy, confirm no residual diff and rerun the same test to GREEN.
-3. Report the command, the fault, the failing assertion and restored result. If the proof is unavailable, report the gap instead of marking the check passed.
-
-### 4. Refactor Only While GREEN
-- Never refactor while RED. Get to GREEN first, then clean up duplication or shallow wrappers while keeping the behavioral suite GREEN.
+1. Run the focused test on the green candidate. Serially inside the current workspace (with no concurrent writers and without copying the whole repository), make **one surgical single-line mutation** in a production file already created or modified by this task (e.g. omit an effect or invert a guard). Never touch unrelated developer files, never change the test to force failure, and never stage (`git add`) the mutation.
+2. Rerun the same focused test. Require the intended assertion to fail, not a build error, timeout, or unrelated failure. If it stays green, strengthen the test and repeat. Restore the exact original line via surgical edit (never a blunt `git checkout --` that could discard unrelated local edits), confirm `git diff` matches the pre-mutation candidate with zero residual mutation diff, and rerun the same test to GREEN.
+3. Report the command, the fault, the failing assertion, and the restored GREEN result. If the proof is unavailable, report the gap instead of marking the check passed.
 
 ## Checklist Per Test
 - [ ] Imports ONLY test packages already installed in the repository's manifests & existing tests

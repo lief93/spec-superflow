@@ -15,7 +15,7 @@ If the trigger is elusive, tighten the conditions or instrument the real path. A
 
 ### Shorten the diagnostic loop without changing the acceptance target
 
-1. **Failing test in the repository's native test runner** at whatever seam reaches the bug — unit, component/ViewModel, integration, or e2e (`gradlew test`, `hvigorw` local test, `xcodebuild test`, `pytest`, `go test`, `cargo test`, `vitest`/`jest`).
+1. **Failing test in the repository's native test runner** at whatever seam reaches the bug — unit, component, integration, or e2e (`gradlew test`, `hvigorw` local test, `xcodebuild test`, `pytest`, `go test`, `cargo test`, `vitest`/`jest`).
 2. **UI snapshot / component harness** — isolate rendering or state changes. A component check does not establish what happened in the running app.
 3. **Replay a captured payload / event sequence** through the real compiled/imported module in a focused test.
 4. **CLI / HTTP invocation** against the real binary or running local service with a fixture input.
@@ -32,7 +32,7 @@ Stop and say so explicitly via `sf-clarify`. List what you tried and ask for the
 
 ### Evidence before editing
 
-Record the target, the command or interaction sequence actually tried, and the observed failure. A repeatable UI sequence counts; do not replace it with a faster test that misses the symptom.
+Record the target, the command or interaction sequence actually tried, and the observed failure. A repeatable UI sequence counts; do not replace it with a faster test that misses the symptom. If you catch yourself reading code to build a theory before a red-capable repro command or interaction exists, stop — jumping straight to a hypothesis is the exact failure this skill prevents. No red-capable repro, no Phase 2.
 
 ## Phase 2 — Reproduce + minimise
 
@@ -49,6 +49,7 @@ Map each probe to a specific prediction, changing one variable at a time. Tag ev
 
 ## Phase 5 — Fix + regression test
 
+- **Be scientific:** Every shipped line traces to runtime evidence. Belt-and-suspenders code that "might help" is a hypothesis, not a fix, and does not ship. When evidence refutes a hypothesis, revert what it motivated.
 - **When a clear, practical test seam exists** (one that exercises the real bug pattern at a public/module seam using the repository's existing test framework without massive unrelated harness setup): write the focused failing regression test **before** the fix (`sf-sequence`: failing test first, then the smallest root-cause production fix), watch it fail in RED for the expected reason, apply the fix, and watch it turn GREEN.
 - **When no practical test seam exists**, prefer no new test over a mock that cannot expose the defect. Apply the smallest justified fix and replay the original scenario.
 

@@ -13,9 +13,9 @@ A single TSV file (`ts	phase	decision	why	evidence	result`), one single-line row
 
 ```tsv
 ts	phase	decision	why	evidence	result
-2026-12-14T09:02:00Z	frame	traced billing and rawfile mock pipeline across 4 files	confirm existing mock switch before designing UI	commit 3a9f1c2	ready, 0 blockers
-2026-12-14T09:20:00Z	scaffold	added BillState sealed model and wired rawfile fixture	get data shape right before screen layout	commit 7c21e0a	compile green
-2026-12-14T09:45:00Z	verify	reverted ad-hoc helper and re-ran ViewModel + UI checks	checked real diff and test run instead of summary	commit 9b04d11	tests green
+2026-12-14T09:02:00Z	frame	traced billing and fixture loader across 4 files	confirm existing mock switch before designing UI	commit 3a9f1c2	ready, 0 blockers
+2026-12-14T09:20:00Z	scaffold	defined BillingState model and wired fixture loader	get data shape right before screen layout	commit 7c21e0a	compile green
+2026-12-14T09:45:00Z	verify	reverted ad-hoc helper and re-ran unit and UI checks	checked real diff and test run instead of summary	commit 9b04d11	tests green
 ```
 
 ## Logging Rules
