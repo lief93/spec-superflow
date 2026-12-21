@@ -425,7 +425,7 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "scripts/signature-and-quality-gate.mjs")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "scripts/vscode-hook-runner.mjs")));
     const hooks = JSON.parse(readInstalled("hooks/workflow-guards.json")).hooks;
-    assert.equal(Object.keys(hooks).length, 8);
+    assert.equal(Object.keys(hooks).length, 9);
     for (const hook of Object.values(hooks).flat()) {
       assert.equal(hook.command, parsed.hookCommand);
       assert.ok(hook.command.includes(process.execPath));
@@ -3837,6 +3837,171 @@ test("20. Standard Dev-Loop PreToolUse Auto-Approval Matrix (Zero Injection Bypa
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(wfHome, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("21. Claude-Code-Style 0s/6s/60s Delayed-Cancel Human-Attention Notification Hook", async () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-notify-"));
+  const hookRunnerScript = path.resolve(__dirname, "../scripts/vscode-hook-runner.mjs");
+  const cmdLogFile = path.join(wfHome, "cmd-events.ndjson");
+  const webhookEvents = [];
+
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d.toString()));
+    req.on("end", () => {
+      try {
+        webhookEvents.push(JSON.parse(body));
+      } catch {}
+      res.statusCode = 200;
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const webhookUrl = `http://127.0.0.1:${server.address().port}/notify`;
+
+  const receiverScript = path.join(wfHome, "receive.mjs");
+  fs.writeFileSync(
+    receiverScript,
+    `import fs from "node:fs";
+const chunks = [];
+for await (const c of process.stdin) chunks.push(c);
+const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+fs.appendFileSync(${JSON.stringify(cmdLogFile)}, JSON.stringify({
+  payload,
+  envEvent: process.env.SF_NOTIFY_EVENT,
+  envIssue: process.env.SF_NOTIFY_ISSUE,
+  envTitle: process.env.SF_NOTIFY_TITLE,
+}) + "\\n");
+`
+  );
+
+  const waitFor = async (predicate, timeoutMs = 4000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (predicate()) return true;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return false;
+  };
+  const readCmdEvents = () =>
+    fs.existsSync(cmdLogFile)
+      ? fs
+          .readFileSync(cmdLogFile, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+      : [];
+
+  try {
+    fs.mkdirSync(path.join(repo, ".audit"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".audit", "state.json"), JSON.stringify({ issueKey: "MIP-9001" }));
+
+    const runHook = (payload, extraEnv = {}) =>
+      spawnSync(process.execPath, [hookRunnerScript], {
+        cwd: repo,
+        env: {
+          ...process.env,
+          AGENT_WORKFLOW_HOME: wfHome,
+          SPEC_SUPERFLOW_NOTIFY_CMD: `"${process.execPath}" "${receiverScript}"`,
+          SPEC_SUPERFLOW_NOTIFY_WEBHOOK: webhookUrl,
+          SPEC_SUPERFLOW_NOTIFY_QUESTION_SECONDS: "0",
+          SPEC_SUPERFLOW_NOTIFY_PERMISSION_SECONDS: "0.35",
+          SPEC_SUPERFLOW_NOTIFY_IDLE_SECONDS: "0.35",
+          ...extraEnv,
+        },
+        input: JSON.stringify({ cwd: repo, session_id: "sess-notify", ...payload }),
+        encoding: "utf8",
+      });
+
+    // 1. Unconfigured -> 0 notifications, 0 errors
+    const silentRes = runHook(
+      { hook_event_name: "PreToolUse", tool_name: "ask_user", tool_input: { question: "Pick A or B?" } },
+      { SPEC_SUPERFLOW_NOTIFY_CMD: "", SPEC_SUPERFLOW_NOTIFY_WEBHOOK: "" }
+    );
+    assert.equal(silentRes.status, 0);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(webhookEvents.length, 0);
+    assert.equal(readCmdEvents().length, 0);
+
+    // 2. Question prompt (0s) -> fires immediately with issueKey + secret redaction, and dedupes back-to-back elicitation_dialog
+    assert.equal(
+      runHook({
+        hook_event_name: "PreToolUse",
+        tool_name: "ask_user",
+        tool_input: { question: "Confirm Figma screen? token=figd_supersecret123456" },
+      }).status,
+      0
+    );
+    assert.equal(await waitFor(() => webhookEvents.length === 1 && readCmdEvents().length === 1), true);
+    assert.equal(webhookEvents[0].event, "question_prompt");
+    assert.equal(webhookEvents[0].issueKey, "MIP-9001");
+    assert.doesNotMatch(webhookEvents[0].message, /figd_supersecret/);
+    assert.match(webhookEvents[0].message, /\[REDACTED\]/);
+    assert.equal(readCmdEvents()[0].envEvent, "question_prompt");
+    assert.equal(readCmdEvents()[0].envIssue, "MIP-9001");
+
+    // Duplicate Notification elicitation_dialog within 5s -> deduplicated!
+    assert.equal(
+      runHook({
+        hook_event_name: "Notification",
+        notification_type: "elicitation_dialog",
+        message: "Confirm Figma screen? token=figd_supersecret123456",
+      }).status,
+      0
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(webhookEvents.length, 1);
+
+    // 3. permission_prompt cancelled by PostToolUse before delay -> 0 delivery!
+    assert.equal(
+      runHook({
+        hook_event_name: "Notification",
+        notification_type: "permission_prompt",
+        message: "Approve shell command?",
+      }).status,
+      0
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(runHook({ hook_event_name: "PostToolUse", tool_name: "bash", tool_input: { command: "ls" } }).status, 0);
+    await new Promise((r) => setTimeout(r, 450));
+    assert.equal(webhookEvents.length, 1, "Cancelled permission_prompt must not fire");
+
+    // 4. permission_prompt NOT cancelled -> fires after delay!
+    assert.equal(
+      runHook({
+        hook_event_name: "Notification",
+        notification_type: "permission_prompt",
+        message: "Approve deployment script?",
+      }).status,
+      0
+    );
+    assert.equal(await waitFor(() => webhookEvents.length === 2), true);
+    assert.equal(webhookEvents[1].event, "permission_prompt");
+
+    // 5. Stop cancelled by UserPromptSubmit before delay -> 0 delivery!
+    assert.equal(runHook({ hook_event_name: "Stop", last_assistant_message: "Ready for review" }).status, 0);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(runHook({ hook_event_name: "UserPromptSubmit", prompt: "Looks good, continue" }).status, 0);
+    await new Promise((r) => setTimeout(r, 450));
+    assert.equal(webhookEvents.length, 2, "Cancelled Stop idle_prompt must not fire");
+
+    // 6. SubagentStop -> never triggers mobile notification!
+    assert.equal(runHook({ hook_event_name: "SubagentStop", last_assistant_message: "Worker done" }).status, 0);
+    await new Promise((r) => setTimeout(r, 450));
+    assert.equal(webhookEvents.length, 2, "SubagentStop must never notify mobile");
+
+    // 7. Stop NOT cancelled -> fires idle_prompt after delay!
+    assert.equal(runHook({ hook_event_name: "Stop", last_assistant_message: "PR #42 is green and ready." }).status, 0);
+    assert.equal(await waitFor(() => webhookEvents.length === 3), true);
+    assert.equal(webhookEvents[2].event, "idle_prompt");
+    assert.match(webhookEvents[2].message, /PR #42 is green/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
     fs.rmSync(wfHome, { recursive: true, force: true });
     fs.rmSync(repo, { recursive: true, force: true });
   }

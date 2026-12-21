@@ -49,6 +49,13 @@
         "timeout": 15
       }
     ],
+    "Notification": [
+      {
+        "type": "command",
+        "command": "node \"$HOME/.copilot/scripts/vscode-hook-runner.mjs\"",
+        "timeout": 15
+      }
+    ],
     "Stop": [
       {
         "type": "command",

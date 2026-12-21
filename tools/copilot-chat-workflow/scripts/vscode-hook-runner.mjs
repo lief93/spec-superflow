@@ -35,6 +35,12 @@ import {
   syncWorkspaceRuntime,
   WORKSPACE_RUNTIME_HINT,
 } from "./memory-engine.mjs";
+import {
+  isInteractiveQuestionTool,
+  extractQuestionSummary,
+  scheduleHumanNotification,
+  cancelPendingNotification,
+} from "./notify-hook.mjs";
 
 const BUILD_CACHE_PATH_RE =
   /^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|out|coverage|DerivedData|Pods|oh_modules)\/|\/(build|node_modules|oh_modules)\//;
@@ -690,8 +696,9 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 2: UserPromptSubmit -> sync workspace runtime + attach <=5 matched memory cards
+  // Timing 2: UserPromptSubmit -> cancel pending idle/approval notification + sync workspace runtime + attach <=5 matched memory cards
   if (/^userPromptSubmit$/i.test(eventName)) {
+    cancelPendingNotification({ repoDir: gitTop, sessionId });
     const runtime = syncWorkspaceRuntime(gitTop);
     const prompt = String(payload.prompt || payload.user_prompt || payload.message || "");
     const rec = recallForPrompt({ repo: gitTop, prompt, sessionId });
@@ -721,8 +728,19 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 3a: PreToolUse -> Destructive Git Guard + Project Memory `block-write` + Pre-Commit Hygiene
+  // Timing 3a: PreToolUse -> Cancel idle notification, notify on interactive question tools, Destructive Git Guard, Project Memory, Pre-Commit Hygiene
   if (/^preToolUse$/i.test(eventName)) {
+    cancelPendingNotification({ repoDir: gitTop, sessionId, events: ["idle_prompt"] });
+    if (isInteractiveQuestionTool(toolName)) {
+      scheduleHumanNotification({
+        repoDir: gitTop,
+        sessionId,
+        event: "question_prompt",
+        message: extractQuestionSummary(input),
+      });
+      return;
+    }
+
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
     const resolvedTarget = targetFile || input.filePath || input.path || input.file || "";
 
@@ -800,8 +818,13 @@ async function handleVsCodeHook() {
     return;
   }
 
-  // Timing 3b: PostToolUse -> Auto-strip any IDE-injected AI commit trailer + 0-token-distance rule injection + Advisory Repo Linter
+  // Timing 3b: PostToolUse -> Cancel pending approval/question notifications + Auto-strip AI commit trailers + 0-token-distance rule injection + Advisory Repo Linter
   if (/^postToolUse$/i.test(eventName)) {
+    cancelPendingNotification({
+      repoDir: gitTop,
+      sessionId,
+      events: ["permission_prompt", "question_prompt"],
+    });
     const { targetFile, commandLine } = extractToolTarget(toolName, input);
     if (commandLine && GIT_COMMIT_COMMAND_RE.test(commandLine)) {
       sanitizeUnpushedAiCommits(gitTop);
@@ -832,6 +855,39 @@ async function handleVsCodeHook() {
     return;
   }
 
+  // Notification Hook -> Claude-Code-style 0s elicitation / 6s permission_prompt / 0s host-delayed idle_prompt
+  if (/^notification$/i.test(eventName)) {
+    const notifType = String(payload.notification_type || payload.notificationType || payload.type || "");
+    const notifMessage = String(payload.message || payload.body || payload.title || "");
+    if (/elicitation/i.test(notifType)) {
+      scheduleHumanNotification({
+        repoDir: gitTop,
+        sessionId,
+        event: "question_prompt",
+        title: String(payload.title || ""),
+        message: notifMessage || "Agent is asking for clarification.",
+      });
+    } else if (/permission/i.test(notifType)) {
+      scheduleHumanNotification({
+        repoDir: gitTop,
+        sessionId,
+        event: "permission_prompt",
+        title: String(payload.title || ""),
+        message: notifMessage || "Agent is waiting for tool permission approval.",
+      });
+    } else if (/idle/i.test(notifType)) {
+      scheduleHumanNotification({
+        repoDir: gitTop,
+        sessionId,
+        event: "idle_prompt",
+        title: String(payload.title || ""),
+        message: notifMessage || "Agent is waiting for your response.",
+        delaySeconds: 0,
+      });
+    }
+    return;
+  }
+
   // Timing 5: Stop -> Strip any IDE-injected AI commit trailers & Project Memory Companion/Readonly Definition-of-Done Audit
   if (/^(subagentStop|agentStop|stop)$/i.test(eventName)) {
     sanitizeUnpushedAiCommits(gitTop);
@@ -856,6 +912,15 @@ async function handleVsCodeHook() {
           return;
         }
       }
+      const stopMsg = String(
+        payload.last_assistant_message || payload.lastAssistantMessage || payload.message || ""
+      );
+      scheduleHumanNotification({
+        repoDir: gitTop,
+        sessionId,
+        event: "idle_prompt",
+        message: stopMsg || "Agent stopped and is waiting for your input or sign-off.",
+      });
     }
   }
 }
