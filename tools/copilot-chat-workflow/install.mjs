@@ -72,31 +72,31 @@ function getVsCodeUserSettingsPath() {
 }
 
 export const SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES = {
-  // Explicit confirmation/block rules for high-risk or irreversible commands
+  // Option 2: Deny-First Blacklist + Catch-All Default Allow.
+  // VS Code evaluates all `false` / `{ approve: false }` rules before any allow rule.
   rm: false,
   sudo: false,
-  "/\\bgh\\s+pr\\s+merge\\b/": { approve: false, matchCommandLine: true },
+  "/\\b(?:rm|sudo|su|mkfs|dd)\\b|\\bchmod\\s+777\\b/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\bgh\\s+(?:pr\\s+merge|repo\\s+delete|release\\s+(?:create|delete))\\b/": {
+    approve: false,
+    matchCommandLine: true,
+  },
   "/\\bgit\\s+push\\b.*(?:\\s-f\\b|\\s--force|\\s--delete|\\s--mirror|\\s\\+)/": {
     approve: false,
     matchCommandLine: true,
   },
-  "/\\bgit\\s+push\\s+\\S+\\s+(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i": {
+  "/\\bgit\\s+push\\s+(?:(?:-u|--set-upstream)\\s+)?\\S+\\s+(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i": {
     approve: false,
     matchCommandLine: true,
   },
-  "/\\bgit\\s+(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--|branch\\s+-D|stash\\s+(?:drop|clear)|add\\s+(?:-f|--force))\\b/": {
+  "/\\bgit\\s+(?:reset\\s+--hard\\b|clean\\s+-[a-zA-Z]*f\\b|checkout\\s+--(?:\\s|$)|restore\\s+(?!--staged(?:\\s|$))|branch\\s+(?:-D|--delete\\s+--force)\\b|stash\\s+(?:drop|clear)\\b|add\\s+(?:-f|--force)\\b)/": {
     approve: false,
     matchCommandLine: true,
   },
-  "/\\bfind\\b.*\\s-(?:exec|execdir|ok|okdir|delete)\\b/": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\bgradlew?\\b.*(?:\\s-I\\b|\\s--init-script)/": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\b(?:gradlew?|mvnw?|hvigorw)\\b.*\\b(?:publish|deploy|uploadArchives|bintrayUpload)\\b/i": {
+  "/\\b(?:gradlew?|mvnw?|hvigorw|npm|pnpm|yarn|cargo)\\b.*\\b(?:publish|deploy|uploadArchives|bintrayUpload)\\b/i": {
     approve: false,
     matchCommandLine: true,
   },
@@ -104,51 +104,69 @@ export const SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES = {
     approve: false,
     matchCommandLine: true,
   },
+  "/\\bfind\\b.*\\s-(?:exec|execdir|ok|okdir|delete)\\b|\\brg\\b.*--pre(?:=|\\b)/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\bgradlew?\\b.*(?:\\s-I\\b|\\s--init-script)/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\b(?:curl|wget)\\b.*\\|\\s*(?:sh|bash|zsh|python3?|node)\\b/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\$\\(|`|\\$\\{[^}]+[:\\/#%]/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/\\b(?:NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|GIT_SSH_COMMAND|BASH_ENV)=/": {
+    approve: false,
+    matchCommandLine: true,
+  },
+  "/(?:~|\\$HOME)\\/\\.(?:ssh|aws|gnupg)\\b|(?:^|[\\s\"'])\\/etc\\//": {
+    approve: false,
+    matchCommandLine: true,
+  },
 
-  // Standard Dev-Loop safe commands: workspace `.audit/.runtime/` scripts, read-only queries, repo builds/tests, device verification, feature-branch git
-  "/^(?:[A-Za-z_][A-Za-z0-9_]*=\\S+\\s+)*node\\s+(?:[\"']?[^\"'\\s]*\\/)?\\.audit\\/\\.runtime\\/(?:scripts|skills\\/sf-figma\\/scripts)\\/[A-Za-z0-9_-]+\\.mjs\\b/": {
-    approve: true,
-    matchCommandLine: true,
-  },
-  "/^node\\s+--test\\b/": { approve: true, matchCommandLine: true },
-  "/^(?:\\.\\/)?(?:gradlew|hvigorw|mvnw)\\b/": { approve: true, matchCommandLine: true },
-  "/^xcodebuild\\s+.*\\b(?:test|build|-list|-showBuildSettings)\\b/": { approve: true, matchCommandLine: true },
-  "/^(?:npm|pnpm|yarn)\\s+(?:test|run\\s+(?:test|lint|build|typecheck|check))\\b/": {
-    approve: true,
-    matchCommandLine: true,
-  },
-  "/^(?:cargo|go|swift)\\s+(?:test|build|check|vet|clippy)\\b/": { approve: true, matchCommandLine: true },
-  "/^(?:pytest|python3?\\s+-m\\s+pytest)\\b/": { approve: true, matchCommandLine: true },
-  "/^adb\\s+(?:(?:-s\\s+\\S+|-d|-e)\\s+)?(?:devices|get-state|version|install(?:\\s+-r)?|logcat|pull|shell\\s+(?:am|pm\\s+list|input|uiautomator|wm|dumpsys|getprop))\\b/": {
-    approve: true,
-    matchCommandLine: true,
-  },
-  "/^xcrun\\s+simctl\\s+(?:list|boot|bootstatus|install|launch|terminate|io|ui|get_app_container|spawn)\\b/": {
-    approve: true,
-    matchCommandLine: true,
-  },
-  "/^git\\s+(?:--no-pager\\s+)?(?:status|diff|log|show|rev-parse|rev-list|merge-base|ls-files|describe|blame|reflog|fetch|add|commit|merge)\\b/": {
-    approve: true,
-    matchCommandLine: true,
-  },
-  "/^git\\s+stash(?:\\s+(?:push|pop|apply|list|show))?\\b/": { approve: true, matchCommandLine: true },
-  "/^git\\s+(?:checkout|switch)\\s+(?:-[bc]\\s+)?[A-Za-z0-9._/-]+$/": { approve: true, matchCommandLine: true },
-  "/^git\\s+push(?:\\s+(?:-u|--set-upstream))?\\s+origin\\s+(?!(?:main|master|develop|trunk|release\\/|hotfix\\/)\\b)[A-Za-z0-9._/-]+$/": {
-    approve: true,
-    matchCommandLine: true,
-  },
-  pwd: true,
-  ls: true,
-  stat: true,
-  wc: true,
-  head: true,
-  tail: true,
-  cat: true,
-  which: true,
-  rg: true,
-  grep: true,
-  jq: true,
+  // Catch-all default allow for standard dev-loop commands (deny rules above always win)
+  "/.*/": { approve: true, matchCommandLine: true },
 };
+
+const LEGACY_AUTO_APPROVE_KEYS = [
+  "/^(?:[A-Za-z_][A-Za-z0-9_]*=\\S+\\s+)*node\\s+(?:[\"']?[^\"'\\s]*\\/)?\\.audit\\/\\.runtime\\/(?:scripts|skills\\/sf-figma\\/scripts)\\/[A-Za-z0-9_-]+\\.mjs\\b/",
+  "/^node\\s+--test\\b/",
+  "/^(?:\\.\\/)?(?:gradlew|hvigorw|mvnw)\\b/",
+  "/^xcodebuild\\s+.*\\b(?:test|build|-list|-showBuildSettings)\\b/",
+  "/^(?:npm|pnpm|yarn)\\s+(?:test|run\\s+(?:test|lint|build|typecheck|check))\\b/",
+  "/^(?:cargo|go|swift)\\s+(?:test|build|check|vet|clippy)\\b/",
+  "/^(?:pytest|python3?\\s+-m\\s+pytest)\\b/",
+  "/^adb\\s+(?:(?:-s\\s+\\S+|-d|-e)\\s+)?(?:devices|get-state|version|install(?:\\s+-r)?|logcat|pull|shell\\s+(?:am|pm\\s+list|input|uiautomator|wm|dumpsys|getprop))\\b/",
+  "/^xcrun\\s+simctl\\s+(?:list|boot|bootstatus|install|launch|terminate|io|ui|get_app_container|spawn)\\b/",
+  "/^git\\s+(?:--no-pager\\s+)?(?:status|diff|log|show|rev-parse|rev-list|merge-base|ls-files|describe|blame|reflog|fetch|add|commit|merge)\\b/",
+  "/^git\\s+stash(?:\\s+(?:push|pop|apply|list|show))?\\b/",
+  "/^git\\s+(?:checkout|switch)\\s+(?:-[bc]\\s+)?[A-Za-z0-9._/-]+$/",
+  "/^git\\s+push(?:\\s+(?:-u|--set-upstream))?\\s+origin\\s+(?!(?:main|master|develop|trunk|release\\/|hotfix\\/)\\b)[A-Za-z0-9._/-]+$/",
+  "pwd",
+  "ls",
+  "stat",
+  "wc",
+  "head",
+  "tail",
+  "cat",
+  "which",
+  "rg",
+  "grep",
+  "jq",
+];
+
+const LEGACY_DENY_AUTO_APPROVE_KEYS = [
+  "/\\bgh\\s+pr\\s+merge\\b/",
+  "/\\bgit\\s+push\\s+\\S+\\s+(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i",
+  "/\\bgit\\s+(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--|branch\\s+-D|stash\\s+(?:drop|clear)|add\\s+(?:-f|--force))\\b/",
+  "/\\bfind\\b.*\\s-(?:exec|execdir|ok|okdir|delete)\\b/",
+  "/\\b(?:gradlew?|mvnw?|hvigorw)\\b.*\\b(?:publish|deploy|uploadArchives|bintrayUpload)\\b/i",
+];
 
 const skillLocation = ".audit/.runtime/skills";
 
@@ -164,6 +182,10 @@ export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCo
     return { updated: false, settingsPath, blocked: ["Cannot safely edit JSONC or invalid JSON; settings unchanged"] };
   }
   const isMap = (value) => value && typeof value === "object" && !Array.isArray(value);
+  const isLegacyAllowValue = (value) =>
+    value === true || (isMap(value) && value.approve === true && value.matchCommandLine === true);
+  const isLegacyDenyValue = (value) =>
+    isMap(value) && value.approve === false && value.matchCommandLine === true;
   const locations = {
     "chat.agentFilesLocations": "~/.copilot/agents",
     "chat.hookFilesLocations": "~/.copilot/hooks",
@@ -178,13 +200,25 @@ export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCo
   const before = JSON.stringify(obj);
   const flags = ["chat.useAgentSkills", "chat.useHooks", "chat.tools.terminal.enableAutoApprove"];
   if (uninstall) {
-    for (const [key, value] of Object.entries(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES)) {
-      const existing = obj[terminal]?.[key];
-      if (
-        JSON.stringify(existing) === JSON.stringify(value) ||
-        (value && typeof value === "object" && value.approve === true && existing === true)
-      ) {
-        delete obj[terminal][key];
+    if (isMap(obj[terminal])) {
+      for (const [key, value] of Object.entries(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES)) {
+        const existing = obj[terminal][key];
+        if (
+          JSON.stringify(existing) === JSON.stringify(value) ||
+          (value && typeof value === "object" && value.approve === true && existing === true)
+        ) {
+          delete obj[terminal][key];
+        }
+      }
+      for (const legacyKey of LEGACY_AUTO_APPROVE_KEYS) {
+        if (Object.hasOwn(obj[terminal], legacyKey) && isLegacyAllowValue(obj[terminal][legacyKey])) {
+          delete obj[terminal][legacyKey];
+        }
+      }
+      for (const legacyDenyKey of LEGACY_DENY_AUTO_APPROVE_KEYS) {
+        if (Object.hasOwn(obj[terminal], legacyDenyKey) && isLegacyDenyValue(obj[terminal][legacyDenyKey])) {
+          delete obj[terminal][legacyDenyKey];
+        }
       }
     }
     if (obj["chat.agentSkillsLocations"]?.[skillLocation] === true) delete obj["chat.agentSkillsLocations"][skillLocation];
@@ -195,9 +229,19 @@ export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCo
       obj[key] ??= {};
       obj[key][location] ??= true;
     }
-    // Older installs used a boolean or bare `true` regex entries. Never turn an explicit opt-out into an allowlist.
+    // Older installs used a boolean or per-command allowlist entries. Never override explicit user opt-outs (`false`).
     if (obj[terminal] !== false) {
       const nextTerminal = isMap(obj[terminal]) ? { ...obj[terminal] } : {};
+      for (const legacyKey of LEGACY_AUTO_APPROVE_KEYS) {
+        if (Object.hasOwn(nextTerminal, legacyKey) && isLegacyAllowValue(nextTerminal[legacyKey])) {
+          delete nextTerminal[legacyKey];
+        }
+      }
+      for (const legacyDenyKey of LEGACY_DENY_AUTO_APPROVE_KEYS) {
+        if (Object.hasOwn(nextTerminal, legacyDenyKey) && isLegacyDenyValue(nextTerminal[legacyDenyKey])) {
+          delete nextTerminal[legacyDenyKey];
+        }
+      }
       for (const [key, value] of Object.entries(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES)) {
         if (!(key in nextTerminal)) {
           nextTerminal[key] = value;
