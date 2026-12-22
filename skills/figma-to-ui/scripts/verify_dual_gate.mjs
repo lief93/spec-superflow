@@ -11,9 +11,11 @@
  *   0 = PASS (all graphic assets, components, and 4x8 tiles within threshold)
  *   1 = FAIL (prints exact 5-dim pure-math text diagnostics for text-only Copilot to fix!)
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __verifyDir = path.dirname(fileURLToPath(import.meta.url));
@@ -64,18 +66,78 @@ const rawCli = process.argv.slice(2);
 const posCli = [];
 let cliCompPx = null;
 let cliCompSsim = null;
+let cliRepo = "";
+let cliReportOut = "";
 for (let i = 0; i < rawCli.length; i++) {
   const a = rawCli[i];
   if (a === "--component-px" && rawCli[i + 1]) cliCompPx = Number(rawCli[++i]);
   else if (a === "--component-ssim" && rawCli[i + 1]) cliCompSsim = Number(rawCli[++i]);
+  else if (a === "--repo" && rawCli[i + 1]) cliRepo = rawCli[++i];
+  else if (a === "--report-out" && rawCli[i + 1]) cliReportOut = rawCli[++i];
   else if (!a.startsWith("--")) posCli.push(a);
 }
 const [figmaPath, renderedPath, manifestPath] = posCli;
 if (!figmaPath || !renderedPath) {
   console.error(
-    "Usage: node verify_dual_gate.mjs <figma_gt.png> <rendered.png> [manifest.json] [--component-px <num>] [--component-ssim <num>]"
+    "Usage: node verify_dual_gate.mjs <figma_gt.png> <rendered.png> [manifest.json] [--component-px <num>] [--component-ssim <num>] [--repo <dir>] [--report-out <file>]"
   );
   process.exit(2);
+}
+
+function sha256File(filePath) {
+  try {
+    return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  } catch {
+    return "";
+  }
+}
+
+function detectGitTop(explicitRepo, fallbackDir) {
+  const candidates = [explicitRepo, fallbackDir, process.cwd()].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      const absDir = path.resolve(dir);
+      if (!fs.existsSync(absDir)) continue;
+      const top = execSync("git rev-parse --show-toplevel", {
+        cwd: absDir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (top) return fs.existsSync(top) ? fs.realpathSync(top) : top;
+    } catch {}
+  }
+  return "";
+}
+
+async function computeRepoFingerprints(gitTop) {
+  const empty = {
+    diffFingerprint: "",
+    threeDotPatchFingerprint: "",
+    committedDiffFingerprint: "",
+    committedThreeDotFingerprint: "",
+  };
+  if (!gitTop) return empty;
+  const candidates = [
+    path.join(gitTop, ".audit", ".runtime", "scripts", "feature-list.mjs"),
+    path.resolve(__verifyDir, "../../../tools/copilot-chat-workflow/scripts/feature-list.mjs"),
+    path.resolve(__verifyDir, "../../scripts/feature-list.mjs"),
+    path.join(os.homedir(), ".agent-workflow/scripts/feature-list.mjs"),
+  ];
+  for (const cand of candidates) {
+    if (!fs.existsSync(cand)) continue;
+    try {
+      const mod = await import(pathToFileURL(cand).href);
+      if (typeof mod.computeRepoDiffFingerprint === "function" && typeof mod.computeThreeDotPatchFingerprint === "function") {
+        return {
+          diffFingerprint: mod.computeRepoDiffFingerprint(gitTop, "", { committedOnly: false }) || "",
+          threeDotPatchFingerprint: mod.computeThreeDotPatchFingerprint(gitTop, "", { committedOnly: false }) || "",
+          committedDiffFingerprint: mod.computeRepoDiffFingerprint(gitTop, "", { committedOnly: true }) || "",
+          committedThreeDotFingerprint: mod.computeThreeDotPatchFingerprint(gitTop, "", { committedOnly: true }) || "",
+        };
+      }
+    } catch {}
+  }
+  return empty;
 }
 
 function rgbToHex(r, g, b) {
@@ -689,6 +751,7 @@ async function main() {
   let failRegisteredComp = 0;
   let failTextNodes = 0;
   let failNonTextTiles = 0;
+  const failures = [];
 
   // GATE 1A: Strict Custom Screen Content & Exported Asset ROI (excludes boxes inside matched_components or page_shell header band!)
   const matchedNodeIdSet = new Set(matchedComponents.map((m) => m.node_id).filter(Boolean));
@@ -719,12 +782,25 @@ async function main() {
         failNonTextComp++;
         console.log(`  [FAIL][NonText] ${(c.name || c.component_name).padEnd(28)} id=${c.node_id || "?"} box=${JSON.stringify(box)} | px=${r.px}% SSIM=${r.ssim}`);
         r.diagnostics.forEach((h) => console.log(`         -> ${h}`));
+        let spec = null;
         if (c.node_id && assetById.has(c.node_id)) {
           const aSpec = assetById.get(c.node_id);
-          console.log(`         -> ASSET_SPEC: ${JSON.stringify({ id: aSpec.node_id, name: aSpec.name, box_dp: aSpec.box_dp, file: path.basename(aSpec.file) })}`);
+          spec = { id: aSpec.node_id, name: aSpec.name, box_dp: aSpec.box_dp, file: path.basename(aSpec.file) };
+          console.log(`         -> ASSET_SPEC: ${JSON.stringify(spec)}`);
         } else if (rawIndex && c.node_id && rawIndex.byId.has(c.node_id)) {
-          console.log(`         -> RAW_NODE_SPEC: ${JSON.stringify(summarizeRawNode(rawIndex.byId.get(c.node_id), rawIndex.rb, 0))}`);
+          spec = summarizeRawNode(rawIndex.byId.get(c.node_id), rawIndex.rb, 0);
+          console.log(`         -> RAW_NODE_SPEC: ${JSON.stringify(spec)}`);
         }
+        failures.push({
+          gate: "custom_non_text",
+          id: c.node_id || "?",
+          label: c.name || c.component_name || "unknown",
+          box_dp: box,
+          px: r.px,
+          ssim: r.ssim,
+          diagnostics: r.diagnostics,
+          ...(spec ? { spec } : {}),
+        });
       }
     }
     if (failNonTextComp === 0) console.log(`  ALL ${gate1Items.length} CUSTOM CONTENT ITEMS PASSED STRICT NON-TEXT GATE (px>=94%, SSIM>=0.88)!`);
@@ -798,12 +874,25 @@ async function main() {
         console.log(
           `  [FAIL][RepoComponent] ${mcItem.use_code_component.padEnd(24)} (${mcItem.tier}) box=${JSON.stringify(box)} | px=${r.px}% (min ${minPx}%) SSIM=${r.ssim} (min ${minSsim})`
         );
+        const compDiagnostics = [];
         if (presenceMissing) {
-          console.log(
-            `         -> [1.Presence] Registered component '${mcItem.use_code_component}' appears missing/blank (Figma ink=${(saRaw.inkRatio * 100).toFixed(1)}% vs Rendered=${(sbRaw.inkRatio * 100).toFixed(1)}%)`
-          );
+          const msg = `[1.Presence] Registered component '${mcItem.use_code_component}' appears missing/blank (Figma ink=${(saRaw.inkRatio * 100).toFixed(1)}% vs Rendered=${(sbRaw.inkRatio * 100).toFixed(1)}%)`;
+          compDiagnostics.push(msg);
+          console.log(`         -> ${msg}`);
         }
-        r.diagnostics.forEach((h) => console.log(`         -> ${h}`));
+        r.diagnostics.forEach((h) => {
+          compDiagnostics.push(h);
+          console.log(`         -> ${h}`);
+        });
+        failures.push({
+          gate: "registered_component",
+          id: mcItem.node_id || "?",
+          label: `${mcItem.use_code_component} (${mcItem.tier})`,
+          box_dp: box,
+          px: r.px,
+          ssim: r.ssim,
+          diagnostics: compDiagnostics,
+        });
       }
     }
     if (failRegisteredComp === 0) {
@@ -848,9 +937,21 @@ async function main() {
         failTextNodes++;
         console.log(`  [FAIL][Text] id=${tb.node_id} text=${JSON.stringify(tb.text)} box=${JSON.stringify(tb.box_dp)}`);
         errs.forEach((e) => console.log(`         -> ${e}`));
+        let spec = null;
         if (rawIndex && tb.node_id && rawIndex.byId.has(tb.node_id)) {
-          console.log(`         -> RAW_NODE_SPEC: ${JSON.stringify(summarizeRawNode(rawIndex.byId.get(tb.node_id), rawIndex.rb, 0))}`);
+          spec = summarizeRawNode(rawIndex.byId.get(tb.node_id), rawIndex.rb, 0);
+          console.log(`         -> RAW_NODE_SPEC: ${JSON.stringify(spec)}`);
         }
+        failures.push({
+          gate: "text_contract",
+          id: tb.node_id || "?",
+          label: String(tb.text || ""),
+          box_dp: tb.box_dp || tb.box || [],
+          px: null,
+          ssim: null,
+          diagnostics: errs,
+          ...(spec ? { spec } : {}),
+        });
       }
     }
     if (failTextNodes === 0) console.log(`  ALL ${activeTextBoxes.length} TEXT NODES PASSED CROSS-FONT CONTRACT!`);
@@ -886,12 +987,48 @@ async function main() {
         const boxDp = [Math.round((col / cols) * vpW), Math.round((row / rows) * vpH), Math.round(vpW / cols), Math.round(vpH / rows)];
         console.log(`  [FAIL][NonText] Tile(${row},${col}) box_dp=${JSON.stringify(boxDp)} | px=${r.px}% SSIM=${r.ssim}`);
         r.diagnostics.forEach((h) => console.log(`         -> ${h}`));
+        failures.push({
+          gate: "non_text_tile",
+          id: `Tile(${row},${col})`,
+          label: `Tile(${row},${col})`,
+          box_dp: boxDp,
+          px: r.px,
+          ssim: r.ssim,
+          diagnostics: r.diagnostics,
+        });
       }
     }
   }
   if (failNonTextTiles === 0) console.log("  ALL 32 NON-TEXT TILES PASSED (px>=94%, SSIM>=0.85)!");
 
   const totalFail = failNonTextComp + failRegisteredComp + failTextNodes + failNonTextTiles;
+  const fallbackDir = path.dirname(path.resolve(manifestPath || figmaPath));
+  const gitTop = detectGitTop(cliRepo, fallbackDir);
+  const fingerprints = await computeRepoFingerprints(gitTop);
+  const reportPath = cliReportOut ? path.resolve(cliReportOut) : path.join(fallbackDir, "dual_gate_report.json");
+  const reportPayload = {
+    schemaVersion: 1,
+    verdict: totalFail === 0 ? "PASS" : "FAIL",
+    totalFail,
+    counts: {
+      customNonText: failNonTextComp,
+      repoComponents: failRegisteredComp,
+      textContract: failTextNodes,
+      nonTextTiles: failNonTextTiles,
+    },
+    groundTruthSha256: sha256File(figmaPath),
+    renderedPngSha256: sha256File(renderedPath),
+    ...fingerprints,
+    evaluatedAt: new Date().toISOString(),
+    failures,
+  };
+  try {
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    fs.writeFileSync(reportPath, JSON.stringify(reportPayload, null, 2) + "\n", "utf8");
+  } catch (err) {
+    console.error(`Warning: failed to write dual_gate_report.json at ${reportPath}: ${err.message}`);
+  }
+
   console.log(
     `\nFINAL VERDICT: ${
       totalFail === 0

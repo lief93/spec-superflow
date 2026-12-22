@@ -959,6 +959,7 @@ async function handleVsCodeHook() {
 
     const destructivePre = checkDestructiveCommandOrLock({
       repo: gitTop,
+      toolName,
       targetFile: resolvedTarget,
       commandLine,
     });

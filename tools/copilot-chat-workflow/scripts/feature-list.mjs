@@ -476,6 +476,114 @@ export function recordReviewVerdict({
   };
 }
 
+function sha256File(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+function discoverFigmaDirs(issueDir) {
+  if (!issueDir || !fs.existsSync(issueDir)) return [];
+  try {
+    return fs
+      .readdirSync(issueDir, { withFileTypes: true })
+      .filter((ent) => ent.isDirectory() && ent.name.startsWith("figma-"))
+      .map((ent) => path.join(issueDir, ent.name))
+      .filter(
+        (dir) =>
+          fs.existsSync(path.join(dir, "ground_truth.png")) ||
+          fs.existsSync(path.join(dir, "assets_manifest.json")) ||
+          fs.existsSync(path.join(dir, "raw_v1.json"))
+      )
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function resolveFigmaDirPath(paths, figmaDir) {
+  const raw = String(figmaDir || "").trim();
+  if (!raw) throw new Error("recordFigmaReviewVerdict requires a non-empty figmaDir");
+  if (path.isAbsolute(raw)) return raw;
+  const fromGit = path.resolve(paths.gitTop, raw);
+  if (fs.existsSync(fromGit)) return fromGit;
+  const fromIssue = path.resolve(paths.issueDir, raw);
+  if (fs.existsSync(fromIssue)) return fromIssue;
+  return fromGit;
+}
+
+/**
+ * Records an independent Stage 2 Blind-Review Signoff (`PASS_WITH_NOTES` or `FAIL`) for a
+ * `dual_gate_report.json` with residual component/font micro-diffs, cryptographically bound to
+ * both `reportSha256` and the current repository `diffFingerprint`.
+ */
+export function recordFigmaReviewVerdict({
+  repo = process.cwd(),
+  issueKey = "",
+  figmaDir = "",
+  verdict = "",
+  summary = "",
+  base = "",
+  committedOnly = false,
+} = {}) {
+  const paths = resolveFeatureListPaths(repo, issueKey);
+  const absFigmaDir = resolveFigmaDirPath(paths, figmaDir);
+  const reportFile = path.join(absFigmaDir, "dual_gate_report.json");
+  if (!fs.existsSync(reportFile)) {
+    throw new Error(`[FIGMA_DUAL_GATE_MISSING] Missing dual_gate_report.json at '${reportFile}'.`);
+  }
+
+  let report = null;
+  try {
+    report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+  } catch (err) {
+    throw new Error(`Failed to parse dual_gate_report.json at '${reportFile}': ${err.message}`);
+  }
+  const reportSha256 = sha256File(reportFile);
+
+  const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly });
+  const curThreeDotFingerprint = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly });
+  const recordedFps = [
+    report?.diffFingerprint,
+    report?.threeDotPatchFingerprint,
+    report?.committedDiffFingerprint,
+    report?.committedThreeDotFingerprint,
+  ].filter(Boolean);
+  if (recordedFps.length > 0 && !recordedFps.includes(curFingerprint) && !recordedFps.includes(curThreeDotFingerprint)) {
+    throw new Error(
+      `[FIGMA_DUAL_GATE_STALE_DIFF] Cannot sign off stale dual_gate_report.json in '${path.basename(absFigmaDir)}': repository diff changed after verify_dual_gate.mjs ran.`
+    );
+  }
+
+  const normVerdict = String(verdict || "").toUpperCase().trim();
+  if (normVerdict !== "PASS_WITH_NOTES" && normVerdict !== "FAIL") {
+    throw new Error(`recordFigmaReviewVerdict requires verdict="PASS_WITH_NOTES"|"FAIL" (got '${verdict}')`);
+  }
+  const cleanSummary = String(summary || "").trim();
+  if (normVerdict === "PASS_WITH_NOTES" && cleanSummary.length < 15) {
+    throw new Error(
+      "recordFigmaReviewVerdict with verdict='PASS_WITH_NOTES' requires --summary (>= 15 chars) explaining why every residual failure in dual_gate_report.json is a genuine repository-component or font micro-diff."
+    );
+  }
+
+  const signoffFile = path.join(absFigmaDir, "figma_review_signoff.json");
+  const signoffPayload = {
+    verdict: normVerdict,
+    reportSha256,
+    diffFingerprint: curFingerprint,
+    threeDotPatchFingerprint: curThreeDotFingerprint,
+    totalResidualFailures: Number(report?.totalFail || 0),
+    summary: cleanSummary,
+    reviewedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(signoffFile, JSON.stringify(signoffPayload, null, 2) + "\n", "utf8");
+
+  return {
+    ok: normVerdict === "PASS_WITH_NOTES",
+    figmaDir: absFigmaDir,
+    signoffPath: signoffFile,
+    ...signoffPayload,
+  };
+}
+
 export function verifyFeatureList({
   repo = process.cwd(),
   issueKey = "",
@@ -490,8 +598,21 @@ export function verifyFeatureList({
     fs.existsSync(paths.signoffPath) ||
     fs.existsSync(paths.specSignoffPath) ||
     fs.existsSync(paths.standardsSignoffPath);
+  const figmaDirs = discoverFigmaDirs(paths.issueDir);
+  let hasLiveFetchedFigmaScreen = false;
+  const jiraCtxFile = path.join(paths.issueDir, "jira-context.json");
+  if (fs.existsSync(jiraCtxFile)) {
+    try {
+      const jc = JSON.parse(fs.readFileSync(jiraCtxFile, "utf8"));
+      if (Array.isArray(jc?.figmaTargets)) {
+        hasLiveFetchedFigmaScreen = jc.figmaTargets.some(
+          (t) => t && t.fetched === true && t.nodeType && t.nodeType !== "DOCUMENT"
+        );
+      }
+    } catch {}
+  }
 
-  if (!hasList && !hasSignoff && !requireReviewSignoff) {
+  if (!hasList && !hasSignoff && !requireReviewSignoff && figmaDirs.length === 0 && !hasLiveFetchedFigmaScreen) {
     return {
       ok: true,
       present: false,
@@ -634,6 +755,80 @@ export function verifyFeatureList({
     }
   }
 
+  // Enforce Figma Dual-Gate Verification whenever Figma screen targets or figma-* directories are present
+  if (!skipSignoffCheck) {
+    if (hasLiveFetchedFigmaScreen && figmaDirs.length === 0) {
+      violations.push(
+        "[FIGMA_DUAL_GATE_NOT_RUN] Ticket has fetched Figma screen target(s), but no .audit/<issue>/figma-* verification directory exists. Fetch Figma layout and run verify_dual_gate.mjs before opening a PR."
+      );
+    }
+    if (figmaDirs.length > 0) {
+      const workFp = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false });
+      const work3Fp = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: false });
+      const curFp = allowDirty ? computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true }) : workFp;
+      const cur3Fp = allowDirty ? computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true }) : work3Fp;
+      const activeFps = [curFp, cur3Fp, workFp, work3Fp];
+
+      for (const figmaDir of figmaDirs) {
+        const dirLabel = path.basename(figmaDir);
+        const reportFile = path.join(figmaDir, "dual_gate_report.json");
+        if (!fs.existsSync(reportFile)) {
+          violations.push(
+            `[FIGMA_DUAL_GATE_MISSING] Missing dual_gate_report.json in ${dirLabel}. The Main Agent must run verify_dual_gate.mjs personally before delivery.`
+          );
+          continue;
+        }
+        let report = null;
+        try {
+          report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+        } catch (err) {
+          violations.push(
+            `[FIGMA_DUAL_GATE_FAILED] Failed to parse dual_gate_report.json in ${dirLabel}: ${err.message}`
+          );
+          continue;
+        }
+        const reportSha256 = sha256File(reportFile);
+        const recordedFps = [
+          report?.diffFingerprint,
+          report?.threeDotPatchFingerprint,
+          report?.committedDiffFingerprint,
+          report?.committedThreeDotFingerprint,
+        ].filter(Boolean);
+        if (recordedFps.length > 0 && !activeFps.some((fp) => recordedFps.includes(fp))) {
+          violations.push(
+            `[FIGMA_DUAL_GATE_STALE_DIFF] Repository diff changed after verify_dual_gate.mjs ran in ${dirLabel}. Re-render the screenshot and re-run verify_dual_gate.mjs on the current code.`
+          );
+          continue;
+        }
+        if (report?.verdict === "PASS" && Number(report?.totalFail || 0) === 0) {
+          continue;
+        }
+        const signoffFile = path.join(figmaDir, "figma_review_signoff.json");
+        let signoffValid = false;
+        if (fs.existsSync(signoffFile)) {
+          try {
+            const signoff = JSON.parse(fs.readFileSync(signoffFile, "utf8"));
+            if (
+              signoff?.verdict === "PASS_WITH_NOTES" &&
+              signoff?.reportSha256 === reportSha256 &&
+              (signoff?.diffFingerprint === curFp ||
+                signoff?.threeDotPatchFingerprint === cur3Fp ||
+                signoff?.diffFingerprint === workFp ||
+                signoff?.threeDotPatchFingerprint === work3Fp)
+            ) {
+              signoffValid = true;
+            }
+          } catch {}
+        }
+        if (!signoffValid) {
+          violations.push(
+            `[FIGMA_DUAL_GATE_FAILED] verify_dual_gate.mjs reported FAIL in ${dirLabel} (${report?.totalFail ?? "?"} failure(s)) without a fresh independent PASS_WITH_NOTES blind-review signoff.`
+          );
+        }
+      }
+    }
+  }
+
   return {
     ok: violations.length === 0,
     present: true,
@@ -658,6 +853,7 @@ function parseCliArgs(argv) {
     failedIndices: "",
     summary: "",
     base: "",
+    figmaDir: "",
     requireReview: false,
     committedOnly: false,
     allowDirty: false,
@@ -678,6 +874,7 @@ function parseCliArgs(argv) {
     else if (a === "--failed-indices" && argv[i + 1]) args.failedIndices = argv[++i];
     else if (a === "--summary" && argv[i + 1]) args.summary = argv[++i];
     else if (a === "--base" && argv[i + 1]) args.base = argv[++i];
+    else if (a === "--figma-dir" && argv[i + 1]) args.figmaDir = argv[++i];
     else if (a === "--qa-source" && argv[i + 1]) args.qaSource = argv[++i];
     else if (a === "--qa-missing-confirmed") args.qaMissingConfirmed = true;
     else if (a === "--require-review") args.requireReview = true;
@@ -765,6 +962,22 @@ if (isDirectCliRun(import.meta.url)) {
       committedOnly: args.committedOnly,
     });
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else if (args.mode === "figma-review") {
+    try {
+      const res = recordFigmaReviewVerdict({
+        repo: args.repo,
+        issueKey: args.issue,
+        figmaDir: args.figmaDir,
+        verdict: args.verdict,
+        summary: args.summary,
+        base: args.base,
+        committedOnly: args.committedOnly,
+      });
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } catch (err) {
+      process.stderr.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);
+      process.exitCode = 1;
+    }
   } else if (args.mode === "show") {
     const paths = resolveFeatureListPaths(args.repo, args.issue);
     const stateFile = path.join(paths.runRoot, "state.json");
@@ -779,6 +992,27 @@ if (isDirectCliRun(import.meta.url)) {
     };
     const stateObj = readJsonIfExists(stateFile);
     const lockObj = readJsonIfExists(paths.lockPath);
+    const figmaGates = discoverFigmaDirs(paths.issueDir).map((dir) => {
+      const report = readJsonIfExists(path.join(dir, "dual_gate_report.json"));
+      const signoff = readJsonIfExists(path.join(dir, "figma_review_signoff.json"));
+      return {
+        dir: path.basename(dir),
+        path: dir,
+        reportPath: path.join(dir, "dual_gate_report.json"),
+        reportExists: Boolean(report),
+        verdict: report?.verdict || "MISSING",
+        totalFail: report ? Number(report.totalFail || 0) : null,
+        counts: report?.counts || null,
+        evaluatedAt: report?.evaluatedAt || null,
+        signoff: signoff
+          ? {
+              verdict: signoff.verdict,
+              summary: signoff.summary,
+              reviewedAt: signoff.reviewedAt,
+            }
+          : null,
+      };
+    });
     process.stdout.write(
       `${JSON.stringify(
         {
@@ -791,6 +1025,7 @@ if (isDirectCliRun(import.meta.url)) {
           qaTestMeta: lockObj?.qaTestMeta || stateObj?.qaTestMeta || null,
           featureList: readJsonIfExists(paths.listPath),
           reviewSignoff: readJsonIfExists(paths.signoffPath),
+          figmaGates,
         },
         null,
         2

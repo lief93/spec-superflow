@@ -1218,23 +1218,48 @@ export function detectMissingActionScript(gitTop, actionCommand = "") {
  * PreToolUse Guard: Blocks high-risk destructive Git commands that wipe uncommitted work
  * or force-push / push directly to `main` or `master`, plus direct edits to `feature_list.lock.json`.
  */
-export function checkDestructiveCommandOrLock({ repo = "", targetFile = "", commandLine = "" } = {}) {
-  if (targetFile && /(feature_list\.lock\.json|review_signoff\.json)$/.test(String(targetFile))) {
+export function checkDestructiveCommandOrLock({ repo = "", toolName = "", targetFile = "", commandLine = "" } = {}) {
+  const isReadOnlyFileTool = /^(read|view|read_file|view_file|open)$/i.test(String(toolName || "").trim());
+  if (targetFile && /(feature_list\.lock\.json|review_signoff(?:\.(?:spec|standards))?\.json)$/.test(String(targetFile))) {
     return {
       blocked: true,
       reason:
-        "[IMMUTABLE_HARNESS_LOCK] 'feature_list.lock.json' and 'review_signoff.json' are managed exclusively by feature-list.mjs.",
+        "[IMMUTABLE_HARNESS_LOCK] 'feature_list.lock.json' and 'review_signoff*.json' are managed exclusively by feature-list.mjs.",
+    };
+  }
+  if (targetFile && /(dual_gate_report\.json|figma_review_signoff\.json)$/.test(String(targetFile)) && !isReadOnlyFileTool) {
+    return {
+      blocked: true,
+      reason:
+        "[IMMUTABLE_HARNESS_LOCK] 'dual_gate_report.json' and 'figma_review_signoff.json' are immutable harness artifacts managed exclusively by verify_dual_gate.mjs and feature-list.mjs (read-only access is allowed).",
     };
   }
   const cmd = String(commandLine || "").trim();
   if (!cmd) return { blocked: false, reason: "" };
 
-  if (/(feature_list\.lock\.json|review_signoff\.json)/.test(cmd) && !/feature-list\.mjs/.test(cmd)) {
+  if (
+    /(feature_list\.lock\.json|review_signoff(?:\.(?:spec|standards))?\.json|figma_review_signoff\.json)/.test(cmd) &&
+    !/feature-list\.mjs/.test(cmd)
+  ) {
     return {
       blocked: true,
       reason:
-        "[IMMUTABLE_HARNESS_LOCK] Modifying or deleting 'feature_list.lock.json' / 'review_signoff.json' directly via shell is forbidden.",
+        "[IMMUTABLE_HARNESS_LOCK] Modifying or deleting 'feature_list.lock.json' / 'review_signoff*.json' / 'figma_review_signoff.json' directly via shell is forbidden.",
     };
+  }
+
+  if (/dual_gate_report\.json/.test(cmd) && !/verify_dual_gate\.mjs/.test(cmd)) {
+    const hasShellMutation =
+      /(?:^|[^0-9])>|>>|\b(?:tee|cp|mv|rm|unlink|truncate|touch|dd)\b|\b(?:sed|perl)\s+-[a-zA-Z]*i|\b(?:node|python3?|ruby|php)\s+-[ec]\b|writeFile/i.test(
+        cmd
+      );
+    if (hasShellMutation) {
+      return {
+        blocked: true,
+        reason:
+          "[IMMUTABLE_HARNESS_LOCK] Modifying or forging 'dual_gate_report.json' directly via shell is forbidden; run verify_dual_gate.mjs instead.",
+      };
+    }
   }
 
   const protectedBranches = new Set(["main", "master"]);

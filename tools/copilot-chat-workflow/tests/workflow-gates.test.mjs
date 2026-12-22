@@ -70,6 +70,7 @@ import {
   initFeatureList,
   markFeaturePassed,
   recordReviewVerdict,
+  recordFigmaReviewVerdict,
   verifyFeatureList,
 } from "../scripts/feature-list.mjs";
 import { EnterpriseWorkflowPlugin } from "../plugins/opencode/enterprise-workflow.js";
@@ -5359,5 +5360,310 @@ test("27. GitHub Enterprise private repo authorization, daily cache resilience, 
     else process.env.SPEC_SUPERFLOW_AUTH_REPO = prevAuthRepoEnv;
     fs.rmSync(tmpBase, { recursive: true, force: true });
     fs.rmSync(workRepo, { recursive: true, force: true });
+  }
+});
+
+test("28. Figma Dual-Gate Hard Enforcement (dual_gate_report.json, IMMUTABLE_HARNESS_LOCK, clean-commit fingerprint continuity, stale diff invalidation, --mode=figma-review, and Main-Agent-only gate execution)", async (t) => {
+  const verifyGateScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/verify_dual_gate.mjs");
+  const featureListScript = path.resolve(WORKFLOW_ROOT, "scripts/feature-list.mjs");
+  const nodePathCandidate = [
+    path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/node_modules"),
+    path.join(os.homedir(), ".agent-workflow/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".copilot/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".copilot/skills/figma-to-ui/node_modules"),
+    path.join(os.homedir(), ".agents/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".claude/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".cursor/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"),
+  ].find((p) => fs.existsSync(path.join(p, "jimp")));
+
+  // 6. Always assert Main-Agent-only gate execution & worker no-commit rules in lockstep across all 5 skill/agent docs
+  const readDoc = (absPath) => fs.readFileSync(absPath, "utf8");
+  const superflowSkill = readDoc(path.join(WORKFLOW_ROOT, "skills/spec-superflow/SKILL.md"));
+  const superflowAgent = readDoc(path.join(WORKFLOW_ROOT, "agents/spec-superflow.agent.md"));
+  const figmaSkill = readDoc(path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/SKILL.md"));
+  const reviewSkill = readDoc(path.join(WORKFLOW_ROOT, "skills/sf-review/SKILL.md"));
+  const sequenceSkill = readDoc(path.join(WORKFLOW_ROOT, "skills/sf-sequence/SKILL.md"));
+
+  for (const [label, text] of [
+    ["spec-superflow/SKILL.md", superflowSkill],
+    ["spec-superflow.agent.md", superflowAgent],
+  ]) {
+    assert.match(text, /Stay in the Lead — Main Agent Executes All Gates/, label);
+    assert.match(text, /Implementation workers edit code and tests only—never running `git commit`, `git push`, or `feature-list\.mjs --mode=pass`/, label);
+    assert.match(text, /### 5\. Main Agent Personally Executes Every Gate, Then Commits/, label);
+    assert.match(text, /dual_gate_report\.json/, label);
+    assert.match(text, /--mode=figma-review --verdict PASS_WITH_NOTES/, label);
+  }
+  const bodyAfterPrinciples = (text) => text.slice(text.indexOf("## Non-Negotiable Principles"));
+  assert.equal(bodyAfterPrinciples(superflowAgent), bodyAfterPrinciples(superflowSkill));
+  assert.match(figmaSkill, /dual_gate_report\.json/);
+  assert.match(figmaSkill, /Main Agent \(Coordinator\).*run `verify_dual_gate\.mjs` personally/i);
+  assert.match(figmaSkill, /--mode=figma-review/);
+  assert.match(reviewSkill, /Figma Dual-Gate Audit/);
+  assert.match(reviewSkill, /dual_gate_report\.json/);
+  assert.match(reviewSkill, /--mode=figma-review/);
+  assert.match(sequenceSkill, /Main Agent \(Coordinator\).*executes `git commit`/i);
+
+  // 2. Verify `[IMMUTABLE_HARNESS_LOCK]` blocks write/shell forging of dual_gate_report.json & figma_review_signoff.json while allowing read_file
+  const sampleReport = "/tmp/repo/.audit/UI-500/figma-1-2/dual_gate_report.json";
+  const sampleSignoff = "/tmp/repo/.audit/UI-500/figma-1-2/figma_review_signoff.json";
+  assert.equal(
+    checkDestructiveCommandOrLock({ toolName: "edit_file", targetFile: sampleReport }).blocked,
+    true
+  );
+  assert.match(
+    checkDestructiveCommandOrLock({ toolName: "write_file", targetFile: sampleReport }).reason,
+    /\[IMMUTABLE_HARNESS_LOCK\]/
+  );
+  assert.equal(
+    checkDestructiveCommandOrLock({ toolName: "write_file", targetFile: sampleSignoff }).blocked,
+    true
+  );
+  assert.equal(
+    checkDestructiveCommandOrLock({ toolName: "read_file", targetFile: sampleReport }).blocked,
+    false
+  );
+  assert.equal(
+    checkDestructiveCommandOrLock({ toolName: "view", targetFile: sampleReport }).blocked,
+    false
+  );
+  assert.equal(
+    checkDestructiveCommandOrLock({ commandLine: `echo '{"verdict":"PASS"}' > ${sampleReport}` }).blocked,
+    true
+  );
+  assert.equal(
+    checkDestructiveCommandOrLock({ commandLine: `rm -f ${sampleSignoff}` }).blocked,
+    true
+  );
+  assert.equal(
+    checkDestructiveCommandOrLock({ commandLine: `cat ${sampleReport}` }).blocked,
+    false
+  );
+  assert.equal(
+    checkDestructiveCommandOrLock({
+      commandLine: `node .audit/.runtime/scripts/feature-list.mjs --mode=figma-review --figma-dir .audit/UI-500/figma-1-2 --verdict PASS_WITH_NOTES --summary "verified"`,
+    }).blocked,
+    false
+  );
+
+  if (!nodePathCandidate) {
+    t.skip("jimp node_modules not installed locally; skipping pixel dual-gate report end-to-end assertions");
+    return;
+  }
+
+  const { createRequire } = await import("node:module");
+  const reqOss = createRequire(path.join(nodePathCandidate, "jimp", "package.json"));
+  const { Jimp } = reqOss("jimp");
+  const fillRect = (img, x, y, w, h, rgba) => {
+    for (let py = Math.max(0, y); py < Math.min(img.bitmap.height, y + h); py++) {
+      for (let px = Math.max(0, x); px < Math.min(img.bitmap.width, x + w); px++) {
+        img.setPixelColor(rgba, px, py);
+      }
+    }
+  };
+
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-dual-gate-hard-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  process.env.AGENT_WORKFLOW_HOME = wfHome;
+
+  try {
+    execSync("git remote add origin git@github.com:acme/figma-hard-gate.git", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src/Screen.kt"), "package demo\nfun Screen() = Unit\n");
+    commitWithDate(repo, "init main", "2026-12-20T10:00:00Z");
+
+    execSync("git checkout -b feat/ui-500", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "src/Screen.kt"), "package demo\nfun Screen() { val card = \"v1\" }\n");
+    commitWithDate(repo, "feat(ui): initial Screen implementation", "2026-12-20T10:05:00Z");
+
+    initFeatureList({
+      repo,
+      issueKey: "UI-500",
+      items: [{ category: "ui", description: "Render Hero card and toolbar matching Figma", steps: ["Verify UI matches design"] }],
+    });
+    markFeaturePassed({ repo, issueKey: "UI-500", indices: [1] });
+    recordReviewVerdict({ repo, issueKey: "UI-500", reviewer: "spec", verdict: "PASS", summary: "Checked spec", base: "main" });
+    recordReviewVerdict({ repo, issueKey: "UI-500", reviewer: "standards", verdict: "PASS", summary: "Checked standards", base: "main" });
+
+    const figmaDir = path.join(repo, ".audit", "UI-500", "figma-10-20");
+    fs.mkdirSync(figmaDir, { recursive: true });
+    const gtPath = path.join(figmaDir, "ground_truth.png");
+    const renderedBrokenPath = path.join(figmaDir, "rendered_broken.png");
+    const renderedCleanPath = path.join(figmaDir, "rendered_clean.png");
+    const manifestPath = path.join(figmaDir, "assets_manifest.json");
+
+    // 200x400 Figma GT with a blue hero card [16, 80, 168, 90] and light toolbar [0, 0, 200, 40]
+    const gtImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
+    fillRect(gtImg, 0, 0, 200, 40, 0xf2f4f8ff);
+    fillRect(gtImg, 16, 80, 168, 90, 0x1a80e6ff);
+    await gtImg.write(gtPath);
+
+    // Broken render: hero card missing (white background)
+    const brokenImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
+    fillRect(brokenImg, 0, 0, 200, 40, 0xf2f4f8ff);
+    await brokenImg.write(renderedBrokenPath);
+
+    // Clean render: exact match
+    const cleanImg = gtImg.clone();
+    await cleanImg.write(renderedCleanPath);
+
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          screen_id: "10:20",
+          name: "Hero Screen",
+          viewport_dp: [200, 400],
+          assets: [{ node_id: "10:21", name: "Hero Icon Card", box_dp: [16, 80, 168, 90], file: "hero.png" }],
+          components: [],
+          matched_components: [
+            {
+              node_id: "10:1",
+              figma_name: "TopBar",
+              use_code_component: "UthToolBar",
+              tier: "page_shell",
+              box_dp: [0, 0, 200, 40],
+            },
+          ],
+          text_boxes: [],
+          system_chrome_boxes: [],
+        },
+        null,
+        2
+      )
+    );
+
+    // 1. Failing verify_dual_gate.mjs writes dual_gate_report.json -> feature-list --mode=verify & open-pr MUST HARD-BLOCK (`FIGMA_DUAL_GATE_FAILED`)!
+    const failRun = spawnSync(
+      process.execPath,
+      [verifyGateScript, gtPath, renderedBrokenPath, manifestPath, "--repo", repo],
+      { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+    );
+    assert.equal(failRun.status, 1);
+    const reportPath = path.join(figmaDir, "dual_gate_report.json");
+    assert.equal(fs.existsSync(reportPath), true);
+    const failReport = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+    assert.equal(failReport.verdict, "FAIL");
+    assert.ok(failReport.totalFail >= 1);
+    assert.ok(Array.isArray(failReport.failures) && failReport.failures.length >= 1);
+    assert.ok(failReport.diffFingerprint.length === 64);
+
+    const verifyBlocked = verifyFeatureList({ repo, issueKey: "UI-500", requireReviewSignoff: true, base: "main" });
+    assert.equal(verifyBlocked.ok, false);
+    assert.match(verifyBlocked.violations.join("\n"), /\[FIGMA_DUAL_GATE_FAILED\]/);
+
+    const prBlocked = await publishPullRequest({ repo, base: "main", branch: "feat/ui-500", dryRun: true });
+    assert.equal(prBlocked.ok, false);
+    assert.equal(prBlocked.stage, "FEATURE_LIST_BLOCKED_PR");
+    assert.match(prBlocked.hardFailures.join("\n"), /\[FIGMA_DUAL_GATE_FAILED\]/);
+
+    // Verify `--mode=show` surfaces `figmaGates`
+    const showRes = spawnSync(process.execPath, [featureListScript, "--mode=show", "--repo", repo, "--issue", "UI-500"], {
+      env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome },
+      encoding: "utf8",
+    });
+    assert.equal(showRes.status, 0);
+    const showJson = JSON.parse(showRes.stdout);
+    assert.equal(showJson.figmaGates.length, 1);
+    assert.equal(showJson.figmaGates[0].verdict, "FAIL");
+
+    // 3. Fix code (uncommitted), run verify_dual_gate.mjs PASS BEFORE `git commit`, then `git commit` exact same bytes -> verify & open-pr PASS!
+    fs.writeFileSync(path.join(repo, "src/Screen.kt"), "package demo\nfun Screen() { val card = \"v2-fixed\" }\n");
+    const passRunBeforeCommit = spawnSync(
+      process.execPath,
+      [verifyGateScript, gtPath, renderedCleanPath, manifestPath, "--repo", repo],
+      { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+    );
+    assert.equal(passRunBeforeCommit.status, 0, passRunBeforeCommit.stdout + passRunBeforeCommit.stderr);
+    const passReport = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+    assert.equal(passReport.verdict, "PASS");
+    assert.equal(passReport.totalFail, 0);
+
+    // Main Agent commits the exact verified code without changing any source bytes
+    commitWithDate(repo, "feat(ui): render Hero card matching Figma", "2026-12-20T10:10:00Z");
+    recordReviewVerdict({ repo, issueKey: "UI-500", reviewer: "spec", verdict: "PASS", summary: "Spec verified", base: "main" });
+    recordReviewVerdict({ repo, issueKey: "UI-500", reviewer: "standards", verdict: "PASS", summary: "Standards verified", base: "main" });
+
+    const verifyAfterCleanCommit = verifyFeatureList({ repo, issueKey: "UI-500", requireReviewSignoff: true, base: "main" });
+    assert.equal(verifyAfterCleanCommit.ok, true, verifyAfterCleanCommit.violations.join("\n"));
+    const prAfterCleanCommit = await publishPullRequest({ repo, base: "main", branch: "feat/ui-500", dryRun: true });
+    assert.equal(prAfterCleanCommit.ok, true);
+
+    // 4. Stale Diff Detection: edit 1 line of src/Screen.kt and commit WITHOUT re-running verify_dual_gate.mjs -> FIGMA_DUAL_GATE_STALE_DIFF!
+    fs.writeFileSync(path.join(repo, "src/Screen.kt"), "package demo\nfun Screen() { val card = \"v3-unverified\" }\n");
+    commitWithDate(repo, "feat(ui): sneaky tweak without re-verifying", "2026-12-20T10:15:00Z");
+    recordReviewVerdict({ repo, issueKey: "UI-500", reviewer: "spec", verdict: "PASS", summary: "Re-checked spec", base: "main" });
+    recordReviewVerdict({ repo, issueKey: "UI-500", reviewer: "standards", verdict: "PASS", summary: "Re-checked standards", base: "main" });
+
+    const staleVerify = verifyFeatureList({ repo, issueKey: "UI-500", requireReviewSignoff: true, base: "main" });
+    assert.equal(staleVerify.ok, false);
+    assert.match(staleVerify.violations.join("\n"), /\[FIGMA_DUAL_GATE_STALE_DIFF\]/);
+
+    const stalePr = await publishPullRequest({ repo, base: "main", branch: "feat/ui-500", dryRun: true });
+    assert.equal(stalePr.ok, false);
+    assert.match(stalePr.hardFailures.join("\n"), /\[FIGMA_DUAL_GATE_STALE_DIFF\]/);
+
+    // 5. Stage 2 Independent Blind-Review PASS_WITH_NOTES (`--mode=figma-review`) + post-signoff invalidation
+    const residualFailRun = spawnSync(
+      process.execPath,
+      [verifyGateScript, gtPath, renderedBrokenPath, manifestPath, "--repo", repo],
+      { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+    );
+    assert.equal(residualFailRun.status, 1);
+
+    const figmaReviewCli = spawnSync(
+      process.execPath,
+      [
+        featureListScript,
+        "--mode=figma-review",
+        "--repo",
+        repo,
+        "--issue",
+        "UI-500",
+        "--figma-dir",
+        figmaDir,
+        "--verdict",
+        "PASS_WITH_NOTES",
+        "--summary",
+        "UthToolBar built-in 12dp height & system font stroke micro-diff verified against sibling screens",
+        "--base",
+        "main",
+      ],
+      { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+    );
+    assert.equal(figmaReviewCli.status, 0, figmaReviewCli.stderr || figmaReviewCli.stdout);
+    const figmaReviewOut = JSON.parse(figmaReviewCli.stdout);
+    assert.equal(figmaReviewOut.ok, true);
+    assert.equal(figmaReviewOut.verdict, "PASS_WITH_NOTES");
+
+    const verifyWithNotes = verifyFeatureList({ repo, issueKey: "UI-500", requireReviewSignoff: true, base: "main" });
+    assert.equal(verifyWithNotes.ok, true, verifyWithNotes.violations.join("\n"));
+
+    // Editing 1 byte of source code afterward immediately invalidates figma_review_signoff.json & dual_gate_report.json!
+    fs.writeFileSync(path.join(repo, "src/Screen.kt"), "package demo\nfun Screen() { val card = \"v4-edited\" }\n");
+    const verifyAfterByteEdit = verifyFeatureList({ repo, issueKey: "UI-500", requireReviewSignoff: false, base: "main" });
+    assert.equal(verifyAfterByteEdit.ok, false);
+    assert.match(verifyAfterByteEdit.violations.join("\n"), /\[FIGMA_DUAL_GATE_STALE_DIFF\]/);
+
+    // Direct API check: recordFigmaReviewVerdict rejects stale report after byte edit
+    assert.throws(
+      () =>
+        recordFigmaReviewVerdict({
+          repo,
+          issueKey: "UI-500",
+          figmaDir,
+          verdict: "PASS_WITH_NOTES",
+          summary: "Attempt to sign off stale report after editing source code",
+          base: "main",
+        }),
+      /\[FIGMA_DUAL_GATE_STALE_DIFF\]/
+    );
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
   }
 });

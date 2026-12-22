@@ -72,17 +72,21 @@ Online requests inherit FIGMA_TOKEN from the process environment. Never put the 
      ```
    - **iOS (SnapshotTesting)**: `xcodebuild test -scheme <Scheme> -destination <Simulator> -only-testing:<TestTarget>/<TestClass>`
    - **HarmonyOS (Hypium)**: `hvigorw test` / Hypium snapshot runner
-5. **Run Dual-Threshold Orthogonal Gate**:
+5. **Run Dual-Threshold Orthogonal Gate (Executed Personally by Main Agent):**
    ```bash
-   node .audit/.runtime/skills/sf-figma/scripts/verify_dual_gate.mjs <externalFigmaOutDir>/ground_truth.png <rendered_png> <externalFigmaOutDir>/assets_manifest.json [--component-px 80] [--component-ssim 0.72]
+   node .audit/.runtime/skills/sf-figma/scripts/verify_dual_gate.mjs <externalFigmaOutDir>/ground_truth.png <rendered_png> <externalFigmaOutDir>/assets_manifest.json --repo <repoRoot> [--component-px 80] [--component-ssim 0.72]
    ```
+   - `verify_dual_gate.mjs` persists a repo-diff-fingerprinted `<externalFigmaOutDir>/dual_gate_report.json` (immutable via harness lock; read-only access allowed). The **Main Agent (Coordinator)** MUST run `verify_dual_gate.mjs` personally in its own terminal and read `<externalFigmaOutDir>/dual_gate_report.json` (`failures[]`) directly—never trusting an implementation worker's prose summary.
    - **Custom `content` & exported assets** outside `matched_components` are audited at strict **`px >= 94.0% / SSIM >= 0.88`** (with automatic vertical content-origin alignment when a registered `page_shell` header has a different height from Figma's mock header).
    - **Registered `matched_components`** (`page_shell` / `business_composite` / `atomic`) are audited under **component-level thresholds** (`component_thresholds` in `component_registry.json` or `--component-px` / `--component-ssim`), verifying component presence & text while tolerating the repo component's own Design System token/height/icon differences.
    - **Exit code `0`**: **`PASS`** — Done!
-   - **Exit code `1`**: Inspect every `[FAIL]` item + its attached `ASSET_SPEC` / `RAW_NODE_SPEC`, fix genuine layout/mapping defects cleanly (**never** dropping registered repo components or breaking established repository conventions to chase raw Figma pixel drift), and repeat Steps 4–5 (up to 3 rounds).
+   - **Exit code `1`**: Inspect every `[FAIL]` item in `<externalFigmaOutDir>/dual_gate_report.json` + its attached `ASSET_SPEC` / `RAW_NODE_SPEC`, fix genuine layout/mapping defects cleanly (**never** dropping registered repo components or breaking established repository conventions to chase raw Figma pixel drift), and repeat Steps 4–5 (up to 3 rounds).
 
 ### Stage 2: Independent Review Adjudication (Only if Residual `[FAIL]` Remains)
-- The builder **cannot** self-waive residual failures. List each residual `[FAIL]` with its exact source file/line and `raw_v1.json` reference.
-- Invoke an independent, read-only, zero-vision Review Agent to inspect the code against `raw_v1.json`, `component_registry.json`, and sibling repository conventions:
+- The builder and Coordinator **cannot** self-waive residual failures (`open-pr.mjs` and `feature-list.mjs --mode=verify` hard-block on missing, stale, or unresolved `dual_gate_report.json` failures).
+- An independent, read-only, zero-vision Review Agent (`Spec Reviewer` / `sf-review`) MUST read `<externalFigmaOutDir>/dual_gate_report.json` raw `failures[]` directly alongside the code, `raw_v1.json`, `component_registry.json`, and sibling repository conventions:
   - **Code missed a layout/semantic intent in `raw_v1.json`, omitted/misconfigured a repository component, or violated sibling repository conventions** → **`FAIL`** (cite exact code line mismatch and bounce back to builder).
-  - **Code faithfully implements the screen's semantic intent using the repository's established components & conventions, and residual pixel diff comes solely from font/platform rendering or the repository's own design-system values** → **`PASS_WITH_NOTES`**.
+  - **Code faithfully implements the screen's semantic intent using the repository's established components & conventions, and 100% of residual `[FAIL]` items in `dual_gate_report.json` come solely from font/platform rendering or the repository's own design-system values** → stamp the binding signoff before `open-pr.mjs` will allow a PR:
+    ```bash
+    node .audit/.runtime/scripts/feature-list.mjs --mode=figma-review --repo <repoRoot> --figma-dir <externalFigmaOutDir> --verdict PASS_WITH_NOTES|FAIL --summary "<per-item justification>"
+    ```
