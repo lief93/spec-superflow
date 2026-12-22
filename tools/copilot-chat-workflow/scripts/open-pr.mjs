@@ -145,9 +145,12 @@ function loadActiveTicketContext(gitTop) {
     const ticket = fs.existsSync(ctxFile) ? JSON.parse(fs.readFileSync(ctxFile, "utf8")) : null;
     const listFile = path.join(issueDir, "feature_list.json");
     const featureList = fs.existsSync(listFile) ? JSON.parse(fs.readFileSync(listFile, "utf8")) : null;
+    const lockFile = path.join(issueDir, "feature_list.lock.json");
+    const featureLock = fs.existsSync(lockFile) ? JSON.parse(fs.readFileSync(lockFile, "utf8")) : null;
+    const qaTestMeta = featureLock?.qaTestMeta || state?.qaTestMeta || null;
     const queueFile = path.join(runRoot, "batch-queue.json");
     const batchQueue = fs.existsSync(queueFile) ? JSON.parse(fs.readFileSync(queueFile, "utf8")) : null;
-    return { runRoot, issueDir, state, ticket, featureList, batchQueue };
+    return { runRoot, issueDir, state, ticket, featureList, batchQueue, qaTestMeta };
   } catch {
     return null;
   }
@@ -193,6 +196,8 @@ export function buildStructuredPrBody({
   summary = "",
   issues = [],
   figmaUrls = [],
+  qaGithubUrls = [],
+  qaTestMeta = null,
   featureList = null,
 }) {
   const sections = [];
@@ -206,8 +211,18 @@ export function buildStructuredPrBody({
   // 1. Jira & Design Links Block (supports both single ticket and multi-Jira combined PRs!)
   const hasJiraSection = /^##\s+Jira\b/im.test(trimmedRaw) || (issueUrl && trimmedRaw.includes(issueUrl));
   const multiIssues = Array.isArray(issues) && issues.length > 1 ? issues : [];
+  const qaUrls = [
+    ...new Set(
+      [
+        ...(Array.isArray(qaGithubUrls) ? qaGithubUrls : []),
+        ...(qaTestMeta?.qaSource && /^https?:\/\//i.test(String(qaTestMeta.qaSource).trim())
+          ? [String(qaTestMeta.qaSource).trim()]
+          : []),
+      ].filter(Boolean)
+    ),
+  ];
 
-  if (!hasJiraSection && (multiIssues.length > 0 || issueKey || issueUrl || figmaUrls.length > 0)) {
+  if (!hasJiraSection && (multiIssues.length > 0 || issueKey || issueUrl || figmaUrls.length > 0 || qaUrls.length > 0)) {
     const jiraLines = ["## Jira"];
     if (multiIssues.length > 0) {
       for (const item of multiIssues) {
@@ -233,6 +248,10 @@ export function buildStructuredPrBody({
       const links = figmaUrls.map((u, idx) => `[Figma Design${figmaUrls.length > 1 ? ` #${idx + 1}` : ""}](${u})`);
       jiraLines.push(`- **Design:** ${links.join(", ")}`);
     }
+    if (qaUrls.length > 0) {
+      const links = qaUrls.map((u, idx) => `[QA Test Cases${qaUrls.length > 1 ? ` #${idx + 1}` : ""}](${u})`);
+      jiraLines.push(`- **QA Test Cases:** ${links.join(", ")}`);
+    }
     if (jiraLines.length > 1) {
       sections.push(jiraLines.join("\n"));
     }
@@ -247,12 +266,25 @@ export function buildStructuredPrBody({
   const hasChecklistSection = /^##\s+Checklist\b/im.test(trimmedRaw);
   if (!hasChecklistSection && Array.isArray(featureList) && featureList.length > 0) {
     const checkLines = ["## Checklist"];
+    if (qaTestMeta?.qaStatus === "missing-confirmed") {
+      checkLines.push(
+        "> **Note:** No external QA test cases were linked on the Jira ticket (confirmed at kickoff). The items below are AI-generated supplementary and executed E2E verification scenarios for QA review."
+      );
+    }
     const norm = (s) => String(s || "").trim().toLowerCase().replace(/[.!?:;]+$/, "");
     for (const item of featureList) {
       const mark = item.passes ? "x" : " ";
       const cat = item.category ? `**[${item.category}]** ` : "";
       const desc = String(item.description || "").trim();
-      checkLines.push(`- [${mark}] ${cat}${desc}`);
+      const sourceTag =
+        item.source === "qa"
+          ? " *(QA)*"
+          : item.source === "ai-supplement"
+            ? " *(AI Supplement)*"
+            : item.source === "ai-e2e"
+              ? " *(AI E2E — Executed)*"
+              : "";
+      checkLines.push(`- [${mark}] ${cat}${desc}${sourceTag}`);
       const steps = Array.isArray(item.steps)
         ? item.steps.map((s) => String(s || "").trim()).filter(Boolean)
         : [];
@@ -650,6 +682,8 @@ export async function publishPullRequest(opts) {
     summary: ticketCtx?.ticket?.summary || "",
     issues: ticketCtx?.ticket?.issues || [],
     figmaUrls: ticketCtx?.ticket?.figmaUrls || [],
+    qaGithubUrls: ticketCtx?.ticket?.qaGithubUrls || [],
+    qaTestMeta: ticketCtx?.qaTestMeta || null,
     featureList: ticketCtx?.featureList || null,
   });
   const repoTemplate = detectRepoPrTemplate(gitTop);

@@ -32,6 +32,9 @@ import {
   advanceBatchQueue,
   parseFigmaUrl,
   inspectFigmaTargets,
+  parseGithubResourceUrl,
+  extractQaGithubUrls,
+  inspectQaGithubTargets,
 } from "../scripts/jira-fetch.mjs";
 import {
   parseGitHubRemote,
@@ -4766,4 +4769,324 @@ test("Copilot/AI attribution leak defenses: force git.addAICoAuthor off, full-br
   assert.equal(blockedPushOut.hookSpecificOutput.permissionDecision, "deny");
   assert.match(blockedPushOut.hookSpecificOutput.permissionDecisionReason, /\[AI_ATTRIBUTION_FORBIDDEN\]/);
   assert.match(blockedPushOut.hookSpecificOutput.permissionDecisionReason, new RegExp(trappedSha));
+});
+
+test("26. QA test-point & executed E2E pipeline: GitHub/GHE QA extraction & fetch, feature-list kickoff gate & source tamper lock, PR checklist rendering, and lockstep skill rules", async (t) => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-qa-e2e-home-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  process.env.AGENT_WORKFLOW_HOME = wfHome;
+
+  // Start a local mock GitHub Enterprise / raw server
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url, "http://127.0.0.1");
+    if (
+      reqUrl.pathname === "/api/v3/repos/qa-team/mobile-tests/contents/qa/PAY-100.md" &&
+      reqUrl.searchParams.get("ref") === "release/2026.12"
+    ) {
+      const md = "# PAY-100 QA Cases\n- [ ] Transfer succeeds with valid IBAN\n- [ ] Invalid IBAN shows inline error\n";
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          type: "file",
+          encoding: "base64",
+          content: Buffer.from(md, "utf8").toString("base64"),
+        })
+      );
+      return;
+    }
+    if (reqUrl.pathname === "/api/v3/repos/qa-team/mobile-tests/issues/42") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ title: "QA Checklist PAY-100", body: "Verify limit exceeded toast." }));
+      return;
+    }
+    if (reqUrl.pathname === "/api/v3/repos/qa-team/mobile-tests/issues/42/comments") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify([{ user: { login: "qa-lead" }, body: "Also verify retry on 503." }]));
+      return;
+    }
+    if (reqUrl.pathname === "/qa-team/mobile-tests/raw/main/qa/raw-case.md") {
+      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Raw QA case: verify receipt download.\n");
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ message: "Not Found" }));
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const mockOrigin = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
+  });
+
+  // 1. URL extraction & parsing (GitHub + GHE slash branch + issue + raw; ignores Jira /browse/ and figma.com)
+  const blobUrl = `${mockOrigin}/qa-team/mobile-tests/blob/release/2026.12/qa/PAY-100.md#L1-L20`;
+  const issueUrl = `${mockOrigin}/qa-team/mobile-tests/issues/42`;
+  const rawUrl = `${mockOrigin}/qa-team/mobile-tests/raw/main/qa/raw-case.md`;
+  const missingUrl = `${mockOrigin}/qa-team/mobile-tests/blob/main/qa/does-not-exist.md`;
+
+  const ticketText = [
+    "Issue Key: PAY-100",
+    "Summary: International wire transfer limit check",
+    "Jira: https://jira.corp.internal/browse/PAY-100.",
+    "Design: https://www.figma.com/design/abc123/Wire?node-id=1-2)",
+    `QA Test Plan: (${blobUrl}),`,
+    `QA Issue: ${issueUrl};`,
+    `Raw Spec: ${rawUrl}!`,
+    `Broken Link: ${missingUrl}.`,
+  ].join("\n");
+
+  const extracted = extractQaGithubUrls(ticketText);
+  assert.deepEqual(extracted, [blobUrl, issueUrl, rawUrl, missingUrl]);
+  assert.equal(parseGithubResourceUrl("https://jira.corp.internal/browse/PAY-100"), null);
+  assert.equal(parseGithubResourceUrl("https://www.figma.com/design/abc123/Wire?node-id=1-2"), null);
+  const parsedBlob = parseGithubResourceUrl(blobUrl);
+  assert.equal(parsedBlob.kind, "blob");
+  assert.equal(parsedBlob.refAndPath, "release/2026.12/qa/PAY-100.md");
+
+  // Direct inspectQaGithubTargets check
+  const directInspect = await inspectQaGithubTargets(extracted);
+  assert.equal(directInspect.qaTargets.length, 4);
+  assert.equal(directInspect.qaTargets[0].fetched, true);
+  assert.match(directInspect.qaTargets[0].content, /Transfer succeeds with valid IBAN/);
+  assert.equal(directInspect.qaTargets[1].fetched, true);
+  assert.match(directInspect.qaTargets[1].content, /Verify limit exceeded toast/);
+  assert.match(directInspect.qaTargets[1].content, /Also verify retry on 503/);
+  assert.equal(directInspect.qaTargets[2].fetched, true);
+  assert.match(directInspect.qaTargets[2].content, /Raw QA case: verify receipt download/);
+  assert.equal(directInspect.qaTargets[3].fetched, false);
+  assert.equal(directInspect.qaTargets[3].error, "QA_GITHUB_HTTP_ERROR");
+
+  // End-to-end jira-fetch.mjs persists qaGithubUrls & qaTargets into jira-context.json
+  fs.writeFileSync(path.join(repo, "README.md"), "# demo\n");
+  commitWithDate(repo, "init main", "2026-12-10T10:00:00Z");
+
+  const jiraScript = path.join(WORKFLOW_ROOT, "scripts/jira-fetch.mjs");
+  const fetchRun = await new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [jiraScript, "--repo", repo, "--issue", "PAY-100", "--text", ticketText],
+      {
+        env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome, GITHUB_TOKEN: "test-token", GITHUB_API_URL: "" },
+      }
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+    });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+  assert.equal(fetchRun.status, 0, fetchRun.stderr || fetchRun.stdout);
+  const fetchOut = JSON.parse(fetchRun.stdout);
+  assert.deepEqual(fetchOut.ticket.qaGithubUrls, extracted);
+  assert.equal(fetchOut.ticket.qaTargets[0].fetched, true);
+  assert.equal(fetchOut.ticket.qaTargets[3].fetched, false);
+  const savedCtx = JSON.parse(fs.readFileSync(path.join(fetchOut.issueDir, "jira-context.json"), "utf8"));
+  assert.deepEqual(savedCtx.qaGithubUrls, extracted);
+  assert.equal(savedCtx.qaTargets.length, 4);
+
+  // 2. feature-list.mjs --mode=init CLI hard gates
+  const flScript = path.join(WORKFLOW_ROOT, "scripts/feature-list.mjs");
+
+  // 2a. Missing QA items without --qa-missing-confirmed -> exit 2 with QA_TEST_POINTS_DECISION_REQUIRED
+  const noQaItems = JSON.stringify([
+    {
+      category: "functional",
+      source: "ai-supplement",
+      description: "Validate wire transfer limit",
+      steps: ["Submit amount above limit -> displays inline limit error"],
+    },
+    {
+      category: "e2e",
+      source: "ai-e2e",
+      description: "Complete wire transfer flow from Accounts to Confirmation",
+      steps: ["Open Accounts -> submit transfer -> lands on Confirmation screen"],
+    },
+  ]);
+  const blockedNoQa = spawnSync(
+    process.execPath,
+    [flScript, "--mode=init", "--repo", repo, "--issue", "PAY-100", "--items-json", noQaItems],
+    { encoding: "utf8", env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome } }
+  );
+  assert.equal(blockedNoQa.status, 2, blockedNoQa.stderr || blockedNoQa.stdout);
+  const blockedPayload = JSON.parse(blockedNoQa.stdout);
+  assert.equal(blockedPayload.ok, false);
+  assert.equal(blockedPayload.stage, "QA_TEST_POINTS_DECISION_REQUIRED");
+
+  // 2b. Rejects (Manual QA) on ai-e2e item
+  const manualE2eItems = JSON.stringify([
+    {
+      category: "e2e",
+      source: "ai-e2e",
+      description: "Wire transfer E2E (Manual QA)",
+      steps: ["Run on device (Manual QA)"],
+    },
+  ]);
+  const blockedManualE2e = spawnSync(
+    process.execPath,
+    [
+      flScript,
+      "--mode=init",
+      "--repo",
+      repo,
+      "--issue",
+      "PAY-100",
+      "--qa-missing-confirmed",
+      "--items-json",
+      manualE2eItems,
+    ],
+    { encoding: "utf8", env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome } }
+  );
+  assert.notEqual(blockedManualE2e.status, 0);
+  assert.match(blockedManualE2e.stderr, /ai-e2e[\s\S]*Manual QA/i);
+
+  // 2c. Succeeds when --qa-missing-confirmed is passed
+  const confirmedMissing = spawnSync(
+    process.execPath,
+    [
+      flScript,
+      "--mode=init",
+      "--repo",
+      repo,
+      "--issue",
+      "PAY-100",
+      "--qa-missing-confirmed",
+      "--items-json",
+      noQaItems,
+    ],
+    { encoding: "utf8", env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome } }
+  );
+  assert.equal(confirmedMissing.status, 0, confirmedMissing.stderr || confirmedMissing.stdout);
+  const confirmedMissingOut = JSON.parse(confirmedMissing.stdout);
+  assert.equal(confirmedMissingOut.qaTestMeta.qaStatus, "missing-confirmed");
+  assert.equal(confirmedMissingOut.qaTestMeta.qaCount, 0);
+  assert.equal(confirmedMissingOut.qaTestMeta.supplementCount, 1);
+  assert.equal(confirmedMissingOut.qaTestMeta.e2eCount, 1);
+
+  // 2d. Succeeds without --qa-missing-confirmed when source: "qa" is present, and locks source against tampering
+  const qaProvidedItems = JSON.stringify([
+    {
+      category: "functional",
+      source: "qa",
+      description: "Transfer succeeds with valid IBAN",
+      steps: ["Enter valid IBAN and submit -> confirmation shown"],
+    },
+    {
+      category: "functional",
+      source: "ai-supplement",
+      description: "Invalid IBAN shows inline error",
+      steps: ["Enter malformed IBAN -> inline error shown"],
+    },
+    {
+      category: "e2e",
+      source: "ai-e2e",
+      description: "End-to-end wire transfer recovery flow",
+      steps: ["Open Accounts -> trigger 503 -> tap Retry -> lands on Confirmation"],
+    },
+  ]);
+  const qaProvidedRun = spawnSync(
+    process.execPath,
+    [
+      flScript,
+      "--mode=init",
+      "--repo",
+      repo,
+      "--issue",
+      "PAY-100",
+      "--qa-source",
+      blobUrl,
+      "--items-json",
+      qaProvidedItems,
+    ],
+    { encoding: "utf8", env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome } }
+  );
+  assert.equal(qaProvidedRun.status, 0, qaProvidedRun.stderr || qaProvidedRun.stdout);
+  const qaProvidedOut = JSON.parse(qaProvidedRun.stdout);
+  assert.equal(qaProvidedOut.qaTestMeta.qaStatus, "provided");
+  assert.equal(qaProvidedOut.qaTestMeta.qaSource, blobUrl);
+  assert.equal(qaProvidedOut.qaTestMeta.qaCount, 1);
+  assert.equal(qaProvidedOut.qaTestMeta.supplementCount, 1);
+  assert.equal(qaProvidedOut.qaTestMeta.e2eCount, 1);
+
+  markFeaturePassed({ repo, issueKey: "PAY-100", indices: [1, 2, 3] });
+  assert.equal(verifyFeatureList({ repo, issueKey: "PAY-100", skipSignoffCheck: true }).ok, true);
+
+  // Tamper `source` from "qa" to "ai-supplement" -> verifyFeatureList MUST detect tampering!
+  const tamperedList = JSON.parse(fs.readFileSync(qaProvidedOut.listPath, "utf8"));
+  tamperedList[0].source = "ai-supplement";
+  fs.writeFileSync(qaProvidedOut.listPath, JSON.stringify(tamperedList, null, 2) + "\n", "utf8");
+  const tamperVerify = verifyFeatureList({ repo, issueKey: "PAY-100", skipSignoffCheck: true });
+  assert.equal(tamperVerify.ok, false);
+  assert.match(tamperVerify.violations.join("\n"), /FEATURE_LIST_TAMPERED/);
+
+  // 3. open-pr.mjs buildStructuredPrBody rendering
+  const prBodyProvided = buildStructuredPrBody({
+    rawBody: "## Why\nImplement wire transfer limits.",
+    issueKey: "PAY-100",
+    issueUrl: "https://jira.corp.internal/browse/PAY-100",
+    qaGithubUrls: [blobUrl],
+    qaTestMeta: qaProvidedOut.qaTestMeta,
+    featureList: [
+      { category: "functional", source: "qa", description: "Transfer succeeds with valid IBAN", steps: ["Submit valid IBAN -> confirmation"], passes: true },
+      { category: "functional", source: "ai-supplement", description: "Invalid IBAN shows inline error", steps: ["Submit invalid IBAN -> inline error"], passes: true },
+      { category: "e2e", source: "ai-e2e", description: "End-to-end wire transfer recovery flow", steps: ["Accounts -> retry -> confirmation"], passes: true },
+    ],
+  });
+  assert.match(prBodyProvided, new RegExp(`- \\*\\*QA Test Cases:\\*\\* \\[QA Test Cases\\]\\(${blobUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`));
+  assert.match(prBodyProvided, /- \[x\] \*\*\[functional\]\*\* Transfer succeeds with valid IBAN \*\(QA\)\*/);
+  assert.match(prBodyProvided, /- \[x\] \*\*\[functional\]\*\* Invalid IBAN shows inline error \*\(AI Supplement\)\*/);
+  assert.match(prBodyProvided, /- \[x\] \*\*\[e2e\]\*\* End-to-end wire transfer recovery flow \*\(AI E2E — Executed\)\*/);
+  assert.doesNotMatch(prBodyProvided, /No external QA test cases were linked on the Jira ticket/);
+
+  const prBodyMissing = buildStructuredPrBody({
+    rawBody: "## Why\nImplement wire transfer limits.",
+    issueKey: "PAY-100",
+    issueUrl: "https://jira.corp.internal/browse/PAY-100",
+    qaTestMeta: confirmedMissingOut.qaTestMeta,
+    featureList: [
+      { category: "functional", source: "ai-supplement", description: "Validate wire transfer limit", steps: ["Submit over limit -> error"], passes: true },
+      { category: "e2e", source: "ai-e2e", description: "Complete wire transfer flow", steps: ["Accounts -> confirmation"], passes: true },
+    ],
+  });
+  assert.match(
+    prBodyMissing,
+    /## Checklist\n> \*\*Note:\*\* No external QA test cases were linked on the Jira ticket \(confirmed at kickoff\)\./
+  );
+  assert.match(prBodyMissing, /\*\(AI Supplement\)\*/);
+  assert.match(prBodyMissing, /\*\(AI E2E — Executed\)\*/);
+
+  // 4. Skill lockstep assertions
+  const superflowSkill = fs.readFileSync(path.join(WORKFLOW_ROOT, "skills/spec-superflow/SKILL.md"), "utf8");
+  const superflowAgent = fs.readFileSync(path.join(WORKFLOW_ROOT, "agents/spec-superflow.agent.md"), "utf8");
+  const reviewSkill = fs.readFileSync(path.join(WORKFLOW_ROOT, "skills/sf-review/SKILL.md"), "utf8");
+  const sequenceSkill = fs.readFileSync(path.join(WORKFLOW_ROOT, "skills/sf-sequence/SKILL.md"), "utf8");
+
+  assert.equal(
+    superflowSkill.slice(superflowSkill.indexOf("### 1.")),
+    superflowAgent.slice(superflowAgent.indexOf("### 1.")),
+    "spec-superflow SKILL.md and agent.md Step 1-7 bodies must stay in exact lockstep"
+  );
+  for (const doc of [superflowSkill, superflowAgent]) {
+    assert.match(doc, /qaGithubUrls.*qaTargets/);
+    assert.match(doc, /--qa-missing-confirmed/);
+    assert.match(doc, /"source": "qa"/);
+    assert.match(doc, /"source": "ai-e2e"/);
+    assert.match(doc, /missing-confirmed/);
+  }
+  assert.match(reviewSkill, /qaTargets/);
+  assert.match(reviewSkill, /"source": "qa"/);
+  assert.match(reviewSkill, /"ai-e2e"[\s\S]*running-app execution rather than committed as a new cross-screen automated E2E test file/);
+  assert.match(sequenceSkill, /ai-e2e[\s\S]*applicable `qa` end-to-end scenarios in `feature_list\.json`/);
 });

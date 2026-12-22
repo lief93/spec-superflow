@@ -140,12 +140,29 @@ export function computeThreeDotPatchFingerprint(repoDir, base = "", { committedO
     .digest("hex");
 }
 
+function normalizeItemSource(rawSource, idx, { defaultSource } = {}) {
+  const s = rawSource === undefined || rawSource === null ? "" : String(rawSource).trim().toLowerCase();
+  if (!s) return defaultSource;
+  if (s === "qa") return "qa";
+  if (s === "ai-supplement" || s === "ai" || s === "supplement" || s === "supplementary") {
+    return "ai-supplement";
+  }
+  if (s === "ai-e2e" || s === "e2e") return "ai-e2e";
+  throw new Error(
+    `Invalid feature_list item #${idx + 1} source '${rawSource}'. Expected "qa", "ai-supplement", or "ai-e2e".`
+  );
+}
+
 function hashImmutableFields(item) {
-  const canonical = JSON.stringify({
+  const payload = {
     category: String(item.category || "functional").trim(),
     description: String(item.description || "").trim(),
     steps: Array.isArray(item.steps) ? item.steps.map((s) => String(s).trim()) : [],
-  });
+  };
+  if (item.source !== undefined && String(item.source).trim() !== "") {
+    payload.source = String(item.source).trim();
+  }
+  const canonical = JSON.stringify(payload);
   return crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
@@ -184,13 +201,19 @@ export function resolveFeatureListPaths(repoDir, explicitIssueKey = "") {
   };
 }
 
-export function initFeatureList({ repo = process.cwd(), issueKey = "", items = [] }) {
+export function initFeatureList({
+  repo = process.cwd(),
+  issueKey = "",
+  items = [],
+  qaSource = "",
+  qaMissingConfirmed = false,
+  enforceQaGate = false,
+}) {
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error("initFeatureList requires a non-empty array of items");
   }
 
   const paths = resolveFeatureListPaths(repo, issueKey);
-  fs.mkdirSync(paths.issueDir, { recursive: true });
 
   const normalized = items.map((raw, idx) => {
     const description = String(raw?.description || "").trim();
@@ -204,21 +227,86 @@ export function initFeatureList({ repo = process.cwd(), issueKey = "", items = [
       ? [raw.steps.trim()]
       : ["Verify requirement end-to-end"];
     const steps = rawSteps.map((s) => String(s).trim()).filter(Boolean);
+    const effectiveSteps = steps.length > 0 ? steps : ["Verify requirement end-to-end"];
+    const source = normalizeItemSource(raw?.source, idx, {
+      defaultSource: enforceQaGate ? "ai-supplement" : undefined,
+    });
+
+    if (source === "ai-e2e") {
+      const manualQaRe = /\(\s*manual\s+qa\s*\)/i;
+      if (manualQaRe.test(description) || effectiveSteps.some((s) => manualQaRe.test(s))) {
+        throw new Error(
+          `feature_list item #${idx + 1} has source "ai-e2e" and cannot be deferred to "(Manual QA)". ` +
+            `End-to-end ai-e2e scenarios do not require committed automated E2E test code when the repo lacks an E2E suite, ` +
+            `but MUST be executed in the running app before marking --mode=pass.`
+        );
+      }
+    }
+
     return {
       category,
+      ...(source ? { source } : {}),
       description,
-      steps: steps.length > 0 ? steps : ["Verify requirement end-to-end"],
+      steps: effectiveSteps,
       passes: false,
     };
   });
+
+  const qaCount = normalized.filter((x) => x.source === "qa").length;
+  const supplementCount = normalized.filter((x) => x.source === "ai-supplement").length;
+  const e2eCount = normalized.filter((x) => x.source === "ai-e2e").length;
+
+  if (enforceQaGate && qaCount === 0 && !qaMissingConfirmed) {
+    const err = new Error(
+      'No QA-provided test points (source: "qa") were supplied. Stop with 0 code edits via sf-clarify to remind the user that no QA GitHub test link or QA test cases were found on the Jira ticket: ask them to provide the QA GitHub link/test cases now, or confirm proceeding with AI supplementary + executed E2E test points (then re-run feature-list.mjs --mode=init with --qa-missing-confirmed).'
+    );
+    err.code = "QA_TEST_POINTS_DECISION_REQUIRED";
+    throw err;
+  }
+
+  let resolvedQaSource = String(qaSource || "").trim();
+  if (!resolvedQaSource && qaCount > 0) {
+    const jiraCtxPath = path.join(paths.issueDir, "jira-context.json");
+    if (fs.existsSync(jiraCtxPath)) {
+      try {
+        const jiraCtx = JSON.parse(fs.readFileSync(jiraCtxPath, "utf8"));
+        if (Array.isArray(jiraCtx?.qaGithubUrls) && jiraCtx.qaGithubUrls.length > 0) {
+          resolvedQaSource = String(jiraCtx.qaGithubUrls[0] || "").trim();
+        }
+      } catch {}
+    }
+  }
+
+  let qaTestMeta = null;
+  if (qaCount > 0) {
+    qaTestMeta = {
+      qaStatus: "provided",
+      qaSource: resolvedQaSource,
+      qaCount,
+      supplementCount,
+      e2eCount,
+    };
+  } else if (qaMissingConfirmed) {
+    qaTestMeta = {
+      qaStatus: "missing-confirmed",
+      qaSource: "",
+      qaCount: 0,
+      supplementCount,
+      e2eCount,
+    };
+  }
+
+  fs.mkdirSync(paths.issueDir, { recursive: true });
 
   const lockPayload = {
     createdAt: new Date().toISOString(),
     issueKey: paths.issueKey,
     count: normalized.length,
+    ...(qaTestMeta ? { qaTestMeta } : {}),
     items: normalized.map((item, index) => ({
       index: index + 1,
       description: item.description,
+      ...(item.source ? { source: item.source } : {}),
       sha256: hashImmutableFields(item),
     })),
   };
@@ -238,6 +326,8 @@ export function initFeatureList({ repo = process.cwd(), issueKey = "", items = [
   }
   if (issueKey || !state.issueDir) state.issueDir = paths.issueDir;
   if (issueKey || !state.activeIssueKey) state.activeIssueKey = paths.issueKey;
+  if (qaTestMeta) state.qaTestMeta = qaTestMeta;
+  else delete state.qaTestMeta;
   fs.mkdirSync(paths.runRoot, { recursive: true });
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + "\n", "utf8");
 
@@ -246,6 +336,7 @@ export function initFeatureList({ repo = process.cwd(), issueKey = "", items = [
     issueKey: paths.issueKey,
     listPath: paths.listPath,
     count: normalized.length,
+    ...(qaTestMeta ? { qaTestMeta } : {}),
     items: normalized,
   };
 }
@@ -453,7 +544,7 @@ export function verifyFeatureList({
             const curHash = hashImmutableFields(cur);
             if (curHash !== locked.sha256) {
               violations.push(
-                `[FEATURE_LIST_TAMPERED] Item #${i + 1} ("${locked.description}") had its category/description/steps modified. Per Anthropic feature_list.json rules, only the "passes" field may change.`
+                `[FEATURE_LIST_TAMPERED] Item #${i + 1} ("${locked.description}") had its category/source/description/steps modified. Per Anthropic feature_list.json rules, only the "passes" field may change.`
               );
             }
           }
@@ -569,6 +660,8 @@ function parseCliArgs(argv) {
     requireReview: false,
     committedOnly: false,
     allowDirty: false,
+    qaSource: "",
+    qaMissingConfirmed: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -584,6 +677,8 @@ function parseCliArgs(argv) {
     else if (a === "--failed-indices" && argv[i + 1]) args.failedIndices = argv[++i];
     else if (a === "--summary" && argv[i + 1]) args.summary = argv[++i];
     else if (a === "--base" && argv[i + 1]) args.base = argv[++i];
+    else if (a === "--qa-source" && argv[i + 1]) args.qaSource = argv[++i];
+    else if (a === "--qa-missing-confirmed") args.qaMissingConfirmed = true;
     else if (a === "--require-review") args.requireReview = true;
     else if (a === "--committed-only") args.committedOnly = true;
     else if (a === "--allow-dirty") {
@@ -608,10 +703,37 @@ function isDirectCliRun(metaUrl) {
 if (isDirectCliRun(import.meta.url)) {
   const args = parseCliArgs(process.argv);
   if (args.mode === "init") {
-    const rawJson = args.fromFile ? fs.readFileSync(args.fromFile, "utf8") : args.itemsJson;
-    const items = JSON.parse(rawJson);
-    const res = initFeatureList({ repo: args.repo, issueKey: args.issue, items });
-    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    try {
+      const rawJson = args.fromFile ? fs.readFileSync(args.fromFile, "utf8") : args.itemsJson;
+      const items = JSON.parse(rawJson);
+      const res = initFeatureList({
+        repo: args.repo,
+        issueKey: args.issue,
+        items,
+        qaSource: args.qaSource,
+        qaMissingConfirmed: args.qaMissingConfirmed,
+        enforceQaGate: true,
+      });
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } catch (err) {
+      if (err?.code === "QA_TEST_POINTS_DECISION_REQUIRED") {
+        process.stdout.write(
+          `${JSON.stringify(
+            {
+              ok: false,
+              stage: "QA_TEST_POINTS_DECISION_REQUIRED",
+              error: err.message,
+            },
+            null,
+            2
+          )}\n`
+        );
+        process.exitCode = 2;
+      } else {
+        process.stderr.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);
+        process.exitCode = 1;
+      }
+    }
   } else if (args.mode === "pass") {
     const indices = String(args.index || "")
       .split(",")
@@ -647,6 +769,8 @@ if (isDirectCliRun(import.meta.url)) {
         return null;
       }
     };
+    const stateObj = readJsonIfExists(stateFile);
+    const lockObj = readJsonIfExists(paths.lockPath);
     process.stdout.write(
       `${JSON.stringify(
         {
@@ -654,8 +778,9 @@ if (isDirectCliRun(import.meta.url)) {
           issueKey: paths.issueKey,
           issueDir: paths.issueDir,
           listPath: paths.listPath,
-          state: readJsonIfExists(stateFile),
+          state: stateObj,
           jiraContext: readJsonIfExists(jiraFile),
+          qaTestMeta: lockObj?.qaTestMeta || stateObj?.qaTestMeta || null,
           featureList: readJsonIfExists(paths.listPath),
           reviewSignoff: readJsonIfExists(paths.signoffPath),
         },

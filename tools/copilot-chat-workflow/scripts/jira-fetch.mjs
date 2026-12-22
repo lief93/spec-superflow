@@ -18,7 +18,7 @@ import { pathToFileURL } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { getMemoryLayerDirs, syncWorkspaceRuntime } from "./memory-engine.mjs";
 
 function parseArgs(argv) {
@@ -31,6 +31,7 @@ function parseArgs(argv) {
     advanceQueue: false,
     baseBranch: "",
     forceFigma: false,
+    forceQa: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -42,6 +43,7 @@ function parseArgs(argv) {
     else if (a === "--delivery-mode" && argv[i + 1]) args.deliveryMode = argv[++i].trim().toLowerCase();
     else if (a === "--advance-queue") args.advanceQueue = true;
     else if (a === "--force" || a === "--force-figma") args.forceFigma = true;
+    else if (a === "--force-qa") args.forceQa = true;
     else if (a === "--base" && argv[i + 1]) args.baseBranch = argv[++i].trim();
     else if (!a.startsWith("--")) args.issues.push(a.trim());
   }
@@ -683,6 +685,496 @@ export async function inspectFigmaTargets(figmaUrls = [], { cachedTargets = [], 
   return { figmaTargets: targets };
 }
 
+const MAX_QA_CONTENT_CHARS = 65536;
+const QA_TREE_FILE_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".csv", ".feature", ".yaml", ".yml", ".json"]);
+
+/**
+ * Parses a GitHub.com or GitHub Enterprise resource URL (`blob`, `raw`, `tree`, `issue`, `gist`,
+ * or `raw.githubusercontent.com`) while ignoring Jira `/browse/` and `figma.com` URLs.
+ */
+export function parseGithubResourceUrl(rawUrl) {
+  const cleaned = String(rawUrl || "").trim().replace(/[,.;:!?)]+$/, "");
+  if (!cleaned) return null;
+  let u;
+  try {
+    u = new URL(cleaned);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const hostnameLower = u.hostname.toLowerCase();
+  if (hostnameLower === "figma.com" || hostnameLower.endsWith(".figma.com")) return null;
+  if (/\/browse\//i.test(u.pathname)) return null;
+
+  const pathname = u.pathname.replace(/\/+$/, "");
+
+  // 1. raw.githubusercontent.com/<owner>/<repo>/<refAndPath>
+  if (hostnameLower === "raw.githubusercontent.com") {
+    const m = pathname.match(/^\/([^/]+)\/([^/]+)\/(.+)$/);
+    if (!m) return null;
+    return {
+      url: cleaned,
+      origin: u.origin,
+      host: u.host,
+      hostname: u.hostname,
+      kind: "raw",
+      owner: m[1],
+      repo: m[2],
+      refAndPath: m[3],
+    };
+  }
+
+  // 2. gist.<host>/<user>/<gistId> or gist.<host>/<gistId>
+  if (hostnameLower.startsWith("gist.")) {
+    const mUser = pathname.match(/^\/([^/]+)\/([a-fA-F0-9]+)(?:\/.*)?$/);
+    if (mUser) {
+      return {
+        url: cleaned,
+        origin: u.origin,
+        host: u.host,
+        hostname: u.hostname,
+        kind: "gist",
+        owner: mUser[1],
+        repo: "",
+        gistId: mUser[2],
+      };
+    }
+    const mDirect = pathname.match(/^\/([a-fA-F0-9]+)(?:\/.*)?$/);
+    if (mDirect) {
+      return {
+        url: cleaned,
+        origin: u.origin,
+        host: u.host,
+        hostname: u.hostname,
+        kind: "gist",
+        owner: "",
+        repo: "",
+        gistId: mDirect[1],
+      };
+    }
+    return null;
+  }
+
+  // 3. <host>/gist/<id> or <host>/gist/<user>/<id>
+  const gistPathMatch = pathname.match(/^\/gist\/(?:([^/]+)\/)?([a-fA-F0-9]+)(?:\/.*)?$/);
+  if (gistPathMatch) {
+    return {
+      url: cleaned,
+      origin: u.origin,
+      host: u.host,
+      hostname: u.hostname,
+      kind: "gist",
+      owner: gistPathMatch[1] || "",
+      repo: "",
+      gistId: gistPathMatch[2],
+    };
+  }
+
+  // 4. <host>/<owner>/<repo>/(blob|raw|tree)/<refAndPath>
+  const contentMatch = pathname.match(/^\/([^/]+)\/([^/]+)\/(blob|raw|tree)\/(.+)$/);
+  if (contentMatch) {
+    return {
+      url: cleaned,
+      origin: u.origin,
+      host: u.host,
+      hostname: u.hostname,
+      kind: contentMatch[3],
+      owner: contentMatch[1],
+      repo: contentMatch[2],
+      refAndPath: contentMatch[4],
+    };
+  }
+
+  // 5. <host>/<owner>/<repo>/issues/<number>
+  const issueMatch = pathname.match(/^\/([^/]+)\/([^/]+)\/issues\/(\d+)(?:\/.*)?$/);
+  if (issueMatch) {
+    return {
+      url: cleaned,
+      origin: u.origin,
+      host: u.host,
+      hostname: u.hostname,
+      kind: "issue",
+      owner: issueMatch[1],
+      repo: issueMatch[2],
+      issueNumber: Number(issueMatch[3]),
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Extracts deduplicated GitHub.com and GitHub Enterprise QA resource URLs from ticket text/comments.
+ */
+export function extractQaGithubUrls(text) {
+  const urls = new Set();
+  const re = /https?:\/\/[^\s"'<>\]|]+/gi;
+  for (const m of String(text || "").matchAll(re)) {
+    const parsed = parseGithubResourceUrl(m[0]);
+    if (parsed?.url) urls.add(parsed.url);
+  }
+  return [...urls];
+}
+
+function capQaContent(text) {
+  const str = String(text || "");
+  if (str.length > MAX_QA_CONTENT_CHARS) {
+    return { content: str.slice(0, MAX_QA_CONTENT_CHARS), truncated: true };
+  }
+  return { content: str, truncated: false };
+}
+
+function resolveQaGithubApiBase(parsed) {
+  const envApi = (process.env.GITHUB_API_URL || "").trim().replace(/\/+$/, "");
+  if (envApi) {
+    try {
+      const envHost = new URL(envApi).host.toLowerCase();
+      const targetHost = parsed.host.toLowerCase();
+      const targetHostname = parsed.hostname.toLowerCase();
+      const isGithubDotCom =
+        targetHostname === "github.com" ||
+        targetHostname === "raw.githubusercontent.com" ||
+        targetHostname === "gist.github.com";
+      if (envHost === targetHost || (isGithubDotCom && envHost === "api.github.com")) {
+        return envApi;
+      }
+    } catch {}
+  }
+  const hostnameLower = parsed.hostname.toLowerCase();
+  if (
+    hostnameLower === "github.com" ||
+    hostnameLower === "raw.githubusercontent.com" ||
+    hostnameLower === "gist.github.com"
+  ) {
+    return "https://api.github.com";
+  }
+  return `${parsed.origin}/api/v3`;
+}
+
+function encodeGithubPath(relPath) {
+  return String(relPath || "")
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(decodeURIComponentSafe(seg)))
+    .join("/");
+}
+
+function decodeURIComponentSafe(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+function isLikelyHtmlLoginPage(text, contentType = "") {
+  const ct = String(contentType || "").toLowerCase();
+  const trimmed = String(text || "").trim().slice(0, 512).toLowerCase();
+  if (ct.includes("text/html")) return true;
+  return trimmed.startsWith("<!doctype html") || trimmed.startsWith("<html");
+}
+
+function tryGhApiRequest(parsed, apiPath, accept = "application/vnd.github+json") {
+  const hostnameLower = parsed.hostname.toLowerCase();
+  if (hostnameLower === "127.0.0.1" || hostnameLower === "localhost" || hostnameLower === "::1") {
+    return null;
+  }
+  const ghArgs = ["api", apiPath, "-H", `Accept: ${accept}`];
+  if (
+    hostnameLower !== "github.com" &&
+    hostnameLower !== "raw.githubusercontent.com" &&
+    hostnameLower !== "gist.github.com"
+  ) {
+    ghArgs.push("--hostname", parsed.hostname);
+  }
+  try {
+    const res = spawnSync("gh", ghArgs, { encoding: "utf8", timeout: 10000 });
+    if (res.status === 0 && typeof res.stdout === "string") {
+      return { ok: true, status: 200, text: res.stdout };
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchGithubApi(parsed, apiBase, apiPath, { token, accept = "application/vnd.github+json" } = {}) {
+  const headers = {
+    Accept: accept,
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  } else {
+    const ghRes = tryGhApiRequest(parsed, apiPath, accept);
+    if (ghRes?.ok) {
+      return { ok: true, status: 200, text: ghRes.text, contentType: accept };
+    }
+  }
+
+  const res = await fetch(`${apiBase}${apiPath}`, {
+    headers,
+    signal: AbortSignal.timeout(10000),
+  });
+  const text = await res.text();
+  return {
+    ok: res.ok,
+    status: res.status,
+    text,
+    contentType: res.headers.get("content-type") || "",
+  };
+}
+
+function decodeContentsApiPayload(rawText) {
+  try {
+    const json = JSON.parse(rawText);
+    if (json && typeof json === "object" && !Array.isArray(json)) {
+      if (typeof json.content === "string") {
+        if (json.encoding === "base64") {
+          return {
+            ok: true,
+            text: Buffer.from(json.content.replace(/\s+/g, ""), "base64").toString("utf8"),
+          };
+        }
+        return { ok: true, text: json.content };
+      }
+    }
+  } catch {}
+  return { ok: true, text: rawText };
+}
+
+async function fetchBlobOrRawTarget(parsed, apiBase, token) {
+  const rawSegments = String(parsed.refAndPath || "").split("/").filter(Boolean);
+  let lastStatus = 0;
+
+  // 1. Try Contents API across possible ref/path splits (supports branches with slashes like `release/2026.12/qa/file.md`)
+  if (rawSegments.length >= 2) {
+    const maxRefSegments = Math.min(rawSegments.length - 1, 5);
+    for (let i = 1; i <= maxRefSegments; i++) {
+      const ref = decodeURIComponentSafe(rawSegments.slice(0, i).join("/"));
+      const filePath = rawSegments.slice(i).join("/");
+      const apiPath = `/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/contents/${encodeGithubPath(filePath)}?ref=${encodeURIComponent(ref)}`;
+      const res = await fetchGithubApi(parsed, apiBase, apiPath, { token });
+      lastStatus = res.status;
+      if (res.ok && !isLikelyHtmlLoginPage(res.text, res.contentType)) {
+        const decoded = decodeContentsApiPayload(res.text);
+        if (decoded.ok) {
+          return { fetched: true, ...capQaContent(decoded.text) };
+        }
+      }
+      if (res.status !== 404) break;
+    }
+  }
+
+  // 2. Fallback to direct raw HTTP fetch
+  const directRawUrl =
+    parsed.hostname.toLowerCase() === "raw.githubusercontent.com"
+      ? `${parsed.origin}/${parsed.owner}/${parsed.repo}/${parsed.refAndPath}`
+      : parsed.hostname.toLowerCase() === "github.com"
+        ? `https://raw.githubusercontent.com/${parsed.owner}/${parsed.repo}/${parsed.refAndPath}`
+        : `${parsed.origin}/${parsed.owner}/${parsed.repo}/raw/${parsed.refAndPath}`;
+
+  const rawHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+  const directRes = await fetch(directRawUrl, {
+    headers: rawHeaders,
+    signal: AbortSignal.timeout(10000),
+  });
+  const directText = await directRes.text();
+  if (directRes.ok && !isLikelyHtmlLoginPage(directText, directRes.headers.get("content-type") || "")) {
+    return { fetched: true, ...capQaContent(directText) };
+  }
+  return {
+    fetched: false,
+    error: "QA_GITHUB_HTTP_ERROR",
+    reason: `HTTP ${directRes.status || lastStatus || 0}`,
+  };
+}
+
+async function fetchIssueTarget(parsed, apiBase, token) {
+  const issuePath = `/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/issues/${parsed.issueNumber}`;
+  const res = await fetchGithubApi(parsed, apiBase, issuePath, { token });
+  if (!res.ok) {
+    return { fetched: false, error: "QA_GITHUB_HTTP_ERROR", reason: `HTTP ${res.status}` };
+  }
+  const issue = JSON.parse(res.text);
+  const parts = [`# ${issue.title || `Issue #${parsed.issueNumber}`}`];
+  if (issue.body) parts.push(String(issue.body).trim());
+
+  try {
+    const commentsRes = await fetchGithubApi(parsed, apiBase, `${issuePath}/comments?per_page=100`, { token });
+    if (commentsRes.ok) {
+      const comments = JSON.parse(commentsRes.text);
+      if (Array.isArray(comments)) {
+        for (const c of comments) {
+          if (!c?.body) continue;
+          const author = c.user?.login || "unknown";
+          parts.push(`--- Comment by ${author} ---\n${String(c.body).trim()}`);
+        }
+      }
+    }
+  } catch {}
+
+  return { fetched: true, ...capQaContent(parts.join("\n\n")) };
+}
+
+async function fetchTreeTarget(parsed, apiBase, token, issueKey = "") {
+  const rawSegments = String(parsed.refAndPath || "").split("/").filter(Boolean);
+  let entries = null;
+  let resolvedRef = "";
+  let lastStatus = 0;
+
+  const maxRefSegments = Math.min(rawSegments.length, 5);
+  for (let i = 1; i <= maxRefSegments; i++) {
+    const ref = decodeURIComponentSafe(rawSegments.slice(0, i).join("/"));
+    const dirPath = rawSegments.slice(i).join("/");
+    const encodedDir = dirPath ? `/${encodeGithubPath(dirPath)}` : "";
+    const apiPath = `/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/contents${encodedDir}?ref=${encodeURIComponent(ref)}`;
+    const res = await fetchGithubApi(parsed, apiBase, apiPath, { token });
+    lastStatus = res.status;
+    if (res.ok) {
+      try {
+        const parsedJson = JSON.parse(res.text);
+        if (Array.isArray(parsedJson)) {
+          entries = parsedJson;
+          resolvedRef = ref;
+          break;
+        }
+      } catch {}
+    }
+    if (res.status !== 404) break;
+  }
+
+  if (!entries) {
+    return { fetched: false, error: "QA_GITHUB_HTTP_ERROR", reason: `HTTP ${lastStatus || 0}` };
+  }
+
+  const issueLower = String(issueKey || "").toLowerCase();
+  const files = entries
+    .filter((e) => {
+      if (!e || e.type !== "file" || !e.name) return false;
+      const ext = path.extname(e.name).toLowerCase();
+      return QA_TREE_FILE_EXTENSIONS.has(ext);
+    })
+    .sort((a, b) => {
+      const aMatch = issueLower && a.name.toLowerCase().includes(issueLower) ? 1 : 0;
+      const bMatch = issueLower && b.name.toLowerCase().includes(issueLower) ? 1 : 0;
+      if (aMatch !== bMatch) return bMatch - aMatch;
+      return a.name.localeCompare(b.name);
+    })
+    .slice(0, 5);
+
+  const chunks = [];
+  for (const file of files) {
+    try {
+      const fileApiPath = `/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/contents/${encodeGithubPath(file.path)}?ref=${encodeURIComponent(resolvedRef)}`;
+      const fileRes = await fetchGithubApi(parsed, apiBase, fileApiPath, { token });
+      if (fileRes.ok) {
+        const decoded = decodeContentsApiPayload(fileRes.text);
+        if (decoded.ok) {
+          chunks.push(`--- ${file.path} ---\n${decoded.text}`);
+        }
+      }
+    } catch {}
+  }
+
+  return { fetched: true, ...capQaContent(chunks.join("\n\n")) };
+}
+
+async function fetchGistTarget(parsed, apiBase, token) {
+  const apiPath = `/gists/${encodeURIComponent(parsed.gistId)}`;
+  const res = await fetchGithubApi(parsed, apiBase, apiPath, { token });
+  if (!res.ok) {
+    return { fetched: false, error: "QA_GITHUB_HTTP_ERROR", reason: `HTTP ${res.status}` };
+  }
+  const gist = JSON.parse(res.text);
+  const filesObj = gist?.files && typeof gist.files === "object" ? gist.files : {};
+  const chunks = [];
+  for (const [name, info] of Object.entries(filesObj)) {
+    if (info && typeof info.content === "string") {
+      chunks.push(`--- ${name} ---\n${info.content}`);
+    }
+  }
+  return { fetched: true, ...capQaContent(chunks.join("\n\n")) };
+}
+
+/**
+ * Fetches GitHub / GitHub Enterprise QA test-point targets gracefully without crashing offline.
+ */
+export async function inspectQaGithubTargets(
+  qaGithubUrls = [],
+  { cachedTargets = [], force = false, issueKey = "" } = {}
+) {
+  if (!Array.isArray(qaGithubUrls) || qaGithubUrls.length === 0) {
+    return { qaTargets: [] };
+  }
+
+  const cachedByUrl = new Map();
+  if (!force && Array.isArray(cachedTargets)) {
+    for (const ct of cachedTargets) {
+      if (ct && ct.url && ct.fetched === true) {
+        cachedByUrl.set(String(ct.url).trim(), ct);
+      }
+    }
+  }
+
+  const token = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "").trim();
+  const targets = [];
+
+  for (const rawUrl of qaGithubUrls) {
+    const trimmedUrl = String(rawUrl || "").trim();
+    if (!force && cachedByUrl.has(trimmedUrl)) {
+      targets.push({ ...cachedByUrl.get(trimmedUrl), cached: true });
+      continue;
+    }
+
+    const parsed = parseGithubResourceUrl(trimmedUrl);
+    if (!parsed) {
+      targets.push({
+        url: trimmedUrl,
+        kind: "unknown",
+        host: "",
+        owner: "",
+        repo: "",
+        fetched: false,
+        error: "INVALID_GITHUB_URL",
+      });
+      continue;
+    }
+
+    const baseTarget = {
+      url: parsed.url,
+      kind: parsed.kind,
+      host: parsed.host,
+      owner: parsed.owner,
+      repo: parsed.repo,
+    };
+    const apiBase = resolveQaGithubApiBase(parsed);
+
+    try {
+      let result;
+      if (parsed.kind === "blob" || parsed.kind === "raw") {
+        result = await fetchBlobOrRawTarget(parsed, apiBase, token);
+      } else if (parsed.kind === "issue") {
+        result = await fetchIssueTarget(parsed, apiBase, token);
+      } else if (parsed.kind === "tree") {
+        result = await fetchTreeTarget(parsed, apiBase, token, issueKey);
+      } else if (parsed.kind === "gist") {
+        result = await fetchGistTarget(parsed, apiBase, token);
+      } else {
+        result = { fetched: false, error: "UNSUPPORTED_GITHUB_RESOURCE" };
+      }
+      targets.push({ ...baseTarget, ...result });
+    } catch (err) {
+      targets.push({
+        ...baseTarget,
+        fetched: false,
+        error: "QA_GITHUB_FETCH_FAILED",
+        reason: err.message,
+      });
+    }
+  }
+
+  return { qaTargets: targets };
+}
+
 /**
  * Extracts ordered, deduplicated `{ key, url }` ticket references from `--issue` args and/or pasted text.
  * Avoids falsely treating incidental ticket mentions inside prose comments as separate tickets when
@@ -836,6 +1328,7 @@ async function fetchFromJiraApi(ref) {
     labels: fields.labels || [],
     comments,
     figmaUrls: extractFigmaUrls(combinedText),
+    qaGithubUrls: extractQaGithubUrls(combinedText),
     parentKey,
     subtaskKeys,
     linkedIssueKeys,
@@ -872,6 +1365,7 @@ function buildOfflineTicketPayload(ref, segmentText) {
     labels: [],
     comments: [],
     figmaUrls: extractFigmaUrls(bodyText),
+    qaGithubUrls: extractQaGithubUrls(bodyText),
     parentKey: parentMatch ? parentMatch[1].toUpperCase() : "",
     subtaskKeys: [],
     linkedIssueKeys: [],
@@ -924,6 +1418,7 @@ function buildCombinedTicketPayload(tickets) {
   const primary = tickets[0];
   const issueKeys = tickets.map((t) => t.issueKey);
   const allFigma = [...new Set(tickets.flatMap((t) => t.figmaUrls || []))];
+  const allQaGithubUrls = [...new Set(tickets.flatMap((t) => t.qaGithubUrls || []))];
   const hasBug = tickets.some((t) => /bug/i.test(t.issueType || ""));
   const mergedComments = tickets.flatMap((t) =>
     (t.comments || []).map((c) => ({
@@ -941,6 +1436,7 @@ function buildCombinedTicketPayload(tickets) {
     .join("\n\n");
 
   const allFigmaTargets = tickets.flatMap((t) => t.figmaTargets || []);
+  const allQaTargets = tickets.flatMap((t) => t.qaTargets || []);
 
   return {
     source: primary.source,
@@ -958,6 +1454,8 @@ function buildCombinedTicketPayload(tickets) {
       comments: t.comments || [],
       figmaUrls: t.figmaUrls || [],
       figmaTargets: t.figmaTargets || [],
+      qaGithubUrls: t.qaGithubUrls || [],
+      qaTargets: t.qaTargets || [],
     })),
     issueType: hasBug && tickets.length === 1 ? "Bug" : primary.issueType,
     containsBugTicket: hasBug,
@@ -968,6 +1466,8 @@ function buildCombinedTicketPayload(tickets) {
     comments: mergedComments,
     figmaUrls: allFigma,
     figmaTargets: allFigmaTargets,
+    qaGithubUrls: allQaGithubUrls,
+    qaTargets: allQaTargets,
   };
 }
 
@@ -1141,10 +1641,14 @@ async function main() {
     const singleDir = path.join(runRoot, t.issueKey);
     const prevContextFile = path.join(singleDir, "jira-context.json");
     let cachedFigmaTargets = [];
-    if (!args.forceFigma && fs.existsSync(prevContextFile)) {
+    let cachedQaTargets = [];
+    if (fs.existsSync(prevContextFile)) {
       try {
         const prevCtx = JSON.parse(fs.readFileSync(prevContextFile, "utf8"));
-        if (Array.isArray(prevCtx.figmaTargets)) cachedFigmaTargets = prevCtx.figmaTargets;
+        if (!args.forceFigma && Array.isArray(prevCtx.figmaTargets)) cachedFigmaTargets = prevCtx.figmaTargets;
+        if (!args.forceQa && !args.forceFigma && Array.isArray(prevCtx.qaTargets)) {
+          cachedQaTargets = prevCtx.qaTargets;
+        }
       } catch {}
     }
     const figmaInspection = await inspectFigmaTargets(t.figmaUrls || [], {
@@ -1152,6 +1656,13 @@ async function main() {
       force: args.forceFigma,
     });
     t.figmaTargets = figmaInspection.figmaTargets;
+
+    const qaInspection = await inspectQaGithubTargets(t.qaGithubUrls || [], {
+      cachedTargets: cachedQaTargets,
+      force: args.forceQa || args.forceFigma,
+      issueKey: t.issueKey,
+    });
+    t.qaTargets = qaInspection.qaTargets;
 
     fs.mkdirSync(singleDir, { recursive: true });
     const singlePayload = {
@@ -1169,6 +1680,8 @@ async function main() {
           comments: t.comments || [],
           figmaUrls: t.figmaUrls || [],
           figmaTargets: t.figmaTargets || [],
+          qaGithubUrls: t.qaGithubUrls || [],
+          qaTargets: t.qaTargets || [],
         },
       ],
     };
