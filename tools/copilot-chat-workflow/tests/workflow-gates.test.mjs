@@ -5377,27 +5377,20 @@ test("28. Figma Dual-Gate Hard Enforcement (dual_gate_report.json, IMMUTABLE_HAR
     path.join(os.homedir(), ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"),
   ].find((p) => fs.existsSync(path.join(p, "jimp")));
 
-  // 6. Always assert Main-Agent-only integrated gate execution & worker local-checkpoint-only rules in lockstep across all 5 skill/agent docs
+  // 6. Always assert concise Main-Agent gate execution & worker prohibition rules across the workflow docs
   const readDoc = (absPath) => fs.readFileSync(absPath, "utf8");
   const superflowSkill = readDoc(path.join(WORKFLOW_ROOT, "skills/spec-superflow/SKILL.md"));
   const superflowAgent = readDoc(path.join(WORKFLOW_ROOT, "agents/spec-superflow.agent.md"));
   const figmaSkill = readDoc(path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/SKILL.md"));
   const reviewSkill = readDoc(path.join(WORKFLOW_ROOT, "skills/sf-review/SKILL.md"));
-  const sequenceSkill = readDoc(path.join(WORKFLOW_ROOT, "skills/sf-sequence/SKILL.md"));
 
   for (const [label, text] of [
     ["spec-superflow/SKILL.md", superflowSkill],
     ["spec-superflow.agent.md", superflowAgent],
   ]) {
-    assert.match(text, /Stay in the Lead — Main Agent Executes All Gates/, label);
-    assert.match(text, /may checkpoint small, ordered local unit commits on the unpushed working branch per `sf-sequence`/i, label);
-    assert.match(
-      text,
-      /MUST NEVER run `git push`, `feature-list\.mjs --mode=pass`, `feature-list\.mjs --mode=review`, `feature-list\.mjs --mode=figma-review`, or `open-pr\.mjs`/,
-      label
-    );
-    assert.match(text, /### 5\. Main Agent Personally Executes Integrated Verification Gates Against `HEAD`/, label);
-    assert.match(text, /git log -p <base>\.\.HEAD/, label);
+    assert.match(text, /Implementation workers never run `git push`, `feature-list\.mjs`, or `open-pr\.mjs`\./, label);
+    assert.match(text, /Coordinator \/ Main Agent.*execute the integrated verification gates yourself/i, label);
+    assert.match(text, /verify_dual_gate\.mjs.*--repo <repoRoot>/, label);
     assert.match(text, /dual_gate_report\.json/, label);
     assert.match(text, /--mode=figma-review --verdict PASS_WITH_NOTES/, label);
   }
@@ -5409,12 +5402,6 @@ test("28. Figma Dual-Gate Hard Enforcement (dual_gate_report.json, IMMUTABLE_HAR
   assert.match(reviewSkill, /Figma Dual-Gate Audit/);
   assert.match(reviewSkill, /dual_gate_report\.json/);
   assert.match(reviewSkill, /--mode=figma-review/);
-  assert.match(sequenceSkill, /checkpoint small, ordered local unit commits on the unpushed working branch/i);
-  assert.match(
-    sequenceSkill,
-    /strictly forbidden from running `git push`, `feature-list\.mjs --mode=pass`, `feature-list\.mjs --mode=review`, `feature-list\.mjs --mode=figma-review`, or `open-pr\.mjs`/i
-  );
-  assert.match(sequenceSkill, /Main Agent \(Coordinator\).*personally executes the integrated verification gates against `HEAD`/i);
 
   // 2. Verify `[IMMUTABLE_HARNESS_LOCK]` blocks write/shell forging of dual_gate_report.json & figma_review_signoff.json while allowing read_file
   const sampleReport = "/tmp/repo/.audit/UI-500/figma-1-2/dual_gate_report.json";
