@@ -39,7 +39,7 @@ Before adding or changing tests:
 ### 2. Incremental Behavioral Verification
 For each behavior and branch:
 - Exercise the **real subject under test** through that suite's public / established seam (never mock the subject itself, and never re-implement business formulas inside the test file).
-- When no established sibling test seam dictates otherwise, mock/substitute **only** true external system boundaries per [mocking.md](mocking.md), with one dedicated shape per external operation, and derive expected values from concrete independent literals in the requirement (using the suite's established resource/helper lookup where applicable).
+- When no established sibling test seam dictates otherwise, mock/substitute **only** true external system boundaries per [mocking.md](mocking.md), with one dedicated shape per external operation, and derive expected values from concrete independent literals in the requirement (using the suite's established resource/helper lookup where applicable). What an external service receives is behavior; a call to an internal helper is not. Assert the error type/code that callers branch on, not brittle error message prose.
 - **Cover distinct branches in pairs:** Pair `"this never happens"` (guard/error/invalid/disabled/boundary branch) with `"a case where it does happen"` (valid/active branch) rather than testing only a single happy-path branch.
 - **Judge each test against two imagined edits:**
   1. **Break the behavior** (return a wrong value, skip or double an effect, flip a branch condition): if the test still passes, it proves nothing—rewrite or delete it.
@@ -48,11 +48,17 @@ For each behavior and branch:
 
 ### 3. Prove test sensitivity
 
-For each critical behavior covered by new or changed tests (including regression fixes), demonstrate a real failure and recovery. A focused pre-fix RED for the same symptom followed by GREEN already counts. Otherwise:
+For each critical behavior covered by new or changed tests (including regression fixes), demonstrate a real failure and recovery. A focused pre-fix RED against missing or broken production behavior for the same symptom followed by GREEN already counts; whenever a test was **not** already proven RED before going GREEN, run the surgical mutation check below:
 
 1. Run the focused test on the green candidate. Serially inside the current workspace (with no concurrent writers and without copying the whole repository), make **one surgical single-line mutation** in a production file already created or modified by this task (e.g. omit an effect or invert a guard). Never touch unrelated developer files, never change the test to force failure, and never stage (`git add`) the mutation.
 2. Rerun the same focused test. Require the intended assertion to fail, not a build error, timeout, or unrelated failure. If it stays green, strengthen the test and repeat. Restore the exact original line via surgical edit (never a blunt `git checkout --` that could discard unrelated local edits), confirm `git diff` matches the pre-mutation candidate with zero residual mutation diff, and rerun the same test to GREEN.
 3. Report the command, the fault, the failing assertion, and the restored GREEN result. If the proof is unavailable, report the gap instead of marking the check passed.
+
+## Guardrails
+
+- Do not change tests merely to match a wrong implementation.
+- Do not weaken existing assertions unless expected behavior genuinely changed and the reason is clear.
+- For flaky bugs, keep tightening determinism before claiming fixed and document the signal being locked down.
 
 ## Checklist Per Test
 - [ ] Imports ONLY test packages already installed in the repository's manifests & existing tests

@@ -34,6 +34,6 @@ For each candidate design, state:
 
 ### 3. Compare and recommend
 
-Contrast the candidates by **depth** (leverage at the interface), **locality** (where change concentrates), and **seam placement**.
+Present designs sequentially so the reader can absorb each one, then contrast them by **depth** (leverage at the interface), **locality** (where change concentrates), and **seam placement**.
 
-Give a strong opinionated recommendation: which design is strongest and why (or propose a hybrid combining the strongest elements).
+Be opinionated—give a decisive architectural recommendation (which design is strongest and why, or a hybrid combining the strongest elements) rather than a passive menu.

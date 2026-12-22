@@ -16,7 +16,7 @@ Both axes run as **parallel read-only sub-agents** in fresh isolated contexts so
 
 ### 1. Pin the fixed point & run static diff pre-check
 
-Resolve `<fixed-point>` from the user's request, or `state.baseBranch` (`origin/<baseBranch>` if present, else `<baseBranch>`) from `node .audit/.runtime/scripts/feature-list.mjs --mode=show --repo .` (defaulting to `main` only when unset). Confirm `<fixed-point>` resolves (`git rev-parse <fixed-point>`) and capture:
+Resolve `<fixed-point>` from the user's request, or `state.baseBranch` (`origin/<baseBranch>` if present, else `<baseBranch>`) from `node .audit/.runtime/scripts/feature-list.mjs --mode=show --repo .` (defaulting to `main` only when unset). Confirm `<fixed-point>` resolves (`git rev-parse <fixed-point>`) and the diff is non-empty (a bad ref or empty diff fails here—not inside two parallel sub-agents), then capture:
 - `git diff <fixed-point>...HEAD` (plus `git diff` only if task edits are still uncommitted; when all task changes are committed and remaining unstaged edits are verified local-only developer configs excluded from the PR, inspect strictly `<fixed-point>...HEAD` and pass `--committed-only` to `final-diff-audit.mjs` and `feature-list.mjs --mode=review`) and `git log <fixed-point>..HEAD --oneline`
 - `node .audit/.runtime/scripts/final-diff-audit.mjs --repo . --base <fixed-point> [--committed-only]`
 
@@ -37,7 +37,7 @@ Look for the originating spec in this order:
    - **Tautological / No-Op Fake Tests & Uninstalled Test Stack:** Tests that never exercise the real subject of that test suite's seam (e.g., mocking the subject itself rather than the boundary established by sibling tests in that directory), copy production formulas into expected values, or import test libraries/runners absent from the repository's existing tests and dependency manifests → `FAIL`.
 
 #### Tier B — Baseline Fowler Code Smells (Non-Blocking `Judgment Notes` — Repo Overrides)
-On top of Tier A, carry the Fowler smell baseline (_Refactoring_, ch.3) below. **Two rules bind Tier B:** (1) **The repo overrides** — wherever an established Tier A repo convention endorses something Tier B would flag, suppress the smell; (2) **Always a judgment call** — Tier B smells are labelled heuristics (`Judgment Notes`), whereas Tier A breaches above are **always `Hard Violations` (`FAIL`) and must never be downgraded into `Judgment Notes`**:
+On top of Tier A, carry the Fowler smell baseline (_Refactoring_, ch.3) below. **Two rules bind Tier B:** (1) **The repo overrides** — wherever an established Tier A repo convention endorses something Tier B would flag, suppress the smell; (2) **Always a judgment call** — Tier B smells are labelled heuristics (`Judgment Notes`), whereas Tier A breaches above are **always `Hard Violations` (`FAIL`) and must never be downgraded into `Judgment Notes`**. Skip anything compiler/linter tooling already enforces automatically:
 - **Mysterious Name** — a function, variable, or type whose name hides what it does or holds → rename it.
 - **Duplicated Code** — the same logic shape repeated across hunks/files → extract the shared shape.
 - **Feature Envy** — a method reaching repeatedly into another object's getters more than its own state → move behavior onto the domain type.
@@ -74,7 +74,7 @@ In Copilot SDK use two distinct `task` calls with a subagent role that includes 
 #### Standards Sub-Agent Brief
 - Inspect `git diff <fixed-point>...HEAD`, `final-diff-audit.mjs`, `memory-engine.mjs --mode=recall-session`, and **read representative existing same-kind sibling files on `<fixed-point>` in every touched layer** (production, config/dependencies, and test directories; search across the repository when auditing whether newly hand-rolled helpers, UI components, or mechanisms reinvent existing repo infrastructure, and use `git log` only as a fallback when same-kind siblings conflict on legacy vs. current style).
 - For changed tests, independently select representative baseline sibling examples of the same kind in the same test directory/source set of the affected module. Compare layer seam (what is real vs. mocked in that suite), naming, test bases, setup, fixtures/helpers (including resource/string lookup), async handling, and assertions. Any unexplained divergence from an established convention shared by sibling tests in that directory/source set is a **Tier A Hard Violation (`FAIL`)**; on `PASS`, cite the sibling example paths and confirm alignment. If no local example exists in that test directory/source set, state that and identify any fallback; a different module's or different test source set's style alone is not a violation.
-- Audit against **Step 3** above: any **Tier A** breach (recorded memory/standards, established sibling-file repository conventions & mechanisms, or seam/boundary/test authenticity) is a **Hard Violation** requiring `verdict: FAIL`; **Tier B** Fowler smells are reported only as non-blocking **Judgment Notes** (suppressed whenever Tier A repo precedent endorses the pattern).
+- Audit against **Step 3** above: any **Tier A** breach (recorded memory/standards, established sibling-file repository conventions & mechanisms, or seam/boundary/test authenticity) is a **Hard Violation** requiring `verdict: FAIL`; **Tier B** Fowler smells are reported only as non-blocking **Judgment Notes** (suppressed whenever Tier A repo precedent endorses the pattern). Skip anything compiler/linter tooling already enforces automatically.
 - If an active `feature_list.json` run exists, execute the binding signoff command before returning:
   ```bash
   node .audit/.runtime/scripts/feature-list.mjs --mode=review --repo . --reviewer standards --verdict PASS|FAIL --summary "<1-line reason>"
@@ -86,3 +86,5 @@ In Copilot SDK use two distinct `task` calls with a subagent role that includes 
 Present `## Spec` and `## Standards` findings separately without merging or reranking across axes:
 - Code that follows every local standard but implements the wrong behavior → **Standards PASS, Spec FAIL.**
 - Code that satisfies the ticket but pollutes constructors, reinvents existing repo infrastructure, or fakes unit tests → **Spec PASS, Standards FAIL.**
+
+End with a one-line summary reporting total findings per axis and the worst issue within each axis (if any), without picking a single winner across axes.

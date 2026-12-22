@@ -1,6 +1,6 @@
 ---
 name: sf-interrogate
-description: "Adversarial empirical stress-test of a change or design ('interrogate', 'challenge this', 'stress test this code'). Parallel adversaries try to break the change, and only findings proven by an executable run survive."
+description: "Adversarial empirical stress-test of a change or design ('interrogate', 'adversarial review', 'challenge this', 'stress test this code', 'find blind spots', 'tear this apart'). Parallel adversaries try to break the change, and only findings proven by an executable run survive."
 ---
 
 # Interrogate (`sf-interrogate`)
@@ -19,10 +19,10 @@ Spawn 2 parallel subagents in isolated temporary worktrees (copying or symlinkin
 
 ## Verify
 
-Verify each reported finding by rerunning its command against the real code (cleaning up temporary worktrees afterwards). Keep a finding only when the output shows the failure and the failure breaks the intent. Drop the rest. Merge findings that share a root cause.
+Verify each reported finding by rerunning its command against the real code (cleaning up temporary worktrees afterwards). Keep a finding only when the output shows the failure and the failure breaks the intent. Drop the rest. Merge findings that share a root cause. Adversaries find different failures, so the final verdict keeps the union of every verified finding, never just one adversary's list.
 
 ## Output
 
 - **Intent**: the restatement of expected behavior.
-- **Findings**: for each verified finding, the command, its output, and how it breaks the intent. Say "no verified findings" when none survive.
-- **Dropped**: count of dropped unverified claims and why.
+- **Findings**: for each verified finding, the command, its output, how it breaks the intent, and which adversary/adversaries proved it. Say "no verified findings" when none survive.
+- **Dropped**: for each adversary, the count of dropped hypotheses/findings and why.

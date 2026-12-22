@@ -20,6 +20,8 @@ Both **VS Code Copilot Chat** (`~/.copilot/hooks/workflow-guards.json`) and **Op
 
 Whenever the developer states or corrects a durable project convention — even in passing — record it immediately with `memory-engine.mjs --mode=remember` without creating any file inside the Git repository.
 
+Record only durable project conventions (skip one-off ticket/sprint facts or rotating branches); if an `advise` rule is violated repeatedly in code, promote it via `sf-correct` to architecture, types/lint, or behavioral tests rather than piling on more prose.
+
 ### Choosing `--enforcement`
 
 1. **`block-write`** — File is generated/synced by a script or owned externally (e.g., Confluence-managed `strings.xml`, generated protobuf/GraphQL schemas):

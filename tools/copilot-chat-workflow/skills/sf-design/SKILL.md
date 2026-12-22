@@ -29,24 +29,27 @@ When integrating a new requirement into an existing design, don't bolt it onto t
 
 ## 3. Foundational Thinking & Model the Domain (Choose Before Writing Logic)
 
-Get the data shape right before writing logic. Define core types early, trace every access pattern, and encode the domain in a data structure instead of scattering it across conditionals—the right structure makes invalid states unrepresentable and deletes branches:
+Get the data shape right before writing logic. Define core types early, trace every access pattern, and DRY the structure, not every line. Before sharing state between actors, ask what happens if another actor modifies it concurrently; if the answer is not "nothing", isolate. Scaffold first (shared types, tests, gates) after removing in-scope dead code.
+
+Encode the domain in a data structure instead of scattering it across conditionals—the right structure makes invalid states unrepresentable and deletes branches:
 - **A state machine over scattered booleans** — never track mutually exclusive phases with loose boolean flags that must stay in sync.
 - **A table, registry, or discriminated union over branching** — when items or operations have distinct structural/behavioral variants, model each variant as its own union case carrying only its valid fields, and route via one thin dispatch table/match to cohesive per-variant units rather than multiplexing distinct shapes through `if/else` or `switch` cascades inside one monolithic function.
-- **A typed model over repeated shape assumptions** — replace loose optional bags of parameters or repeated tuple/map assumptions across files.
+- **A typed model, reducer, or access-matched collection** — replace loose optional bags of parameters or repeated tuple/map assumptions across files, reach for a reducer instead of ad hoc mutations, and use an index, queue, or normalized collection where the access pattern calls for it.
 
 Do not force indirection: keep boring code when the shape is single-variant, clear, local, and unlikely to grow. The sign you skipped domain modeling: a feature that grows an `if/else` chain by another branch, or adds a second boolean that must stay in sync with the first.
 
 ## 4. Minimize Reader Load & Deep Modules
 
 Reader load has two axes: **layers to trace between question and answer**, and **hidden/mutable state to hold in your head**. Guard both:
-- **Deep modules over shallow wrappers.** A **Module** has one **Interface** (every fact a caller or test must know) at a **Seam**, satisfied by an **Adapter**. Aim for **Depth** (a lot of behavior behind a small interface -> **Leverage** for callers, **Locality** for maintainers).
-- **Collapse pass-through layers.** Inline one-caller wrappers and hypothetical single-implementation interfaces (*one adapter means a hypothetical seam; two adapters means a real one*—introduce a seam only where production vs local/test stand-in genuinely varies or repo DI conventions require it).
+- **Deep modules over shallow wrappers.** A **Module** has one **Interface** (type signatures plus invariants, ordering constraints, error modes, required configuration, and performance characteristics—every fact a caller or test must know) at a **Seam**, satisfied by an **Adapter**. Aim for **Depth** (a lot of behavior behind a small interface -> **Leverage** for callers, **Locality** for maintainers).
+- **Collapse pass-through layers & The Deletion Test.** Inline one-caller wrappers and hypothetical single-implementation interfaces (*one adapter means a hypothetical seam; two adapters means a real one*—introduce a seam only where production vs local/test stand-in genuinely varies or repo DI conventions require it). Apply **The Deletion Test**: imagine deleting the module—if complexity vanishes, it was a pass-through wrapper; if complexity scatters across N callers, it earns its keep.
+- **Shrink mutable state & apply the 30-second test.** Shrink state scope: returns over mutations, locals over fields, fields over module state, module state over globals. Derive instead of sync. Name an invariant once at the boundary, not in every consumer. **The 30-second test:** can a new reader answer *"where does X come from?"* and *"what can change X?"* in under 30 seconds? If not, cut layers or cut state.
 - **Zero constructor pollution for tests.** The module's public interface is its test surface. Never expose internal helpers, clocks, mappers, or flags on existing production constructors just for unit tests.
 
 ## 5. Boundary Discipline & Type System Discipline
 
-- **Boundary Discipline (Transport/DTO vs Domain).** Validate, narrow types, and handle errors where data crosses a system boundary (CLI args, config files, external APIs, network). Inside, trust the types: no re-validation and no redundant nil checks. **Parse raw data into domain types at the boundary, and keep transport/framework wire DTOs out of the public surface.** Keep business logic in pure functions and the outer shell thin.
-- **Type System Discipline.** Brand semantic primitives that share a raw primitive type; treat external data as untyped until parsed at the boundary; **derive types from authoritative schemas** instead of hand-rolling parallel ones.
+- **Boundary Discipline (Transport/DTO vs Domain).** Validate, narrow types, and handle errors where data crosses a system boundary (CLI args, config files, external APIs, network). Inside, trust the types: no re-validation and no redundant nil checks. **Parse raw data into domain types at the boundary, and keep transport/framework wire DTOs out of the public surface.** Keep business logic in pure functions and the outer shell thin. Apply two litmus tests: *Is this data crossing a boundary right now? If not, the validation is redundant. Can this be a pure function the shell just calls? If yes, extract it.*
+- **Type System Discipline.** Make the compiler reject impossible states, mismatched primitives, and unhandled variants; brand semantic primitives that share a raw primitive type and validate once at creation; treat external data as untyped until parsed at the boundary; **derive types from authoritative schemas** instead of hand-rolling parallel ones.
 
 ## 6. Dependency Categories across Seams (see [DEEPENING.md](DEEPENING.md))
 

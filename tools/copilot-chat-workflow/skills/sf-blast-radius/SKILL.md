@@ -29,11 +29,12 @@ Step 4 is usually running the downstream consumer's native test target (or addin
 
 ## Steps
 
-1. Read the change. The diff, the symbols it adds, changes, and deletes, and what it now does differently, including the part the diff doesn't spell out.
+1. Read the change. The diff, the symbols it adds, changes, and deletes, and what it now does differently, including the part the diff doesn't spell out. Pull the PR and its commits (when auditing a PR).
 2. Find the one fact it's safe because of. Most changes that look risky are safe because of a single fact, like "this call only drops already-dead cache entries and does nothing else". Find that fact. If it holds, most risky cases are cleared at once. Spend your time here, not on a long list of maybes.
-3. Look where grep stops. Read the source of the library you call, and check its pinned version and any local patch. Work out when things run: lifecycle ordering, coroutine/async cancellation, teardown, serialization defaults. Follow what a symbol search misses: the JSON/rawfile fixture an adapter reads, a DB column, a wire format, another layer reading the same bytes, a feature flag, code three hops downstream.
+3. Look where grep stops. Read the source of the library you call, and check its pinned version and any local patch. Work out when things run: lifecycle ordering, coroutine/async cancellation, teardown, serialization defaults. Follow what a symbol search misses: the JSON/asset fixture an adapter reads, a DB column, a wire format, another language or layer reading the same bytes, a feature flag, code three hops downstream.
 4. Be honest about each risk. Give it a real chance of happening and a real cost if it does. Keep the risks you confirmed. List the ones you checked and cleared separately. Cite a real `file:line`, a search that finds nothing is still an answer, and never make up a caller or an API.
 5. Prove the one fact. Run a real test through the repository's native test runner (or a direct runtime invocation when the project itself is an interpreted script/CLI) against the real code, and paste what happened.
+6. For a large or wide-reaching change, run two independent subagents and merge their verified findings.
 
 ## What to hand back
 
@@ -43,4 +44,6 @@ Step 4 is usually running the downstream consumer's native test target (or addin
 - **Cleared.** What you checked and why it's fine.
 - **Before you merge.** The cheapest native test or repro that catches the real bug.
 
-Write it through `sf-unslop` and cite real code.
+Write it through `sf-unslop`, cite real code, and strip anything private/sensitive before it goes anywhere shared.
+
+**Reply:** the writeup above, with the core safety fact either proven or explicitly marked `unproven`.

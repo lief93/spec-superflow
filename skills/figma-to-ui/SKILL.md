@@ -26,8 +26,8 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - Build custom `content` with responsive containers (`Column`/`Row`/`Box`/`LazyColumn` on Compose; `VStack`/`HStack`/`ZStack`/`List` on SwiftUI; `Column`/`Row`/`Stack`/`List` on ArkUI).
    - Target **`0` `.offset()` calls** (use flow padding and spacing; reserve `.offset()` strictly for genuinely bleeding/overlapping decorations).
    - Respect `raw_v1.json` bottom-to-top z-order (`children` array order).
-5. **DATA-DRIVEN MODELS (DISCRIMINATED VARIANTS & CLEAN PRODUCTION SIGNATURES)**:
-   - Define typed UI state & item models matching sibling screens' state-hoisting/ViewModel and outer container conventions. When a list or screen contains structurally distinct card/item variants, model them as a discriminated union (`sealed interface` / `enum`) with a thin dispatcher routing each variant to its own focused composable/view rather than one flat model + multi-branch mega-function. Keep production screen/component signatures free of hardcoded mock/preview default payloads—pass sample/preview state strictly at `@Preview` or snapshot-test call sites.
+5. **CLEAN PRODUCTION SIGNATURES & DOMAIN MODELS**:
+   - Follow `sf-design` and sibling screens' state-hoisting conventions. Keep production screen/component signatures free of hardcoded mock/preview default payloads—pass sample/preview state strictly at `@Preview` or snapshot-test call sites.
 6. **REUSE REPOSITORY ICON/ASSET SYSTEM BEFORE EXPORTED PNGS**:
    - Check whether the repository already provides an icon or graphic through its shared icon library, vector resources, or asset module first (excluding icons already owned inside reused repository components); copy exported non-text graphic PNGs from `assets_manifest.json` only for genuinely new bespoke illustrations/graphics absent from the repository's asset system, rendering them at their `box_dp` dimensions.
 7. **NO FONT-WIDTH HACKS**:
