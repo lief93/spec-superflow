@@ -21,6 +21,8 @@ import {
   runFinalDiffAudit,
   AI_COMMIT_TRAILER_ANY_RE,
   sanitizeUnpushedAiCommits,
+  auditCommitRangeForAiAttribution,
+  resolveUnpushedBaseSha,
 } from "./final-diff-audit.mjs";
 import { getRecordedBaseBranch } from "./jira-fetch.mjs";
 import {
@@ -86,9 +88,11 @@ function getWorkingTreeDirtyFiles(gitTop) {
 
 export const GIT_COMMIT_COMMAND_RE =
   /\bgit\b(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[a-z-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?))*\s+commit\b/;
+export const GIT_PUSH_COMMAND_RE =
+  /\bgit\b(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[a-z-]+(?:=(?:"[^"]*"|'[^']*'|\S+))?))*\s+push\b/;
 const AI_COMMIT_TRAILER_RE = AI_COMMIT_TRAILER_ANY_RE;
 const GIT_AUTHOR_OVERRIDE_RE =
-  /\s--author(?:=|\s)|\s--trailer(?:=|\s+)["']?[^\n"']*\b(?:github[-\s]*copilot|copilot|claude|anthropic|cursor|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b|\bgit\s+[^\n;&|]*-c\s+["']?user\.(?:name|email)=|\bGIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)=/i;
+  /\s--author(?:=|\s)|\s--trailer(?:=|\s+)["']?[^\n"']*(?<![a-z0-9])(?:github[-\s_]*copilot|copilot(?:[-\s_]*(?:swe[-\s_]*agent|agent|bot))?|claude[-\s_]+code|claude(?=\s*(?:["']|$|\[bot\]|<|\())|anthropic|cursor(?:[-\s_]+agent)?|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)(?:\[bot\])?(?![a-z0-9])|\bgit\s+[^\n;&|]*-c\s+["']?user\.(?:name|email)=|\bGIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)=/i;
 
 function detectAiCommitAttribution(gitTop, cmd) {
   if (GIT_AUTHOR_OVERRIDE_RE.test(cmd) || AI_COMMIT_TRAILER_RE.test(cmd)) {
@@ -117,42 +121,62 @@ function detectAiCommitAttribution(gitTop, cmd) {
 
 export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
   const cmd = String(commandLine || "");
-  if (!GIT_COMMIT_COMMAND_RE.test(cmd) || /--allow-empty/.test(cmd)) {
+  const isCommit = GIT_COMMIT_COMMAND_RE.test(cmd) && !/--allow-empty/.test(cmd);
+  const isPush = GIT_PUSH_COMMAND_RE.test(cmd);
+  if (!isCommit && !isPush) {
     return { blocked: false };
   }
   const gitTop = getGitTop(repoDir);
-  const aiAttrViolation = detectAiCommitAttribution(gitTop, cmd);
-  const effectiveBase = getRecordedBaseBranch(gitTop) || "main";
-  const unquotedCmd = cmd.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, " ");
-  const commitsAllTracked = /(?:^|\s)(?:-[a-zA-Z]*a[a-zA-Z]*|--all)(?=\s|$)/.test(unquotedCmd);
-  let hasStagedChanges = false;
-  try {
-    const stagedNames = execSync("git diff --cached --name-only", {
-      cwd: gitTop,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    hasStagedChanges = stagedNames.length > 0;
-  } catch {}
-  const diffCheck = await runFinalDiffAudit({
-    repo: gitTop,
-    base: effectiveBase,
-    stagedOnly: hasStagedChanges && !commitsAllTracked,
-  });
-  // During intermediate `sf-sequence` commits (e.g. Commit 1 scaffold before Commit 2 companion test),
-  // skip `MEMORY_COMPANION_REQUIRED` on intermediate commits (final-diff-audit & open-pr enforce it at PR time!)
-  const commitHardFailures = [
-    ...(aiAttrViolation ? [aiAttrViolation] : []),
-    ...diffCheck.hardFailures.filter((f) => !/^\[?MEMORY_COMPANION_REQUIRED:/.test(f)),
-  ];
-  if (commitHardFailures.length > 0) {
-    return {
-      blocked: true,
-      reason:
-        `[PRE_COMMIT_GATE_FAILED] Fix the following violations before running git commit:\n` +
-        commitHardFailures.map((v) => `- ${v}`).join("\n"),
-    };
+
+  if (isCommit) {
+    const aiAttrViolation = detectAiCommitAttribution(gitTop, cmd);
+    const effectiveBase = getRecordedBaseBranch(gitTop) || "main";
+    const unquotedCmd = cmd.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, " ");
+    const commitsAllTracked = /(?:^|\s)(?:-[a-zA-Z]*a[a-zA-Z]*|--all)(?=\s|$)/.test(unquotedCmd);
+    let hasStagedChanges = false;
+    try {
+      const stagedNames = execSync("git diff --cached --name-only", {
+        cwd: gitTop,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      hasStagedChanges = stagedNames.length > 0;
+    } catch {}
+    const diffCheck = await runFinalDiffAudit({
+      repo: gitTop,
+      base: effectiveBase,
+      stagedOnly: hasStagedChanges && !commitsAllTracked,
+    });
+    // During intermediate `sf-sequence` commits (e.g. Commit 1 scaffold before Commit 2 companion test),
+    // skip `MEMORY_COMPANION_REQUIRED` on intermediate commits (final-diff-audit & open-pr enforce it at PR time!)
+    const commitHardFailures = [
+      ...(aiAttrViolation ? [aiAttrViolation] : []),
+      ...diffCheck.hardFailures.filter((f) => !/^\[?MEMORY_COMPANION_REQUIRED:/.test(f)),
+    ];
+    if (commitHardFailures.length > 0) {
+      return {
+        blocked: true,
+        reason:
+          `[PRE_COMMIT_GATE_FAILED] Fix the following violations before running git commit:\n` +
+          commitHardFailures.map((v) => `- ${v}`).join("\n"),
+      };
+    }
   }
+
+  if (isPush) {
+    sanitizeUnpushedAiCommits(gitTop);
+    const pushBaseSha = resolveUnpushedBaseSha(gitTop);
+    const pushAttrViolations = auditCommitRangeForAiAttribution(gitTop, pushBaseSha);
+    if (pushAttrViolations.length > 0) {
+      return {
+        blocked: true,
+        reason:
+          `[PRE_PUSH_GATE_FAILED] Fix the following AI attribution violations before running git push:\n` +
+          pushAttrViolations.map((v) => `- ${v}`).join("\n"),
+      };
+    }
+  }
+
   return { blocked: false };
 }
 

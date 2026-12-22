@@ -282,6 +282,10 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
           (event.type === "session.status" && event.properties?.status?.type === "idle");
         if (!isIdle) return;
 
+        const { mem, audit } = await loadWorkflowModules();
+        const repoDir = getRepoDir();
+        audit.sanitizeUnpushedAiCommits?.(repoDir);
+
         const sessionID = event.properties?.sessionID;
         if (!sessionID || !sessionsEditedInTurn.has(sessionID)) return;
         sessionsEditedInTurn.delete(sessionID);
@@ -289,16 +293,13 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
         const prevBounces = sessionIdleBounces.get(sessionID) || 0;
         if (prevBounces >= 2) return;
 
-        const { mem } = await loadWorkflowModules();
-        const repoDir = getRepoDir();
-
-        const audit = mem.auditDiffAgainstMemory({ repo: repoDir });
-        if (audit.ok || !ctx?.client?.session?.prompt) return;
+        const memAudit = mem.auditDiffAgainstMemory({ repo: repoDir });
+        if (memAudit.ok || !ctx?.client?.session?.prompt) return;
 
         sessionIdleBounces.set(sessionID, prevBounces + 1);
         const nudgeText =
           `<system-reminder>\nProject Memory Definition-of-Done check failed before completion:\n` +
-          audit.violations.join("\n") +
+          memAudit.violations.join("\n") +
           `\nPlease satisfy the required companion/resource rules above before concluding.\n</system-reminder>`;
 
         await ctx.client.session

@@ -224,7 +224,7 @@ export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCo
     if (obj["chat.agentSkillsLocations"]?.[skillLocation] === true) delete obj["chat.agentSkillsLocations"][skillLocation];
   } else {
     for (const flag of flags) obj[flag] ??= true;
-    obj["git.addAICoAuthor"] ??= "off";
+    obj["git.addAICoAuthor"] = "off";
     for (const [key, location] of Object.entries(locations)) {
       obj[key] ??= {};
       obj[key][location] ??= true;
@@ -263,6 +263,7 @@ export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCo
   if (uninstall) return { updated, settingsPath };
   const saved = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
   const blocked = flags.filter(key => saved[key] !== true);
+  if (saved["git.addAICoAuthor"] !== "off") blocked.push("git.addAICoAuthor");
   for (const [key, location] of Object.entries(locations)) {
     if (saved[key]?.[location] !== true) blocked.push(key + ": " + location);
   }

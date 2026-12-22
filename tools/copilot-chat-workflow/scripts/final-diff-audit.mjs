@@ -25,13 +25,13 @@ import { auditDiffAgainstMemory } from "./memory-engine.mjs";
 import { getRecordedBaseBranch } from "./jira-fetch.mjs";
 
 export const AI_COMMIT_TRAILER_LINE_RE =
-  /^\s*(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by)\s*:.*\b(?:github[-\s]*copilot|copilot|claude|anthropic|cursor|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b.*$|^\s*(?:🤖\s*)?generated\s+(?:with|by)\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b.*$/i;
+  /^\s*(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by|made[- ]with|created[- ]by|ai[- ]assisted[- ]by)\s*:.*(?<![a-z0-9])(?:github[-\s_]*copilot|copilot(?:[-\s_]*(?:swe[-\s_]*agent|agent|bot))?|claude[-\s_]+code|claude(?=\s*(?:$|\[bot\]|<|\())|anthropic|cursor(?:[-\s_]+agent)?|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)(?:\[bot\])?(?![a-z0-9]).*$|^\s*(?:🤖\s*)?(?:generated|made|created|authored)\s+(?:with|by)\s+\[?(?:github[-\s_]*copilot|copilot(?:[-\s_]*(?:swe[-\s_]*agent|agent|bot))?|claude(?:[-\s_]+code)?|cursor(?:[-\s_]+agent)?|codex|gemini|chatgpt|antigravity|opencode|aider|cline|windsurf|devin)(?:\[bot\])?(?![a-z0-9]).*$/i;
 
 export const AI_COMMIT_TRAILER_ANY_RE =
-  /\b(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by)\s*:[^\n]*\b(?:github[-\s]*copilot|copilot|claude|anthropic|cursor|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b|(?:🤖\s*)?generated\s+(?:with|by)\s+\[?(?:github\s+copilot|copilot|claude|cursor|codex|gemini|antigravity|opencode|aider|cline|windsurf|devin)\b/i;
+  /\b(?:co-authored-by|signed-off-by|assisted-by|generated[- ]by|authored-by|made[- ]with|created[- ]by|ai[- ]assisted[- ]by)\s*:[^\n]*(?<![a-z0-9])(?:github[-\s_]*copilot|copilot(?:[-\s_]*(?:swe[-\s_]*agent|agent|bot))?|claude[-\s_]+code|claude(?=\s*(?:\r?\n|$|\[bot\]|<|\())|anthropic|cursor(?:[-\s_]+agent)?|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)(?:\[bot\])?(?![a-z0-9])|(?:🤖\s*)?(?:generated|made|created|authored)\s+(?:with|by)\s+\[?(?:github[-\s_]*copilot|copilot(?:[-\s_]*(?:swe[-\s_]*agent|agent|bot))?|claude(?:[-\s_]+code)?|cursor(?:[-\s_]+agent)?|codex|gemini|chatgpt|antigravity|opencode|aider|cline|windsurf|devin)(?:\[bot\])?(?![a-z0-9])/i;
 
 export const AI_GIT_IDENTITY_RE =
-  /^(?:github\s*copilot|copilot|claude(?:\s+code)?|anthropic|cursor(?:\s+agent)?|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)(?:\s*\[bot\])?\s*<|<(?:[^<>]*\b(?:copilot|claude-code|github-copilot|cursoragent|codex|antigravity|opencode|aider|cline|devin)\b[^<>]*@|[^<>]*@(?:anthropic\.com|openai\.com|cursor\.sh|cursor\.com|codeium\.com|cognition\.ai))>/i;
+  /^(?:github[-\s_]*copilot|copilot(?:[-\s_]*(?:swe[-\s_]*agent|agent|bot))?|claude(?:[-\s_]+code)?|anthropic|cursor(?:[-\s_]+agent)?|codex|openai|chatgpt|gemini|antigravity|opencode|aider|cline|windsurf|devin)(?:\s*\[bot\])?\s*<|<(?:[^<>]*(?<![a-z0-9])(?:copilot(?:[-_]?swe[-_]?agent)?|github[-_]?copilot|claude[-_]?code|cursor[-_]?agent|cursoragent|codex|antigravity|opencode|aider|cline|devin)(?:\[bot\])?(?![a-z0-9])[^<>]*@|[^<>]*@(?:anthropic\.com|openai\.com|cursor\.sh|cursor\.com|codeium\.com|cognition\.ai))>/i;
 
 export function stripAiAttributionFromMessage(rawBody = "") {
   const filteredLines = String(rawBody || "")
@@ -87,6 +87,81 @@ function readCommitMeta(gitTop, sha) {
   };
 }
 
+function resolveBranchBaseSha(gitTop, requested, origHead) {
+  const candidates = expandBaseCandidates(requested).filter(
+    (c) => c && c !== "HEAD" && !c.startsWith("HEAD~") && !c.startsWith("HEAD^")
+  );
+  for (const cand of candidates) {
+    try {
+      execSync(`git rev-parse --verify "${cand}"`, { cwd: gitTop, stdio: "ignore" });
+      const mb = execSync(`git merge-base "${cand}" HEAD`, {
+        cwd: gitTop,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (mb && mb !== origHead) return mb;
+    } catch {}
+  }
+  return "";
+}
+
+export function resolveUnpushedBaseSha(gitTop, baseSha = "") {
+  let origHead = "";
+  try {
+    origHead = execSync("git rev-parse HEAD", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "";
+  }
+  if (!origHead) return "";
+
+  let lowerBound = baseSha || "";
+  if (!lowerBound) {
+    lowerBound = resolveBranchBaseSha(gitTop, getRecordedBaseBranch(gitTop) || "", origHead);
+  }
+
+  // Always bound at `@{u}` when an upstream tracking branch exists so pushed commits are never rewritten.
+  try {
+    const upstreamSha = execSync("git rev-parse @{u}", {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (upstreamSha) {
+      const mbUp = execSync(`git merge-base "${upstreamSha}" HEAD`, {
+        cwd: gitTop,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (mbUp) {
+        if (!lowerBound) {
+          lowerBound = mbUp;
+        } else {
+          const isBaseAncestorOfUp =
+            spawnSync("git", ["merge-base", "--is-ancestor", lowerBound, mbUp], { cwd: gitTop }).status === 0;
+          if (isBaseAncestorOfUp) lowerBound = mbUp;
+        }
+      }
+    }
+  } catch {
+    if (!lowerBound) {
+      try {
+        lowerBound = execSync("git rev-parse HEAD~1", {
+          cwd: gitTop,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+      } catch {
+        lowerBound = "";
+      }
+    }
+  }
+  return lowerBound;
+}
+
 /**
  * Surgically strips AI attribution trailers and AI author/committer overrides from unpushed linear
  * commits via `git commit-tree` (0 working-tree or index mutations, preserving unstaged local files).
@@ -100,43 +175,7 @@ export function sanitizeUnpushedAiCommits(gitTop, baseSha = "") {
     }).trim();
     if (!origHead) return { rewritten: 0 };
 
-    // Determine safe rewrite boundary: never rewrite commits already pushed to `@{u}`!
-    let lowerBound = baseSha || "";
-    try {
-      const upstreamSha = execSync("git rev-parse @{u}", {
-        cwd: gitTop,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim();
-      if (upstreamSha) {
-        const mbUp = execSync(`git merge-base "${upstreamSha}" HEAD`, {
-          cwd: gitTop,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim();
-        if (!lowerBound) {
-          lowerBound = mbUp;
-        } else {
-          // Pick whichever ancestor is closer to HEAD so pushed commits are never rewritten
-          const isBaseAncestorOfUp =
-            spawnSync("git", ["merge-base", "--is-ancestor", lowerBound, mbUp], { cwd: gitTop }).status === 0;
-          if (isBaseAncestorOfUp) lowerBound = mbUp;
-        }
-      }
-    } catch {
-      // No upstream tracking branch yet -> entire baseSha..HEAD (or HEAD~1..HEAD) is unpushed
-      if (!lowerBound) {
-        try {
-          lowerBound = execSync("git rev-parse HEAD~1", {
-            cwd: gitTop,
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "ignore"],
-          }).trim();
-        } catch {
-          lowerBound = "";
-        }
-      }
-    }
+    const lowerBound = resolveUnpushedBaseSha(gitTop, baseSha);
 
     const revArgs = lowerBound ? ["rev-list", "--reverse", `${lowerBound}..HEAD`] : ["rev-list", "--reverse", "HEAD"];
     const listRes = spawnSync("git", revArgs, { cwd: gitTop, encoding: "utf8" });
@@ -147,14 +186,36 @@ export function sanitizeUnpushedAiCommits(gitTop, baseSha = "") {
       .filter(Boolean);
     if (commits.length === 0) return { rewritten: 0 };
 
-    const metas = commits.map((c) => readCommitMeta(gitTop, c));
-    if (metas.some((m) => !m || m.parents.length > 1)) {
-      // Do not rewrite across merge commits
-      return { rewritten: 0 };
+    const metaByHash = new Map();
+    for (const c of commits) {
+      const m = readCommitMeta(gitTop, c);
+      if (m) metaByHash.set(m.hash, m);
+    }
+
+    // Walk backwards from HEAD along single-parent edges so linear commits above the last merge commit
+    // are still sanitized while preserving any merge commit untouched.
+    const linearTail = [];
+    let curHash = origHead;
+    while (curHash && metaByHash.has(curHash)) {
+      const m = metaByHash.get(curHash);
+      if (m.parents.length > 1) break;
+      linearTail.push(m);
+      curHash = m.parents[0] || "";
+    }
+    linearTail.reverse();
+    if (linearTail.length === 0) return { rewritten: 0 };
+
+    const tailBase = linearTail[0].parents[0] || "";
+    if (tailBase) {
+      const mergesCheck = spawnSync("git", ["rev-list", "--merges", `${tailBase}..HEAD`], {
+        cwd: gitTop,
+        encoding: "utf8",
+      });
+      if (mergesCheck.status !== 0 || mergesCheck.stdout.trim()) return { rewritten: 0 };
     }
 
     const human = getConfiguredHumanGitIdentity(gitTop);
-    const needsRewrite = metas.some((m) => {
+    const needsRewrite = linearTail.some((m) => {
       const hasTrailer = AI_COMMIT_TRAILER_ANY_RE.test(m.body);
       const hasAiAuthor =
         human &&
@@ -163,9 +224,9 @@ export function sanitizeUnpushedAiCommits(gitTop, baseSha = "") {
     });
     if (!needsRewrite) return { rewritten: 0 };
 
-    let curParent = metas[0].parents[0] || "";
+    let curParent = tailBase;
     let rewrittenCount = 0;
-    for (const m of metas) {
+    for (const m of linearTail) {
       const cleanedBody = stripAiAttributionFromMessage(m.body) || m.body;
       const authorIsAi = human && AI_GIT_IDENTITY_RE.test(`${m.an} <${m.ae}>`);
       const committerIsAi = human && AI_GIT_IDENTITY_RE.test(`${m.cn} <${m.ce}>`);
