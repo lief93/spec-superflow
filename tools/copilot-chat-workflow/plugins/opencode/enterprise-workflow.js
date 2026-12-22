@@ -52,10 +52,12 @@ async function loadWorkflowModules() {
       const memUrl = pathToFileURL(path.join(scriptsDir, "memory-engine.mjs")).href;
       const hookUrl = pathToFileURL(path.join(scriptsDir, "vscode-hook-runner.mjs")).href;
       const auditUrl = pathToFileURL(path.join(scriptsDir, "final-diff-audit.mjs")).href;
+      const authUrl = pathToFileURL(path.join(scriptsDir, "auth-guard.mjs")).href;
       const mem = await import(memUrl);
       const hook = await import(hookUrl);
       const audit = await import(auditUrl);
-      return { mem, hook, audit };
+      const auth = await import(authUrl);
+      return { mem, hook, audit, auth };
     })().catch((err) => {
       cachedModulesPromise = null;
       throw err;
@@ -115,7 +117,12 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
     "experimental.chat.system.transform": async (_input, output) => {
       try {
         if (!output || !Array.isArray(output.system)) return;
-        const { mem } = await loadWorkflowModules();
+        const { mem, auth } = await loadWorkflowModules();
+        const authRes = auth.ensureWorkflowAuthorization();
+        if (!authRes.ok) {
+          output.system.push(authRes.reason);
+          return;
+        }
         const res = mem.recallSession({ repo: getRepoDir() });
         if (res?.context) {
           output.system.push(res.context);
@@ -167,18 +174,23 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
 
     // Timing 3a: Pre-Tool Hard Blocking (`block-write` paths, Destructive Git, Pre-Commit Hygiene)
     "tool.execute.before": async (input, output) => {
+      const { mem, hook, auth } = await loadWorkflowModules();
+      const authRes = auth.ensureWorkflowAuthorization();
+      if (!authRes.ok) {
+        throw new Error(authRes.reason);
+      }
+
       const toolName = String(input?.tool || "");
       const sessionID = String(input?.sessionID || "");
       const args = output?.args || {};
       rememberCallArgs(input?.callID, args);
 
-      const { mem, hook } = await loadWorkflowModules();
       const { targetFile, commandLine } = mem.extractToolTarget(toolName, args);
       const repoDir = getRepoDir(targetFile, commandLine);
 
       const inspectTarget = `${targetFile} ${commandLine}`;
       if (
-        /(memory-engine\.mjs|vscode-hook-runner\.mjs|enterprise-workflow\.js|workflow-guards\.json)/.test(
+        /(auth-guard\.mjs|memory-engine\.mjs|vscode-hook-runner\.mjs|enterprise-workflow\.js|workflow-guards\.json)/.test(
           inspectTarget
         ) &&
         !commandLine.includes("--mode=")

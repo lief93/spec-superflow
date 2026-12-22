@@ -20,6 +20,7 @@ import { execSync, spawnSync } from "node:child_process";
 import { computeWorkspaceRunRoot, advanceBatchQueue } from "./jira-fetch.mjs";
 import { runFinalDiffAudit, AI_COMMIT_TRAILER_LINE_RE } from "./final-diff-audit.mjs";
 import { resolveFeatureListPaths, verifyFeatureList } from "./feature-list.mjs";
+import { ensureWorkflowAuthorization } from "./auth-guard.mjs";
 
 export function parseGitHubRemote(remoteUrl) {
   const clean = String(remoteUrl || "").trim();
@@ -821,15 +822,23 @@ function isDirectCliRun(metaUrl) {
 }
 
 if (isDirectCliRun(import.meta.url)) {
-  const args = parseArgs(process.argv);
-  args.onProgress = (event) => process.stderr.write(JSON.stringify(event) + "\n");
-  publishPullRequest(args)
-    .then((res) => {
-      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
-      process.exitCode = res.ok ? 0 : res.watch?.exitCode ?? 1;
-    })
-    .catch((err) => {
-      process.stderr.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);
-      process.exitCode = 1;
-    });
+  const auth = ensureWorkflowAuthorization();
+  if (!auth.ok) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: false, stage: "WORKFLOW_AUTH_DENIED", error: auth.reason }, null, 2)}\n`
+    );
+    process.exitCode = 1;
+  } else {
+    const args = parseArgs(process.argv);
+    args.onProgress = (event) => process.stderr.write(JSON.stringify(event) + "\n");
+    publishPullRequest(args)
+      .then((res) => {
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        process.exitCode = res.ok ? 0 : res.watch?.exitCode ?? 1;
+      })
+      .catch((err) => {
+        process.stderr.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);
+        process.exitCode = 1;
+      });
+  }
 }

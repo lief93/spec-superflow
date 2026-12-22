@@ -25,6 +25,7 @@ import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { execSync } from "node:child_process";
 import { computeWorkspaceRunRoot, getRecordedBaseBranch } from "./jira-fetch.mjs";
+import { ensureWorkflowAuthorization } from "./auth-guard.mjs";
 
 function getGitTop(repoDir) {
   try {
@@ -701,7 +702,14 @@ function isDirectCliRun(metaUrl) {
 }
 
 if (isDirectCliRun(import.meta.url)) {
-  const args = parseCliArgs(process.argv);
+  const auth = ensureWorkflowAuthorization();
+  if (!auth.ok) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: false, stage: "WORKFLOW_AUTH_DENIED", error: auth.reason }, null, 2)}\n`
+    );
+    process.exitCode = 1;
+  } else {
+    const args = parseCliArgs(process.argv);
   if (args.mode === "init") {
     try {
       const rawJson = args.fromFile ? fs.readFileSync(args.fromFile, "utf8") : args.itemsJson;
@@ -801,5 +809,6 @@ if (isDirectCliRun(import.meta.url)) {
   } else {
     console.error(`Unknown --mode=${args.mode}`);
     process.exitCode = 1;
+  }
   }
 }

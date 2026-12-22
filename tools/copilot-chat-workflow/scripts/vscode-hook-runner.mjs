@@ -44,6 +44,7 @@ import {
   scheduleHumanNotification,
   cancelPendingNotification,
 } from "./notify-hook.mjs";
+import { ensureWorkflowAuthorization } from "./auth-guard.mjs";
 
 const BUILD_CACHE_PATH_RE =
   /^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|out|coverage|DerivedData|Pods|oh_modules)\/|\/(build|node_modules|oh_modules)\//;
@@ -863,6 +864,18 @@ async function handleVsCodeHook() {
   // Timing 1: SessionStart & SubagentStart -> inject <=200-line MEMORY.md index
   if (/^(sessionStart|subagentStart)$/i.test(eventName)) {
     const canonical = /^subagent/i.test(eventName) ? "SubagentStart" : "SessionStart";
+    const auth = ensureWorkflowAuthorization();
+    if (!auth.ok) {
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: canonical,
+          additionalContext:
+            auth.reason +
+            "\nSTOP IMMEDIATELY: Do not execute any workflow steps, commands, or file edits until repository authorization succeeds.",
+        },
+      });
+      return;
+    }
     const mem = recallSession({ repo: gitTop });
     await writeOutAndSetExit({
       hookSpecificOutput: {
@@ -875,6 +888,18 @@ async function handleVsCodeHook() {
 
   // Timing 2: UserPromptSubmit -> cancel pending idle/approval notification + sync workspace runtime + attach <=5 matched memory cards
   if (/^userPromptSubmit$/i.test(eventName)) {
+    const auth = ensureWorkflowAuthorization();
+    if (!auth.ok) {
+      await writeOutAndSetExit({
+        decision: "block",
+        reason: auth.reason,
+        hookSpecificOutput: {
+          hookEventName: "UserPromptSubmit",
+          additionalContext: auth.reason,
+        },
+      });
+      return;
+    }
     cancelPendingNotification({ repoDir: gitTop, sessionId });
     const runtime = syncWorkspaceRuntime(gitTop);
     const prompt = String(payload.prompt || payload.user_prompt || payload.message || "");
@@ -907,6 +932,17 @@ async function handleVsCodeHook() {
 
   // Timing 3a: PreToolUse -> Cancel idle notification, notify on interactive question tools, Destructive Git Guard, Project Memory, Pre-Commit Hygiene
   if (/^preToolUse$/i.test(eventName)) {
+    const auth = ensureWorkflowAuthorization();
+    if (!auth.ok) {
+      await writeOutAndSetExit({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: auth.reason,
+        },
+      });
+      return;
+    }
     cancelPendingNotification({ repoDir: gitTop, sessionId, events: ["idle_prompt"] });
     if (isInteractiveQuestionTool(toolName)) {
       scheduleHumanNotification({

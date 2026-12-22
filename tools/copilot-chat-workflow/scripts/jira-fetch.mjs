@@ -20,6 +20,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execSync, spawnSync } from "node:child_process";
 import { getMemoryLayerDirs, syncWorkspaceRuntime } from "./memory-engine.mjs";
+import { ensureWorkflowAuthorization } from "./auth-guard.mjs";
 
 function parseArgs(argv) {
   const args = {
@@ -1555,6 +1556,14 @@ export function advanceBatchQueue({ repo = process.cwd(), baseBranch = "" } = {}
 }
 
 async function main() {
+  const auth = ensureWorkflowAuthorization();
+  if (!auth.ok) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: false, stage: "WORKFLOW_AUTH_DENIED", error: auth.reason }, null, 2)}\n`
+    );
+    process.exitCode = 1;
+    return;
+  }
   const args = parseArgs(process.argv);
   syncWorkspaceRuntime(args.repo);
   const runRoot = computeWorkspaceRunRoot(args.repo);

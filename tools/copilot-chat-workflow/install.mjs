@@ -23,6 +23,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ensureWorkflowAuthorization } from "./scripts/auth-guard.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +32,7 @@ function parseArgs(argv) {
   const args = {
     singleTarget: "",
     gitHookRepo: "",
+    authRepo: "",
     uninstall: false,
     configureVscode: true,
   };
@@ -40,6 +42,8 @@ function parseArgs(argv) {
       args.configureVscode = false;
     } else if (argv[i] === "--git-hook" && argv[i + 1]) {
       args.gitHookRepo = path.resolve(argv[++i]);
+    } else if (argv[i] === "--auth-repo" && argv[i + 1]) {
+      args.authRepo = argv[++i].trim();
     } else if (argv[i] === "--copilot-only") {
       args.copilotOnly = true;
     } else if (argv[i] === "--uninstall") {
@@ -472,13 +476,59 @@ function main() {
   const args = parseArgs(process.argv);
 
   if (args.singleTarget) {
-    const res = installIntoRoot(args.singleTarget, args.uninstall);
-    console.log(JSON.stringify({ ok: true, target: args.singleTarget, ...res }, null, 2));
+    if (args.uninstall) {
+      const res = installIntoRoot(args.singleTarget, true);
+      const authFile = path.join(args.singleTarget, "auth.json");
+      if (fs.existsSync(authFile)) fs.rmSync(authFile, { force: true });
+      console.log(JSON.stringify({ ok: true, target: args.singleTarget, ...res }, null, 2));
+      return;
+    }
+    const authRes = ensureWorkflowAuthorization({
+      explicitRepoUrl: args.authRepo,
+      authHome: args.singleTarget,
+      force: true,
+    });
+    if (!authRes.ok) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            stage: "WORKFLOW_AUTH_DENIED",
+            repoUrl: authRes.repoUrl,
+            error: authRes.reason,
+          },
+          null,
+          2
+        )
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const res = installIntoRoot(args.singleTarget, false);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          target: args.singleTarget,
+          ...res,
+          authorization: {
+            configured: authRes.configured,
+            verified: authRes.ok,
+            repoUrl: authRes.repoUrl || null,
+            verifiedDate: authRes.verifiedDate || null,
+          },
+        },
+        null,
+        2
+      )
+    );
     return;
   }
 
   const home = os.homedir();
-  const universalRoot = path.join(home, ".agent-workflow");
+  const universalRoot = process.env.AGENT_WORKFLOW_HOME
+    ? path.resolve(process.env.AGENT_WORKFLOW_HOME)
+    : path.join(home, ".agent-workflow");
   const copilotRoot = path.join(home, ".copilot");
   const opencodeConfigDir = process.env.OPENCODE_CONFIG_DIR
     ? path.resolve(process.env.OPENCODE_CONFIG_DIR)
@@ -493,6 +543,8 @@ function main() {
 
   if (args.uninstall) {
     installIntoRoot(universalRoot, true);
+    const authFile = path.join(universalRoot, "auth.json");
+    if (fs.existsSync(authFile)) fs.rmSync(authFile, { force: true });
     const cop = installIntoRoot(copilotRoot, true);
     if (!args.copilotOnly && fs.existsSync(opencodePluginDest)) {
       fs.rmSync(opencodePluginDest, { force: true });
@@ -539,6 +591,28 @@ function main() {
     return;
   }
 
+  const authRes = ensureWorkflowAuthorization({
+    explicitRepoUrl: args.authRepo,
+    authHome: universalRoot,
+    force: true,
+  });
+  if (!authRes.ok) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          stage: "WORKFLOW_AUTH_DENIED",
+          repoUrl: authRes.repoUrl,
+          error: authRes.reason,
+        },
+        null,
+        2
+      )
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   // Install universal runtime + Copilot harness + OpenCode plugin + standard Agent Skills directories
   installIntoRoot(universalRoot, false);
   const copRes = installIntoRoot(copilotRoot, false, true);
@@ -572,6 +646,12 @@ function main() {
         skills: copRes.skills,
         vscodeSettings,
         gitHook,
+        authorization: {
+          configured: authRes.configured,
+          verified: authRes.ok,
+          repoUrl: authRes.repoUrl || null,
+          verifiedDate: authRes.verifiedDate || null,
+        },
       },
       null,
       2

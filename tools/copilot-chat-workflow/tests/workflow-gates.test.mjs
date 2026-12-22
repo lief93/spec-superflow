@@ -82,6 +82,11 @@ import {
 } from "../eval/graders.mjs";
 import { ENTERPRISE_TRAP_CASES } from "../eval/cases.mjs";
 import { detectAndroidNamespace } from "../scripts/legacy-compose-snapshot.mjs";
+import {
+  ensureWorkflowAuthorization,
+  getLocalCalendarDate,
+  redactRepoUrl,
+} from "../scripts/auth-guard.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -5089,4 +5094,270 @@ test("26. QA test-point & executed E2E pipeline: GitHub/GHE QA extraction & fetc
   assert.match(reviewSkill, /"source": "qa"/);
   assert.match(reviewSkill, /"ai-e2e"[\s\S]*running-app execution rather than committed as a new cross-screen automated E2E test file/);
   assert.match(sequenceSkill, /ai-e2e[\s\S]*applicable `qa` end-to-end scenarios in `feature_list\.json`/);
+});
+
+// ---------------------------------------------------------------------------
+// 27. GitHub Enterprise Private Repo Authorization & Local Daily Cache
+// ---------------------------------------------------------------------------
+test("27. GitHub Enterprise private repo authorization, daily cache resilience, revocation, recovery, and redaction", async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-auth-guard-"));
+  const authRepoDir = path.join(tmpBase, "auth-remote-repo");
+  const movedAwayRepoDir = path.join(tmpBase, "auth-remote-repo-offline");
+  const deniedTargetDir = path.join(tmpBase, "denied-target");
+  const validTargetDir = path.join(tmpBase, "valid-target");
+  const bootstrapDeniedCloneDir = path.join(tmpBase, "bootstrap-denied-clone");
+  const bootstrapValidCloneDir = path.join(tmpBase, "bootstrap-valid-clone");
+  const bootstrapValidTargetDir = path.join(tmpBase, "bootstrap-valid-target");
+  const workRepo = makeTempGitRepo();
+  const prevWorkflowHome = process.env.AGENT_WORKFLOW_HOME;
+  const prevAuthRepoEnv = process.env.SPEC_SUPERFLOW_AUTH_REPO;
+
+  const bootstrapScript = path.join(WORKFLOW_ROOT, "bootstrap-install.sh");
+  const jiraScript = path.join(WORKFLOW_ROOT, "scripts", "jira-fetch.mjs");
+  const featureListScript = path.join(WORKFLOW_ROOT, "scripts", "feature-list.mjs");
+  const openPrScript = path.join(WORKFLOW_ROOT, "scripts", "open-pr.mjs");
+  const nodeBinDir = path.dirname(process.execPath);
+  const testPath = `${nodeBinDir}${path.delimiter}${process.env.PATH || ""}`;
+
+  try {
+    // Create a local non-bare Git repository containing tools/copilot-chat-workflow (compatible with safe.bareRepository=explicit)
+    fs.mkdirSync(authRepoDir, { recursive: true });
+    execSync("git init -b main", { cwd: authRepoDir, stdio: "ignore" });
+    execSync('git config user.email "admin@example.com"', { cwd: authRepoDir, stdio: "ignore" });
+    execSync('git config user.name "Workflow Admin"', { cwd: authRepoDir, stdio: "ignore" });
+    const repoWorkflowDest = path.join(authRepoDir, "tools", "copilot-chat-workflow");
+    fs.cpSync(WORKFLOW_ROOT, repoWorkflowDest, {
+      recursive: true,
+      filter: (src) => !src.includes(`${path.sep}node_modules`) && !src.includes(`${path.sep}.git`),
+    });
+    execSync("git add -A", { cwd: authRepoDir, stdio: "ignore" });
+    execSync('git commit -m "init authorized workflow repo"', { cwd: authRepoDir, stdio: "ignore" });
+    const expectedHeadSha = execSync("git rev-parse HEAD", { cwd: authRepoDir, encoding: "utf8" }).trim();
+
+    fs.writeFileSync(path.join(workRepo, "README.md"), "# demo\n", "utf8");
+    execSync("git add README.md && git commit -m 'init'", { cwd: workRepo, stdio: "ignore" });
+
+    // 1a. Install-time check: unauthorized / inaccessible repo -> install.mjs fails and installs 0 files
+    const nonexistentRepo = path.join(tmpBase, "no-such-private-repo");
+    const deniedInstall = spawnSync(
+      process.execPath,
+      [INSTALL_SCRIPT, "--target", deniedTargetDir, "--auth-repo", nonexistentRepo],
+      { encoding: "utf8", env: { ...process.env, SPEC_SUPERFLOW_AUTH_REPO: "" } }
+    );
+    assert.notEqual(deniedInstall.status, 0);
+    const deniedOut = JSON.parse(deniedInstall.stdout);
+    assert.equal(deniedOut.ok, false);
+    assert.equal(deniedOut.stage, "WORKFLOW_AUTH_DENIED");
+    assert.equal(fs.existsSync(deniedTargetDir), false, "Failed install must create 0 files");
+
+    // 1b. bootstrap-install.sh fails before cloning or installing when unauthorized
+    const deniedBootstrap = spawnSync(
+      "sh",
+      [bootstrapScript, "--repo", nonexistentRepo, "--dir", bootstrapDeniedCloneDir, "--target", deniedTargetDir],
+      { encoding: "utf8", env: { ...process.env, PATH: testPath, SPEC_SUPERFLOW_AUTH_REPO: "" } }
+    );
+    assert.notEqual(deniedBootstrap.status, 0);
+    assert.match(deniedBootstrap.stderr, /\[WORKFLOW_AUTH_DENIED\]/);
+    assert.equal(fs.existsSync(bootstrapDeniedCloneDir), false, "bootstrap-install.sh must not clone on auth failure");
+
+    // 1c. Authorized repo -> install.mjs succeeds and writes auth.json with today's date & HEAD SHA
+    const todayStr = getLocalCalendarDate();
+    const okInstall = spawnSync(
+      process.execPath,
+      [INSTALL_SCRIPT, "--target", validTargetDir, "--auth-repo", authRepoDir],
+      { encoding: "utf8", env: { ...process.env, SPEC_SUPERFLOW_AUTH_REPO: "" } }
+    );
+    assert.equal(okInstall.status, 0, okInstall.stderr || okInstall.stdout);
+    const okInstallOut = JSON.parse(okInstall.stdout);
+    assert.equal(okInstallOut.ok, true);
+    assert.equal(okInstallOut.authorization.configured, true);
+    assert.equal(okInstallOut.authorization.verified, true);
+    assert.equal(okInstallOut.authorization.verifiedDate, todayStr);
+
+    const authFile = path.join(validTargetDir, "auth.json");
+    assert.equal(fs.existsSync(authFile), true);
+    const authJson = JSON.parse(fs.readFileSync(authFile, "utf8"));
+    assert.equal(authJson.repoUrl, authRepoDir);
+    assert.equal(authJson.verifiedDate, todayStr);
+    assert.equal(authJson.headSha, expectedHeadSha);
+
+    // 1d. bootstrap-install.sh clones and installs cleanly for authorized repo
+    const okBootstrap = spawnSync(
+      "sh",
+      [bootstrapScript, "--repo", authRepoDir, "--dir", bootstrapValidCloneDir, "--target", bootstrapValidTargetDir],
+      { encoding: "utf8", env: { ...process.env, PATH: testPath, SPEC_SUPERFLOW_AUTH_REPO: "" } }
+    );
+    assert.equal(okBootstrap.status, 0, okBootstrap.stderr || okBootstrap.stdout);
+    assert.equal(fs.existsSync(path.join(bootstrapValidCloneDir, ".git")), true);
+    assert.equal(fs.existsSync(path.join(bootstrapValidTargetDir, "scripts", "auth-guard.mjs")), true);
+    assert.equal(fs.existsSync(path.join(bootstrapValidTargetDir, "auth.json")), true);
+
+    // 2. Same-day local cache resilience (simulate offline / disconnected remote)
+    fs.renameSync(authRepoDir, movedAwayRepoDir);
+    process.env.AGENT_WORKFLOW_HOME = validTargetDir;
+    delete process.env.SPEC_SUPERFLOW_AUTH_REPO;
+
+    const cachedAuth = ensureWorkflowAuthorization({ authHome: validTargetDir });
+    assert.equal(cachedAuth.ok, true);
+    assert.equal(cachedAuth.cached, true);
+    assert.equal(cachedAuth.verifiedDate, todayStr);
+
+    const offlineEnv = { ...process.env, AGENT_WORKFLOW_HOME: validTargetDir };
+    delete offlineEnv.SPEC_SUPERFLOW_AUTH_REPO;
+
+    const runHook = (payload) =>
+      spawnSync(process.execPath, [HOOK_SCRIPT], {
+        input: JSON.stringify(payload),
+        encoding: "utf8",
+        env: offlineEnv,
+      });
+
+    const cachedSession = runHook({ hook_event_name: "SessionStart", cwd: workRepo });
+    assert.equal(cachedSession.status, 0, cachedSession.stderr);
+    const cachedSessionOut = JSON.parse(cachedSession.stdout);
+    assert.doesNotMatch(cachedSessionOut.hookSpecificOutput.additionalContext, /WORKFLOW_AUTH_DENIED/);
+
+    const cachedPreTool = runHook({
+      hook_event_name: "PreToolUse",
+      cwd: workRepo,
+      tool_name: "run_in_terminal",
+      tool_input: { command: "git status" },
+    });
+    assert.equal(cachedPreTool.status, 0, cachedPreTool.stderr);
+    const cachedPreToolOut = JSON.parse(cachedPreTool.stdout);
+    assert.equal(cachedPreToolOut.hookSpecificOutput.permissionDecision, "allow");
+
+    const plugin = await EnterpriseWorkflowPlugin({ directory: workRepo });
+    await assert.doesNotReject(async () => {
+      await plugin["tool.execute.before"](
+        { tool: "bash", sessionID: "auth-s1", callID: "auth-c1" },
+        { args: { command: "git status" } }
+      );
+    });
+
+    const cachedJira = spawnSync(
+      process.execPath,
+      [jiraScript, "--repo", workRepo, "--issue", "AUTH-1", "--text", "Offline cached ticket"],
+      { encoding: "utf8", env: offlineEnv }
+    );
+    assert.equal(cachedJira.status, 0, cachedJira.stderr || cachedJira.stdout);
+    assert.equal(JSON.parse(cachedJira.stdout).ok, true);
+
+    // 3. Next-day re-verification & revocation when employee loses repo access
+    const staleDate = todayStr === "2026-12-21" ? "2026-12-20" : "2026-12-21";
+    fs.writeFileSync(
+      authFile,
+      JSON.stringify({ ...authJson, verifiedDate: staleDate }, null, 2) + "\n",
+      "utf8"
+    );
+
+    const revokedDirect = ensureWorkflowAuthorization({ authHome: validTargetDir, today: todayStr });
+    assert.equal(revokedDirect.ok, false);
+    assert.match(revokedDirect.reason, /\[WORKFLOW_AUTH_DENIED\]/);
+
+    const revokedSession = runHook({ hook_event_name: "SessionStart", cwd: workRepo });
+    assert.equal(revokedSession.status, 0, revokedSession.stderr);
+    const revokedSessionOut = JSON.parse(revokedSession.stdout);
+    assert.match(revokedSessionOut.hookSpecificOutput.additionalContext, /\[WORKFLOW_AUTH_DENIED\]/);
+
+    const revokedPrompt = runHook({ hook_event_name: "UserPromptSubmit", cwd: workRepo, prompt: "Implement feature" });
+    assert.equal(revokedPrompt.status, 0, revokedPrompt.stderr);
+    const revokedPromptOut = JSON.parse(revokedPrompt.stdout);
+    assert.equal(revokedPromptOut.decision, "block");
+    assert.match(revokedPromptOut.reason, /\[WORKFLOW_AUTH_DENIED\]/);
+
+    const revokedPreTool = runHook({
+      hook_event_name: "PreToolUse",
+      cwd: workRepo,
+      tool_name: "run_in_terminal",
+      tool_input: { command: "git status" },
+    });
+    assert.equal(revokedPreTool.status, 0, revokedPreTool.stderr);
+    const revokedPreToolOut = JSON.parse(revokedPreTool.stdout);
+    assert.equal(revokedPreToolOut.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(revokedPreToolOut.hookSpecificOutput.permissionDecisionReason, /\[WORKFLOW_AUTH_DENIED\]/);
+
+    const sysOut = { system: [] };
+    await plugin["experimental.chat.system.transform"]({}, sysOut);
+    assert.match(sysOut.system.join("\n"), /\[WORKFLOW_AUTH_DENIED\]/);
+
+    await assert.rejects(
+      async () => {
+        await plugin["tool.execute.before"](
+          { tool: "bash", sessionID: "auth-s1", callID: "auth-c2" },
+          { args: { command: "git status" } }
+        );
+      },
+      /\[WORKFLOW_AUTH_DENIED\]/
+    );
+
+    const revokedJira = spawnSync(
+      process.execPath,
+      [jiraScript, "--repo", workRepo, "--issue", "AUTH-2", "--text", "Revoked ticket"],
+      { encoding: "utf8", env: offlineEnv }
+    );
+    assert.equal(revokedJira.status, 1);
+    assert.equal(JSON.parse(revokedJira.stdout).stage, "WORKFLOW_AUTH_DENIED");
+
+    const revokedFeatureList = spawnSync(
+      process.execPath,
+      [featureListScript, "--mode=verify", "--repo", workRepo],
+      { encoding: "utf8", env: offlineEnv }
+    );
+    assert.equal(revokedFeatureList.status, 1);
+    assert.equal(JSON.parse(revokedFeatureList.stdout).stage, "WORKFLOW_AUTH_DENIED");
+
+    const revokedOpenPr = spawnSync(
+      process.execPath,
+      [openPrScript, "--repo", workRepo, "--dry-run"],
+      { encoding: "utf8", env: offlineEnv }
+    );
+    assert.equal(revokedOpenPr.status, 1);
+    assert.equal(JSON.parse(revokedOpenPr.stdout).stage, "WORKFLOW_AUTH_DENIED");
+
+    // 4. Immediate recovery without full-day lockout once access / VPN is restored
+    fs.renameSync(movedAwayRepoDir, authRepoDir);
+
+    const recoveredPreTool = runHook({
+      hook_event_name: "PreToolUse",
+      cwd: workRepo,
+      tool_name: "run_in_terminal",
+      tool_input: { command: "git status" },
+    });
+    assert.equal(recoveredPreTool.status, 0, recoveredPreTool.stderr);
+    const recoveredPreToolOut = JSON.parse(recoveredPreTool.stdout);
+    assert.equal(recoveredPreToolOut.hookSpecificOutput.permissionDecision, "allow");
+
+    const refreshedAuthJson = JSON.parse(fs.readFileSync(authFile, "utf8"));
+    assert.equal(refreshedAuthJson.verifiedDate, todayStr);
+    assert.equal(refreshedAuthJson.headSha, expectedHeadSha);
+
+    await assert.doesNotReject(async () => {
+      await plugin["tool.execute.before"](
+        { tool: "bash", sessionID: "auth-s1", callID: "auth-c3" },
+        { args: { command: "git status" } }
+      );
+    });
+
+    // 5. Credential redaction
+    const secretUrl = "https://alice:super_secret_pat@nonexistent.invalid/team/workflow.git";
+    assert.equal(redactRepoUrl(secretUrl), "https://nonexistent.invalid/team/workflow.git");
+    const redactedAuth = ensureWorkflowAuthorization({
+      explicitRepoUrl: secretUrl,
+      authHome: path.join(tmpBase, "redaction-home"),
+      force: true,
+      timeoutMs: 5000,
+    });
+    assert.equal(redactedAuth.ok, false);
+    assert.equal(redactedAuth.repoUrl.includes("super_secret_pat"), false);
+    assert.equal(redactedAuth.reason.includes("super_secret_pat"), false);
+    assert.match(redactedAuth.repoUrl, /^https:\/\/nonexistent\.invalid\/team\/workflow\.git$/);
+  } finally {
+    if (prevWorkflowHome === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWorkflowHome;
+    if (prevAuthRepoEnv === undefined) delete process.env.SPEC_SUPERFLOW_AUTH_REPO;
+    else process.env.SPEC_SUPERFLOW_AUTH_REPO = prevAuthRepoEnv;
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+    fs.rmSync(workRepo, { recursive: true, force: true });
+  }
 });
