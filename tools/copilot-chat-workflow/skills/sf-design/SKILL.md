@@ -1,6 +1,6 @@
 ---
 name: sf-design
-description: "Sketch types, signatures, and deep module structure before coding ('architect this', 'design this'). Combines pstack's architect, Laziness Protocol, Model the Domain, Foundational Thinking, Minimize Reader Load, Boundary Discipline, and Type System Discipline with Matt Pocock's Deep Modules, Seams, Ports & Adapters, and Design It Twice."
+description: "Sketch types, signatures, and deep module structure before coding ('architect this', 'design this'). Combines pstack's architect, Laziness Protocol, Redesign from First Principles, Model the Domain, Foundational Thinking, Minimize Reader Load, Boundary Discipline, and Type System Discipline with Matt Pocock's Deep Modules, Seams, Ports & Adapters, and Design It Twice."
 ---
 
 # Architect & Codebase Design (`sf-design`)
@@ -14,12 +14,20 @@ Redesign instead of patching if workarounds repeat. For a large or contested des
 
 ## 1. Laziness Protocol (Apply First)
 
-Apply when sizing a diff, refactoring, or tempted to add abstractions, override layers, or signal threading. Bias toward deletion and the smallest change that solves the problem:
-- **Consolidate decisions.** Do not repeat the same choice in several places or fork parallel copies of an authoritative config, schema, or file. Put the decision behind **one source of truth** and pass the result cleanly.
-- **Minimize the diff.** Make the smallest change that solves the problem. Fewer lines beat "elegant" boilerplate, unrequested override pipelines, or one-caller pass-through wrappers.
-- **No speculative flags or fence-widening on shared base code.** Design for requested usage, not speculative edge cases: add no unrequested validators, compatibility switches, or per-caller boolean flags onto shared repository infrastructure. If shared base code has a pre-existing limitation outside the ticket's scope that sibling callers already live with, reuse the existing convention as-is and report the pre-existing base observation in one line rather than widening the fence.
+Apply when refactoring, evaluating diff size, or tempted to add abstractions, layers, or signal threading. Bias toward deletion and the smallest change that solves the problem:
+- **Consolidate decisions.** Do not repeat the same choice in several places. Put it behind one source of truth and pass the result as a simple flag.
+- **Minimize the diff.** Make the smallest change that solves the problem. Fewer lines beat "elegant" boilerplate.
+- **Base-debt note.** If shared base code has a pre-existing limitation outside the ticket's scope that existing callers already live with, report the base problem in one line rather than refactoring unrelated shared infrastructure.
 
-## 2. Foundational Thinking & Model the Domain (Choose Before Writing Logic)
+## 2. Redesign from First Principles
+
+When integrating a new requirement into an existing design, don't bolt it onto the existing design—redesign as if the requirement had been a foundational assumption from the start:
+- Read all affected files and understand the current design.
+- Ask: *"if we were writing this from scratch with this new requirement, what would we build?"*
+- **Propagate the change through every reference: types, docs, examples, rationale sections.**
+- Think about the whole redesign, then deliver it incrementally while leaving existing consumers no worse than base.
+
+## 3. Foundational Thinking & Model the Domain (Choose Before Writing Logic)
 
 Get the data shape right before writing logic. Define core types early, trace every access pattern, and encode the domain in a data structure instead of scattering it across conditionals—the right structure makes invalid states unrepresentable and deletes branches:
 - **A state machine over scattered booleans** — never track mutually exclusive phases with loose boolean flags that must stay in sync.
@@ -28,19 +36,19 @@ Get the data shape right before writing logic. Define core types early, trace ev
 
 Do not force indirection: keep boring code when the shape is single-variant, clear, local, and unlikely to grow. The sign you skipped domain modeling: a feature that grows an `if/else` chain by another branch, or adds a second boolean that must stay in sync with the first.
 
-## 3. Minimize Reader Load & Deep Modules
+## 4. Minimize Reader Load & Deep Modules
 
 Reader load has two axes: **layers to trace between question and answer**, and **hidden/mutable state to hold in your head**. Guard both:
 - **Deep modules over shallow wrappers.** A **Module** has one **Interface** (every fact a caller or test must know) at a **Seam**, satisfied by an **Adapter**. Aim for **Depth** (a lot of behavior behind a small interface -> **Leverage** for callers, **Locality** for maintainers).
 - **Collapse pass-through layers.** Inline one-caller wrappers and hypothetical single-implementation interfaces (*one adapter means a hypothetical seam; two adapters means a real one*—introduce a seam only where production vs local/test stand-in genuinely varies or repo DI conventions require it).
 - **Zero constructor pollution for tests.** The module's public interface is its test surface. Never expose internal helpers, clocks, mappers, or flags on existing production constructors just for unit tests.
 
-## 4. Boundary Discipline & Type System Discipline
+## 5. Boundary Discipline & Type System Discipline
 
 - **Boundary Discipline (Transport/DTO vs Domain).** Validate, narrow types, and handle errors where data crosses a system boundary (CLI args, config files, external APIs, network). Inside, trust the types: no re-validation and no redundant nil checks. **Parse raw data into domain types at the boundary, and keep transport/framework wire DTOs out of the public surface.** Keep business logic in pure functions and the outer shell thin.
 - **Type System Discipline.** Brand semantic primitives that share a raw primitive type; treat external data as untyped until parsed at the boundary; **derive types from authoritative schemas** instead of hand-rolling parallel ones.
 
-## 5. Dependency Categories across Seams (see [DEEPENING.md](DEEPENING.md))
+## 6. Dependency Categories across Seams (see [DEEPENING.md](DEEPENING.md))
 
 1. **In-process** — pure computation / in-memory state, no I/O. Merge and test through the interface directly; no adapter needed.
 2. **Local-substitutable** — dependencies with fast local stand-ins. Keep the seam internal.

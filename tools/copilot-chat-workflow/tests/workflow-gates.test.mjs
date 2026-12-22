@@ -415,9 +415,15 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(debugSkill, /Do \*\*not\*\* proceed to hypothesise or edit production code without a loop\./);
     assert.match(debugSkill, /Belt-and-suspenders code that "might help"/);
     assert.doesNotMatch(debugSkill, /ViewModel/);
+    const designSkill = readInstalled("skills/sf-design/SKILL.md");
+    assert.match(designSkill, /Redesign from First Principles/);
+    assert.match(designSkill, /Propagate the change through every reference: types, docs, examples/);
+    assert.doesNotMatch(designSkill, /add no unrequested validators, compatibility switches, or per-caller boolean flags/);
     const reviewSkill = readInstalled("skills/sf-review/SKILL.md");
     assert.match(reviewSkill, /The repo overrides:/);
     assert.match(reviewSkill, /user-confirmed clarifications/);
+    assert.match(reviewSkill, /worse than base/);
+    assert.match(reviewSkill, /pre-existing limitation in shared base infrastructure that existing sibling callers already use/);
     assert.doesNotMatch(reviewSkill, /class\/ViewModel\/function/);
     assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
     assert.doesNotMatch(reviewSkill, /Boundary & Type System Discipline:/);
@@ -452,6 +458,10 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       assert.match(superflow, /upstream screen or local environment\/config error that blocks reaching the target flow is `Inconclusive` and blocks `git commit`/i, rel);
       assert.match(superflow, /upstream screen \(e\.g\., home\/login error state\) or local environment\/config error[\s\S]*`Inconclusive`[\s\S]*never waived as unrelated pre-existing debt/i, rel);
       assert.match(superflow, /never altering production code to bypass errors[\s\S]*stop before `git commit` and Step 6 \(`BLOCKED`\)[\s\S]*ask the user via `sf-clarify` with the specific blocking screen and reason/i, rel);
+      assert.doesNotMatch(superflow, /never hand-roll a parallel duplicated config\/schema\/file/, rel);
+      assert.doesNotMatch(superflow, /bolting a per-caller boolean flag/, rel);
+      assert.match(superflow, /Redesign from First Principles/, rel);
+      assert.match(superflow, /reaches and exercises the delivered behavior without depending on any uncommitted code or runtime\/feature configuration edits/, rel);
     }
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-no-comments/references/comment-sicko.md")));
