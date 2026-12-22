@@ -28,7 +28,7 @@ Once you have _a_ loop, **tighten** it: make it faster (narrow test scope), shar
 
 ### When you genuinely cannot build a loop
 
-Stop and say so explicitly via `sf-clarify`. List what you tried and ask for the missing environment, captured trace/log, or instrumentation permission. Do **not** proceed to edit production code without a loop.
+Stop and say so explicitly via `sf-clarify`. List what you tried and ask for the missing environment, captured trace/log, or instrumentation permission. Do **not** proceed to hypothesise or edit production code without a loop.
 
 ### Evidence before editing
 

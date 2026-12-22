@@ -394,6 +394,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.equal(verificationSteps("agents/spec-superflow.agent.md"), verificationSteps("skills/spec-superflow/SKILL.md"));
     const sequence = readInstalled("skills/sf-sequence/SKILL.md");
     assert.match(sequence, /module.*cannot replace.*app build/i);
+    assert.match(sequence, /Skip device work only for non-runtime changes that do not alter production runtime code or configuration/i);
+    assert.match(sequence, /before final commit on any client production code or configuration change, build the affected app variant/i);
     assert.match(sequence, /rerun the failed check/i);
     assert.doesNotMatch(sequence, /do not claim unrelated pre-existing failures as regressions/i);
     assert.match(sequence, /upstream screen, auth\/login gate, or local environment\/config error[\s\S]*`Inconclusive`[\s\S]*never waived as an unrelated pre-existing failure/i);
@@ -401,10 +403,12 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(readInstalled("skills/sf-debug/SKILL.md"), /Unit tests show branch behavior, not bug absence/);
     const debugSkill = readInstalled("skills/sf-debug/SKILL.md");
     assert.match(debugSkill, /No red-capable repro, no Phase 2/);
+    assert.match(debugSkill, /Do \*\*not\*\* proceed to hypothesise or edit production code without a loop\./);
     assert.match(debugSkill, /Belt-and-suspenders code that "might help"/);
     assert.doesNotMatch(debugSkill, /ViewModel/);
     const reviewSkill = readInstalled("skills/sf-review/SKILL.md");
     assert.match(reviewSkill, /The repo overrides:/);
+    assert.match(reviewSkill, /user-confirmed clarifications/);
     assert.doesNotMatch(reviewSkill, /class\/ViewModel\/function/);
     assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
     assert.doesNotMatch(reviewSkill, /Boundary & Type System Discipline:/);
@@ -413,6 +417,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     const mockingDoc = readInstalled("skills/sf-test/mocking.md");
     assert.match(testSkill, /The repo overrides:/);
     assert.match(testSkill, /without copying the whole repository/);
+    assert.doesNotMatch(testSkill, /pure UI layout, build config, device\/bridge-only surface/);
+    assert.match(testSkill, /applicable unit, UI, or snapshot test suite, only when genuinely no practical test seam exists/);
     assert.doesNotMatch(testSkill, /ViewModel/);
     assert.doesNotMatch(testSkill, /Refactor Only While GREEN/);
     assert.match(mockingDoc, /The repo overrides:/);
@@ -423,6 +429,15 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     for (const rel of ["agents/spec-superflow.agent.md", "skills/spec-superflow/SKILL.md"]) {
       const superflow = readInstalled(rel);
       assert.match(superflow, /No skip-with-reason escape on delegation/, rel);
+      assert.doesNotMatch(superflow, /skipping heavy two-shape/, rel);
+      assert.doesNotMatch(superflow, /skipping areas already settled in `recall-session`/, rel);
+      assert.match(superflow, /using `recall-session` as pointers to verify against live `HEAD` files/, rel);
+      assert.doesNotMatch(superflow, /client interactions/, rel);
+      assert.match(superflow, /when client runtime changes are affected/, rel);
+      assert.match(superflow, /For client runtime changes, exercise the affected flow/, rel);
+      assert.match(superflow, /passing any user-confirmed `sf-clarify` decisions in the Spec reviewer's kickoff brief/, rel);
+      assert.match(superflow, /Environment variables explicitly required by repository documentation or `sf-memory`/, rel);
+      assert.match(superflow, /Check presence without printing secrets; never put credentials on the command line or change machine settings\./, rel);
       assert.doesNotMatch(superflow, /<20`-line single-file/, rel);
       assert.match(superflow, /Reporting pre-existing base debt in one line never waives a blocked verification check or an unreachable target screen\/flow in the running app\./, rel);
       assert.match(superflow, /upstream screen or local environment\/config error that blocks reaching the target flow is `Inconclusive` and blocks `git commit`/i, rel);
