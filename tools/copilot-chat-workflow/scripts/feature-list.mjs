@@ -26,6 +26,7 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 import { computeWorkspaceRunRoot, getRecordedBaseBranch } from "./jira-fetch.mjs";
 import { ensureWorkflowAuthorization } from "./auth-guard.mjs";
+import { isTestFile } from "./file-classify.mjs";
 
 function getGitTop(repoDir) {
   try {
@@ -141,6 +142,145 @@ export function computeThreeDotPatchFingerprint(repoDir, base = "", { committedO
     .digest("hex");
 }
 
+const DETECT_SKIP_DIRS = new Set([
+  ".git",
+  ".audit",
+  ".agents",
+  ".gradle",
+  ".kotlin",
+  ".idea",
+  "node_modules",
+  "build",
+  "dist",
+  "target",
+  "out",
+  "Pods",
+  "DerivedData",
+  "oh_modules",
+]);
+
+const BUILD_MANIFEST_NAMES = new Set([
+  "settings.gradle",
+  "settings.gradle.kts",
+  "build.gradle",
+  "build.gradle.kts",
+  "pom.xml",
+  "package.json",
+  "Cargo.toml",
+  "go.mod",
+  "pyproject.toml",
+  "Package.swift",
+  "Podfile",
+  "hvigorfile.ts",
+  "hvigorfile.js",
+  "Makefile",
+  "CMakeLists.txt",
+]);
+
+const PURE_DOC_FILE_RE = /\.(?:md|mdx|txt|rst|adoc|drawio|png|jpg|jpeg|svg|gif|pdf)$/i;
+
+export function detectMobileClientRepo(gitTop) {
+  let found = false;
+  const walk = (dir, depth) => {
+    if (found || depth > 3) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (found) return;
+      const name = ent.name;
+      if (
+        name === "AndroidManifest.xml" ||
+        name === "hvigorfile.ts" ||
+        name === "hvigorfile.js" ||
+        name === "module.json5" ||
+        name.endsWith(".xcodeproj") ||
+        name.endsWith(".xcworkspace")
+      ) {
+        found = true;
+        return;
+      }
+      if (ent.isDirectory() && !DETECT_SKIP_DIRS.has(name)) {
+        walk(path.join(dir, name), depth + 1);
+      }
+    }
+  };
+  walk(gitTop, 0);
+  return found;
+}
+
+export function detectProjectBuildManifest(gitTop) {
+  let found = false;
+  const walk = (dir, depth) => {
+    if (found || depth > 1) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (found) return;
+      const name = ent.name;
+      if (BUILD_MANIFEST_NAMES.has(name) || name.endsWith(".xcodeproj") || name.endsWith(".xcworkspace")) {
+        found = true;
+        return;
+      }
+      if (ent.isDirectory() && !DETECT_SKIP_DIRS.has(name)) {
+        walk(path.join(dir, name), depth + 1);
+      }
+    }
+  };
+  walk(gitTop, 0);
+  return found;
+}
+
+export function inspectChangedFilesAgainstBase(gitTop, base = "", { committedOnly = false } = {}) {
+  const baseSha = resolveBaseSha(gitTop, base);
+  const diffRange = committedOnly ? `${baseSha}..HEAD` : baseSha;
+  const files = new Set();
+  try {
+    const tracked = execSync(`git diff --name-only ${diffRange} --`, {
+      cwd: gitTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    for (const f of tracked) files.add(f);
+  } catch {}
+  if (!committedOnly) {
+    try {
+      const untracked = execSync("git ls-files --others --exclude-standard", {
+        cwd: gitTop,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+        .split(/\r?\n/)
+        .filter((f) => f && !/^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//.test(f));
+      for (const f of untracked) files.add(f);
+    } catch {}
+  }
+  const fileList = [...files].sort();
+  const hasCodeOrTestChanges = fileList.some((f) => !PURE_DOC_FILE_RE.test(f));
+  const hasProductionRuntimeChanges = fileList.some((f) => !PURE_DOC_FILE_RE.test(f) && !isTestFile(f));
+  return { files: fileList, hasCodeOrTestChanges, hasProductionRuntimeChanges };
+}
+
+export function isEvidenceFresh(evidenceObj, validFingerprintsSet) {
+  if (!evidenceObj || evidenceObj.ok !== true || !(validFingerprintsSet instanceof Set)) return false;
+  const recorded = [
+    evidenceObj.diffFingerprint,
+    evidenceObj.threeDotPatchFingerprint,
+    evidenceObj.committedDiffFingerprint,
+    evidenceObj.committedThreeDotFingerprint,
+  ].filter(Boolean);
+  return recorded.some((fp) => validFingerprintsSet.has(fp));
+}
+
 function normalizeItemSource(rawSource, idx, { defaultSource } = {}) {
   const s = rawSource === undefined || rawSource === null ? "" : String(rawSource).trim().toLowerCase();
   if (!s) return defaultSource;
@@ -199,6 +339,8 @@ export function resolveFeatureListPaths(repoDir, explicitIssueKey = "") {
     signoffPath: path.join(issueDir, "review_signoff.json"),
     specSignoffPath: path.join(issueDir, "review_signoff.spec.json"),
     standardsSignoffPath: path.join(issueDir, "review_signoff.standards.json"),
+    runtimeE2eEvidencePath: path.join(issueDir, "runtime_e2e_evidence.json"),
+    buildTestEvidencePath: path.join(issueDir, "build_test_evidence.json"),
   };
 }
 
@@ -345,7 +487,14 @@ export function initFeatureList({
 /**
  * Flips `"passes": true` for 1-based `--index` (e.g. `1`, `2`, or `"1,2"`) without touching immutable fields.
  */
-export function markFeaturePassed({ repo = process.cwd(), issueKey = "", indices = [] }) {
+export function markFeaturePassed({
+  repo = process.cwd(),
+  issueKey = "",
+  indices = [],
+  enforceRuntimeGate = false,
+  base = "",
+  allowDirty = false,
+}) {
   const paths = resolveFeatureListPaths(repo, issueKey);
   if (!fs.existsSync(paths.listPath)) {
     throw new Error(`No feature_list.json found at ${paths.listPath}`);
@@ -355,11 +504,43 @@ export function markFeaturePassed({ repo = process.cwd(), issueKey = "", indices
     throw new Error(`Invalid feature_list.json format at ${paths.listPath}`);
   }
 
+  const parsedIndices = [];
   for (const idx1 of indices) {
     const n = Number(idx1);
     if (!Number.isInteger(n) || n < 1 || n > list.length) {
       throw new Error(`Invalid 1-based item index '${idx1}' (valid range: 1..${list.length})`);
     }
+    parsedIndices.push(n);
+  }
+
+  if (enforceRuntimeGate && parsedIndices.some((n) => list[n - 1]?.source === "ai-e2e")) {
+    let e2eEv = null;
+    if (fs.existsSync(paths.runtimeE2eEvidencePath)) {
+      try {
+        e2eEv = JSON.parse(fs.readFileSync(paths.runtimeE2eEvidencePath, "utf8"));
+      } catch {}
+    }
+    if (!e2eEv || e2eEv.ok !== true) {
+      throw new Error(
+        "[CLIENT_RUNTIME_E2E_NOT_RUN] Missing runtime_e2e_evidence.json. Run real device/emulator E2E verification via 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo .' before marking an 'ai-e2e' item passed."
+      );
+    }
+    const validFpSet = new Set([
+      computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false }),
+      computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: false }),
+    ]);
+    if (allowDirty) {
+      validFpSet.add(computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true }));
+      validFpSet.add(computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true }));
+    }
+    if (!isEvidenceFresh(e2eEv, validFpSet)) {
+      throw new Error(
+        "[CLIENT_RUNTIME_E2E_STALE_DIFF] Source files changed after runtime_e2e_evidence.json was recorded. Re-run 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo .' on the current code before marking --mode=pass."
+      );
+    }
+  }
+
+  for (const n of parsedIndices) {
     list[n - 1].passes = true;
   }
 
@@ -387,6 +568,7 @@ export function recordReviewVerdict({
   summary = "",
   base = "",
   committedOnly = false,
+  enforceSubstantiveSummary = false,
 }) {
   const role = String(reviewer || "").toLowerCase().trim();
   if (role !== "spec" && role !== "standards") {
@@ -395,6 +577,16 @@ export function recordReviewVerdict({
   let normVerdict = String(verdict || "").toUpperCase().trim();
   if (normVerdict !== "PASS" && normVerdict !== "FAIL") {
     throw new Error(`recordReviewVerdict requires verdict="PASS"|"FAIL" (got '${verdict}')`);
+  }
+  const cleanSummary = String(summary || "").trim();
+  if (
+    enforceSubstantiveSummary &&
+    normVerdict === "PASS" &&
+    (cleanSummary.length < 15 || /^(?:lgtm|ok|pass|passed|looks good|all good|clean|verified)[.!]*$/i.test(cleanSummary))
+  ) {
+    throw new Error(
+      "[REVIEW_SUMMARY_TOO_SHALLOW] A PASS review verdict requires a substantive --summary (>= 15 chars, not a trivial rubber-stamp)."
+    );
   }
 
   const paths = resolveFeatureListPaths(repo, issueKey);
@@ -591,6 +783,7 @@ export function verifyFeatureList({
   skipSignoffCheck = false,
   base = "",
   allowDirty = false,
+  enforceCliGates = false,
 } = {}) {
   const paths = resolveFeatureListPaths(repo, issueKey);
   const hasList = fs.existsSync(paths.lockPath) || fs.existsSync(paths.listPath);
@@ -625,6 +818,7 @@ export function verifyFeatureList({
   const violations = [];
   let itemsCount = 0;
   let passedCount = 0;
+  let hasAiE2eItem = false;
 
   if (hasList) {
     if (!fs.existsSync(paths.listPath)) {
@@ -676,6 +870,7 @@ export function verifyFeatureList({
 
     for (let i = 0; i < currentList.length; i++) {
       const item = currentList[i];
+      if (item && item.source === "ai-e2e") hasAiE2eItem = true;
       if (item && item.passes === true) {
         passedCount++;
       } else {
@@ -827,6 +1022,58 @@ export function verifyFeatureList({
         }
       }
     }
+
+    // Enforce Client Runtime E2E & Build/Test Freshness Hard Gates
+    const gateWorkFp = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false });
+    const gateWork3Fp = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: false });
+    const validEvidenceFpSet = new Set([gateWorkFp, gateWork3Fp]);
+    if (allowDirty) {
+      validEvidenceFpSet.add(computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true }));
+      validEvidenceFpSet.add(computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true }));
+    }
+    const changedInfo = enforceCliGates
+      ? inspectChangedFilesAgainstBase(paths.gitTop, base, { committedOnly: Boolean(allowDirty) })
+      : { files: [], hasCodeOrTestChanges: false, hasProductionRuntimeChanges: false };
+
+    const requireRuntimeE2e =
+      hasAiE2eItem || (enforceCliGates && detectMobileClientRepo(paths.gitTop) && changedInfo.hasProductionRuntimeChanges);
+    if (requireRuntimeE2e) {
+      let e2eEv = null;
+      if (fs.existsSync(paths.runtimeE2eEvidencePath)) {
+        try {
+          e2eEv = JSON.parse(fs.readFileSync(paths.runtimeE2eEvidencePath, "utf8"));
+        } catch {}
+      }
+      if (!e2eEv || e2eEv.ok !== true) {
+        violations.push(
+          "[CLIENT_RUNTIME_E2E_NOT_RUN] Missing runtime_e2e_evidence.json. Run real device/emulator E2E verification via 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo .' before marking complete or opening a PR."
+        );
+      } else if (!isEvidenceFresh(e2eEv, validEvidenceFpSet)) {
+        violations.push(
+          "[CLIENT_RUNTIME_E2E_STALE_DIFF] Source files changed after runtime_e2e_evidence.json was recorded. Re-run 'verify-gate.mjs --kind runtime-e2e' on the current code."
+        );
+      }
+    }
+
+    const requireBuildTest =
+      enforceCliGates && detectProjectBuildManifest(paths.gitTop) && changedInfo.hasCodeOrTestChanges;
+    if (requireBuildTest) {
+      let btEv = null;
+      if (fs.existsSync(paths.buildTestEvidencePath)) {
+        try {
+          btEv = JSON.parse(fs.readFileSync(paths.buildTestEvidencePath, "utf8"));
+        } catch {}
+      }
+      if (!btEv || btEv.ok !== true) {
+        violations.push(
+          "[BUILD_TEST_NOT_RUN] Missing build_test_evidence.json. Execute the repository build and test suite via 'node .audit/.runtime/scripts/verify-gate.mjs --kind build-test --repo . -- <build/test command>' on the current code before opening a PR."
+        );
+      } else if (!isEvidenceFresh(btEv, validEvidenceFpSet)) {
+        violations.push(
+          "[BUILD_TEST_STALE_DIFF] Code or tests changed after build_test_evidence.json was recorded. Re-run 'verify-gate.mjs --kind build-test' on the current code."
+        );
+      }
+    }
   }
 
   return {
@@ -940,28 +1187,46 @@ if (isDirectCliRun(import.meta.url)) {
       }
     }
   } else if (args.mode === "pass") {
-    const indices = String(args.index || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const res = markFeaturePassed({ repo: args.repo, issueKey: args.issue, indices });
-    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    try {
+      const indices = String(args.index || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = markFeaturePassed({
+        repo: args.repo,
+        issueKey: args.issue,
+        indices,
+        enforceRuntimeGate: true,
+        base: args.base,
+        allowDirty: args.allowDirty || args.committedOnly,
+      });
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } catch (err) {
+      process.stderr.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);
+      process.exitCode = 1;
+    }
   } else if (args.mode === "review") {
-    const failedIndices = String(args.failedIndices || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const res = recordReviewVerdict({
-      repo: args.repo,
-      issueKey: args.issue,
-      reviewer: args.reviewer,
-      verdict: args.verdict,
-      failedIndices,
-      summary: args.summary,
-      base: args.base,
-      committedOnly: args.committedOnly,
-    });
-    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    try {
+      const failedIndices = String(args.failedIndices || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = recordReviewVerdict({
+        repo: args.repo,
+        issueKey: args.issue,
+        reviewer: args.reviewer,
+        verdict: args.verdict,
+        failedIndices,
+        summary: args.summary,
+        base: args.base,
+        committedOnly: args.committedOnly,
+        enforceSubstantiveSummary: true,
+      });
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } catch (err) {
+      process.stderr.write(`${JSON.stringify({ ok: false, error: err.message }, null, 2)}\n`);
+      process.exitCode = 1;
+    }
   } else if (args.mode === "figma-review") {
     try {
       const res = recordFigmaReviewVerdict({
@@ -1013,6 +1278,31 @@ if (isDirectCliRun(import.meta.url)) {
           : null,
       };
     });
+    const showFpSet = new Set([
+      computeRepoDiffFingerprint(paths.gitTop, args.base, { committedOnly: false }),
+      computeThreeDotPatchFingerprint(paths.gitTop, args.base, { committedOnly: false }),
+      computeRepoDiffFingerprint(paths.gitTop, args.base, { committedOnly: true }),
+      computeThreeDotPatchFingerprint(paths.gitTop, args.base, { committedOnly: true }),
+    ]);
+    const e2eEv = readJsonIfExists(paths.runtimeE2eEvidencePath);
+    const btEv = readJsonIfExists(paths.buildTestEvidencePath);
+    const runtimeE2eGate = {
+      evidencePath: paths.runtimeE2eEvidencePath,
+      exists: Boolean(e2eEv),
+      ok: Boolean(e2eEv?.ok),
+      fresh: isEvidenceFresh(e2eEv, showFpSet),
+      platform: e2eEv?.platform || null,
+      commands: e2eEv?.commands || [],
+      verifiedAt: e2eEv?.verifiedAt || null,
+    };
+    const buildTestGate = {
+      evidencePath: paths.buildTestEvidencePath,
+      exists: Boolean(btEv),
+      ok: Boolean(btEv?.ok),
+      fresh: isEvidenceFresh(btEv, showFpSet),
+      commands: btEv?.commands || [],
+      verifiedAt: btEv?.verifiedAt || null,
+    };
     process.stdout.write(
       `${JSON.stringify(
         {
@@ -1026,6 +1316,8 @@ if (isDirectCliRun(import.meta.url)) {
           featureList: readJsonIfExists(paths.listPath),
           reviewSignoff: readJsonIfExists(paths.signoffPath),
           figmaGates,
+          runtimeE2eGate,
+          buildTestGate,
         },
         null,
         2
@@ -1038,6 +1330,7 @@ if (isDirectCliRun(import.meta.url)) {
       requireReviewSignoff: args.requireReview,
       base: args.base,
       allowDirty: args.allowDirty || args.committedOnly,
+      enforceCliGates: Boolean(args.requireReview),
     });
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     process.exitCode = res.ok ? 0 : 1;

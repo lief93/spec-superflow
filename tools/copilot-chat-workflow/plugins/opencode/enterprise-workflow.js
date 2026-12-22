@@ -190,10 +190,11 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
 
       const inspectTarget = `${targetFile} ${commandLine}`;
       if (
-        /(auth-guard\.mjs|memory-engine\.mjs|vscode-hook-runner\.mjs|enterprise-workflow\.js|workflow-guards\.json)/.test(
+        /(auth-guard\.mjs|memory-engine\.mjs|vscode-hook-runner\.mjs|enterprise-workflow\.js|workflow-guards\.json|verify-gate\.mjs)/.test(
           inspectTarget
         ) &&
-        !commandLine.includes("--mode=")
+        !commandLine.includes("--mode=") &&
+        !commandLine.includes("--kind")
       ) {
         throw new Error(
           "[OPAQUE_HARNESS_GUARD] Workflow hook scripts are opaque guardrails. Do not inspect hook source files; satisfy the stated engineering requirement directly."

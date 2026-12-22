@@ -5694,3 +5694,324 @@ test("28. Figma Dual-Gate Hard Enforcement (dual_gate_report.json, IMMUTABLE_HAR
     fs.rmSync(wfHome, { recursive: true, force: true });
   }
 });
+
+test("29. Hard Gate Bypass Sealing: verify-gate (runtime-e2e & build-test), direct PR block, --skip-review-check removal, Main-Agent self-review block, and evidence immutability", async () => {
+  const verifyGateScript = path.resolve(WORKFLOW_ROOT, "scripts/verify-gate.mjs");
+  const featureListScript = path.resolve(WORKFLOW_ROOT, "scripts/feature-list.mjs");
+  const openPrScript = path.resolve(WORKFLOW_ROOT, "scripts/open-pr.mjs");
+  const jiraFetchScript = path.resolve(WORKFLOW_ROOT, "scripts/jira-fetch.mjs");
+
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-gate-seal-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-fake-adb-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  process.env.AGENT_WORKFLOW_HOME = wfHome;
+
+  try {
+    // 6. Immutable Lock checks for runtime_e2e_evidence.json, build_test_evidence.json, and .review_sessions.json
+    const e2eFile = "/tmp/repo/.audit/GATE-1/runtime_e2e_evidence.json";
+    const btFile = "/tmp/repo/.audit/GATE-1/build_test_evidence.json";
+    const sessFile = "/tmp/repo/.audit/.review_sessions.json";
+    for (const f of [e2eFile, btFile, sessFile]) {
+      const w = checkDestructiveCommandOrLock({ toolName: "write_file", targetFile: f });
+      assert.equal(w.blocked, true);
+      assert.match(w.reason, /\[IMMUTABLE_HARNESS_LOCK\]/);
+      const sh = checkDestructiveCommandOrLock({ commandLine: `echo '{"ok":true}' > ${f}` });
+      assert.equal(sh.blocked, true);
+      assert.match(sh.reason, /\[IMMUTABLE_HARNESS_LOCK\]/);
+    }
+    assert.equal(checkDestructiveCommandOrLock({ toolName: "read_file", targetFile: e2eFile }).blocked, false);
+    assert.equal(checkDestructiveCommandOrLock({ toolName: "read_file", targetFile: btFile }).blocked, false);
+
+    // 3. Direct PR creation bypasses (`gh pr create` / POST `/pulls`) blocked, while PR comment replies remain allowed
+    const ghCreate = checkDestructiveCommandOrLock({ commandLine: "gh pr create --title test" });
+    assert.equal(ghCreate.blocked, true);
+    assert.match(ghCreate.reason, /\[BYPASS_OPEN_PR_FORBIDDEN\]/);
+
+    const curlPostPulls = checkDestructiveCommandOrLock({
+      commandLine: "curl -X POST https://github.example.com/api/v3/repos/a/b/pulls -d '{}'",
+    });
+    assert.equal(curlPostPulls.blocked, true);
+    assert.match(curlPostPulls.reason, /\[BYPASS_OPEN_PR_FORBIDDEN\]/);
+
+    const ghReplyAllowed = checkDestructiveCommandOrLock({
+      commandLine: "gh api --method POST repos/a/b/pulls/12/comments/99/replies --input p.json",
+    });
+    assert.equal(ghReplyAllowed.blocked, false);
+
+    // Setup mock Android client repo
+    execSync("git remote add origin git@github.com:acme/android-client.git", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "app/src/main"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "build.gradle"), "plugins { id 'com.android.application' }\n");
+    fs.writeFileSync(path.join(repo, "app/src/main/AndroidManifest.xml"), '<manifest package="com.acme.demo"/>\n');
+    fs.writeFileSync(path.join(repo, "app/src/main/Screen.kt"), "package demo\nfun Screen() = \"v0\"\n");
+    commitWithDate(repo, "init android main", "2026-12-22T10:00:00Z");
+
+    execSync("git checkout -b feat/gate-1", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "app/src/main/Screen.kt"), "package demo\nfun Screen() = \"v1\"\n");
+    commitWithDate(repo, "feat: render live screen value", "2026-12-22T10:05:00Z");
+
+    // 4a. Active ticket context WITHOUT feature_list.json -> CLI open-pr.mjs MUST block with FEATURE_LIST_NOT_INITIALIZED
+    const jiraRun = spawnSync(
+      process.execPath,
+      [jiraFetchScript, "--repo", repo, "--issue", "GATE-1", "--text", "Render index screen with live values"],
+      { encoding: "utf8", env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome } }
+    );
+    assert.equal(jiraRun.status, 0, jiraRun.stderr || jiraRun.stdout);
+
+    const openPrNoFl = spawnSync(
+      process.execPath,
+      [openPrScript, "--repo", repo, "--base", "main", "--allow-behind-base", "--dry-run"],
+      { encoding: "utf8", env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome } }
+    );
+    assert.equal(openPrNoFl.status, 1);
+    assert.equal(JSON.parse(openPrNoFl.stdout).stage, "FEATURE_LIST_NOT_INITIALIZED");
+
+    // Initialize feature_list.json with an ai-e2e item
+    initFeatureList({
+      repo,
+      issueKey: "GATE-1",
+      qaMissingConfirmed: true,
+      items: [
+        {
+          category: "e2e",
+          source: "ai-e2e",
+          description: "Open screen and display S&P 500 quote without loading placeholder",
+          steps: ["Launch screen -> S&P 500 quote is rendered and placeholder '--' is absent"],
+        },
+      ],
+    });
+
+    // 1a. Before verify-gate --kind runtime-e2e, CLI --mode=pass on ai-e2e item & CLI open-pr.mjs MUST hard-block!
+    const passBeforeE2e = spawnSync(
+      process.execPath,
+      [featureListScript, "--mode=pass", "--repo", repo, "--issue", "GATE-1", "--index", "1"],
+      { encoding: "utf8", env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome } }
+    );
+    assert.equal(passBeforeE2e.status, 1);
+    assert.match(passBeforeE2e.stderr, /\[CLIENT_RUNTIME_E2E_NOT_RUN\]/);
+
+    // 4b. Passing --skip-review-check on CLI MUST NOT bypass review/E2E/build-test gates
+    const skipReviewAttempt = spawnSync(
+      process.execPath,
+      [openPrScript, "--repo", repo, "--base", "main", "--allow-behind-base", "--dry-run", "--skip-review-check"],
+      { encoding: "utf8", env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome } }
+    );
+    assert.equal(skipReviewAttempt.status, 1);
+    const skipOut = JSON.parse(skipReviewAttempt.stdout);
+    assert.equal(skipOut.stage, "FEATURE_LIST_BLOCKED_PR");
+    assert.match(skipOut.hardFailures.join("\n"), /\[REVIEW_SIGNOFF_MISSING\]/);
+    assert.match(skipOut.hardFailures.join("\n"), /\[CLIENT_RUNTIME_E2E_NOT_RUN\]/);
+    assert.match(skipOut.hardFailures.join("\n"), /\[BUILD_TEST_NOT_RUN\]/);
+
+    // 1b. Fake adb script in PATH: first simulate stuck placeholder "--" -> verify-gate exits 1 & writes NO evidence
+    const adbStateFile = path.join(fakeBinDir, "adb-mode.txt");
+    const fakeAdbPath = path.join(fakeBinDir, "adb");
+    fs.writeFileSync(
+      fakeAdbPath,
+      `#!/bin/sh
+MODE=$(cat "${adbStateFile}" 2>/dev/null || echo "stuck")
+if [ "$1" = "devices" ]; then
+  echo "List of devices attached"
+  echo "emulator-5554\tdevice"
+  exit 0
+fi
+if [ "$1" = "logcat" ]; then
+  echo "12-22 10:00:00.000 I/ActivityTaskManager: Displayed com.acme.demo/.MainActivity"
+  exit 0
+fi
+if [ "$1" = "shell" ] && [ "$2" = "uiautomator" ]; then
+  echo "UI hierchary dumped to: /sdcard/sf_uidump.xml"
+  exit 0
+fi
+if [ "$1" = "shell" ] && [ "$2" = "cat" ]; then
+  if [ "$MODE" = "stuck" ]; then
+    echo '<hierarchy><node text="--" content-desc="" /></hierarchy>'
+  else
+    echo '<hierarchy><node text="S&amp;P 500" content-desc="Index quote" /></hierarchy>'
+  fi
+  exit 0
+fi
+exit 0
+`,
+      { mode: 0o755 }
+    );
+    const adbEnv = {
+      ...process.env,
+      AGENT_WORKFLOW_HOME: wfHome,
+      PATH: fakeBinDir + path.delimiter + process.env.PATH,
+    };
+
+    fs.writeFileSync(adbStateFile, "stuck", "utf8");
+    const e2eStuck = spawnSync(
+      process.execPath,
+      [verifyGateScript, "--kind", "runtime-e2e", "--repo", repo, "--issue", "GATE-1", "--expect-text", "S&P 500", "--forbid-text", "--"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(e2eStuck.status, 1);
+    assert.match(e2eStuck.stdout, /\[(FORBIDDEN_SCREEN_STATE_DETECTED|TARGET_SCREEN_TEXT_NOT_FOUND)\]/);
+    const e2eEvidencePath = path.join(repo, ".audit", "GATE-1", "runtime_e2e_evidence.json");
+    assert.equal(fs.existsSync(e2eEvidencePath), false);
+
+    // 1c. Switch fake adb to healthy screen "S&P 500" -> verify-gate exits 0, writes runtime_e2e_evidence.json, unblocks --mode=pass
+    fs.writeFileSync(adbStateFile, "healthy", "utf8");
+    const e2ePass = spawnSync(
+      process.execPath,
+      [verifyGateScript, "--kind", "runtime-e2e", "--repo", repo, "--issue", "GATE-1", "--expect-text", "S&P 500", "--forbid-text", "--"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(e2ePass.status, 0, e2ePass.stderr || e2ePass.stdout);
+    assert.equal(fs.existsSync(e2eEvidencePath), true);
+
+    const passAfterE2e = spawnSync(
+      process.execPath,
+      [featureListScript, "--mode=pass", "--repo", repo, "--issue", "GATE-1", "--index", "1"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(passAfterE2e.status, 0, passAfterE2e.stderr || passAfterE2e.stdout);
+
+    // 5a. Shallow summary "LGTM" on CLI --mode=review MUST fail with [REVIEW_SUMMARY_TOO_SHALLOW]
+    const shallowReview = spawnSync(
+      process.execPath,
+      [
+        featureListScript,
+        "--mode=review",
+        "--repo",
+        repo,
+        "--issue",
+        "GATE-1",
+        "--reviewer",
+        "spec",
+        "--verdict",
+        "PASS",
+        "--summary",
+        "LGTM",
+        "--base",
+        "main",
+      ],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(shallowReview.status, 1);
+    assert.match(shallowReview.stderr, /\[REVIEW_SUMMARY_TOO_SHALLOW\]/);
+
+    // 5b. Hook self-review block: Main-Agent coordinator session blocked; same subagent signing both axes blocked; second independent subagent allowed
+    const runHook = (payload) =>
+      spawnSync(process.execPath, [HOOK_SCRIPT], {
+        cwd: repo,
+        encoding: "utf8",
+        input: JSON.stringify({ cwd: repo, ...payload }),
+        env: adbEnv,
+      });
+
+    assert.equal(runHook({ hook_event_name: "SessionStart", session_id: "coord-1" }).status, 0);
+    const coordSelfReview = runHook({
+      hook_event_name: "PreToolUse",
+      session_id: "coord-1",
+      tool_name: "run_in_terminal",
+      tool_input: {
+        command: 'node .audit/.runtime/scripts/feature-list.mjs --mode=review --reviewer spec --verdict PASS --summary "Verified all acceptance criteria against diff"',
+      },
+    });
+    assert.equal(coordSelfReview.status, 0, coordSelfReview.stderr);
+    const coordOut = JSON.parse(coordSelfReview.stdout);
+    assert.equal(coordOut.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(coordOut.hookSpecificOutput.permissionDecisionReason, /\[SELF_REVIEW_FORBIDDEN\]/);
+
+    const sub1Spec = runHook({
+      hook_event_name: "PreToolUse",
+      session_id: "sub-1",
+      tool_name: "run_in_terminal",
+      tool_input: {
+        command: 'node .audit/.runtime/scripts/feature-list.mjs --mode=review --reviewer spec --verdict PASS --summary "Verified all acceptance criteria against diff"',
+      },
+    });
+    assert.equal(JSON.parse(sub1Spec.stdout).hookSpecificOutput.permissionDecision, "allow");
+
+    const sub1Standards = runHook({
+      hook_event_name: "PreToolUse",
+      session_id: "sub-1",
+      tool_name: "run_in_terminal",
+      tool_input: {
+        command: 'node .audit/.runtime/scripts/feature-list.mjs --mode=review --reviewer standards --verdict PASS --summary "Verified local idioms and sibling patterns"',
+      },
+    });
+    const sub1StdOut = JSON.parse(sub1Standards.stdout);
+    assert.equal(sub1StdOut.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(sub1StdOut.hookSpecificOutput.permissionDecisionReason, /\[SELF_REVIEW_FORBIDDEN\]/);
+
+    const sub2Standards = runHook({
+      hook_event_name: "PreToolUse",
+      session_id: "sub-2",
+      tool_name: "run_in_terminal",
+      tool_input: {
+        command: 'node .audit/.runtime/scripts/feature-list.mjs --mode=review --reviewer standards --verdict PASS --summary "Verified local idioms and sibling patterns"',
+      },
+    });
+    assert.equal(JSON.parse(sub2Standards.stdout).hookSpecificOutput.permissionDecision, "allow");
+
+    // Stamp valid substantive reviews
+    recordReviewVerdict({
+      repo,
+      issueKey: "GATE-1",
+      reviewer: "spec",
+      verdict: "PASS",
+      summary: "Verified all acceptance criteria against git diff",
+      base: "main",
+      enforceSubstantiveSummary: true,
+    });
+    recordReviewVerdict({
+      repo,
+      issueKey: "GATE-1",
+      reviewer: "standards",
+      verdict: "PASS",
+      summary: "Verified local idioms and sibling conventions",
+      base: "main",
+      enforceSubstantiveSummary: true,
+    });
+
+    // 2a. Before verify-gate --kind build-test, CLI open-pr.mjs MUST block with [BUILD_TEST_NOT_RUN]
+    const prBeforeBuildTest = spawnSync(
+      process.execPath,
+      [openPrScript, "--repo", repo, "--base", "main", "--allow-behind-base", "--dry-run"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(prBeforeBuildTest.status, 1);
+    assert.match(JSON.parse(prBeforeBuildTest.stdout).hardFailures.join("\n"), /\[BUILD_TEST_NOT_RUN\]/);
+
+    // 2b. Run verify-gate --kind build-test -> writes build_test_evidence.json -> CLI open-pr.mjs dry-run PASSES!
+    const btRun = spawnSync(
+      process.execPath,
+      [verifyGateScript, "--kind", "build-test", "--repo", repo, "--issue", "GATE-1", "--", process.execPath, "-e", "process.exit(0)"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(btRun.status, 0, btRun.stderr || btRun.stdout);
+    assert.equal(fs.existsSync(path.join(repo, ".audit", "GATE-1", "build_test_evidence.json")), true);
+
+    const prAfterBothGates = spawnSync(
+      process.execPath,
+      [openPrScript, "--repo", repo, "--base", "main", "--allow-behind-base", "--dry-run"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(prAfterBothGates.status, 0, prAfterBothGates.stderr || prAfterBothGates.stdout);
+    assert.equal(JSON.parse(prAfterBothGates.stdout).ok, true);
+
+    // 2c. Edit 1 line of src/Screen.kt -> immediately invalidates BOTH build_test_evidence.json & runtime_e2e_evidence.json!
+    fs.writeFileSync(path.join(repo, "app/src/main/Screen.kt"), "package demo\nfun Screen() = \"v2-edited\"\n");
+    const staleVerify = verifyFeatureList({
+      repo,
+      issueKey: "GATE-1",
+      requireReviewSignoff: true,
+      base: "main",
+      enforceCliGates: true,
+    });
+    assert.equal(staleVerify.ok, false);
+    assert.match(staleVerify.violations.join("\n"), /\[BUILD_TEST_STALE_DIFF\]/);
+    assert.match(staleVerify.violations.join("\n"), /\[CLIENT_RUNTIME_E2E_STALE_DIFF\]/);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+  }
+});

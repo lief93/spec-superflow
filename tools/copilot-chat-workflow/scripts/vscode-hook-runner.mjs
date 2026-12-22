@@ -45,6 +45,37 @@ import {
   cancelPendingNotification,
 } from "./notify-hook.mjs";
 import { ensureWorkflowAuthorization } from "./auth-guard.mjs";
+import { resolveFeatureListPaths, computeRepoDiffFingerprint } from "./feature-list.mjs";
+
+function readWriteReviewSessions(gitTop, mutator = null) {
+  try {
+    const { runRoot } = resolveFeatureListPaths(gitTop);
+    const sessionsPath = path.join(runRoot, ".review_sessions.json");
+    let data = { coordinatorSessions: [], subagentSpawnCount: 0, lastSubagentAt: null, axisSigners: {} };
+    if (fs.existsSync(sessionsPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(sessionsPath, "utf8"));
+        if (parsed && typeof parsed === "object") {
+          data = {
+            coordinatorSessions: Array.isArray(parsed.coordinatorSessions) ? parsed.coordinatorSessions : [],
+            subagentSpawnCount: Number(parsed.subagentSpawnCount || 0),
+            lastSubagentAt: parsed.lastSubagentAt || null,
+            axisSigners: parsed.axisSigners && typeof parsed.axisSigners === "object" ? parsed.axisSigners : {},
+          };
+        }
+      } catch {}
+    }
+    if (typeof mutator === "function") {
+      const next = mutator(data) || data;
+      fs.mkdirSync(runRoot, { recursive: true });
+      fs.writeFileSync(sessionsPath, JSON.stringify(next, null, 2) + "\n", "utf8");
+      return next;
+    }
+    return data;
+  } catch {
+    return { coordinatorSessions: [], subagentSpawnCount: 0, lastSubagentAt: null, axisSigners: {} };
+  }
+}
 
 const BUILD_CACHE_PATH_RE =
   /^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|out|coverage|DerivedData|Pods|oh_modules)\/|\/(build|node_modules|oh_modules)\//;
@@ -876,6 +907,20 @@ async function handleVsCodeHook() {
       });
       return;
     }
+    if (canonical === "SessionStart" && sessionId) {
+      readWriteReviewSessions(gitTop, (data) => {
+        if (!data.coordinatorSessions.includes(sessionId)) {
+          data.coordinatorSessions.push(sessionId);
+        }
+        return data;
+      });
+    } else if (canonical === "SubagentStart") {
+      readWriteReviewSessions(gitTop, (data) => {
+        data.subagentSpawnCount = Number(data.subagentSpawnCount || 0) + 1;
+        data.lastSubagentAt = new Date().toISOString();
+        return data;
+      });
+    }
     const mem = recallSession({ repo: gitTop });
     await writeOutAndSetExit({
       hookSpecificOutput: {
@@ -972,6 +1017,54 @@ async function handleVsCodeHook() {
         },
       });
       return;
+    }
+
+    if (
+      /terminal|bash|shell|command/i.test(toolName) &&
+      commandLine &&
+      /feature-list\.mjs/.test(commandLine) &&
+      /--mode(?:=|\s+)review\b/.test(commandLine)
+    ) {
+      const reviewerAxis = (
+        commandLine.match(/--reviewer(?:\s*=|\s+)["']?(spec|standards)\b/i)?.[1] || ""
+      ).toLowerCase();
+      const sessions = readWriteReviewSessions(gitTop);
+      if (sessionId && sessions.coordinatorSessions.includes(sessionId)) {
+        await writeOutAndSetExit({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason:
+              "[SELF_REVIEW_FORBIDDEN] The Main Agent (Coordinator) cannot execute 'feature-list.mjs --mode=review' itself. Spawn two independent parallel read-only reviewer subagents ('spec' and 'standards') to audit and sign.",
+          },
+        });
+        return;
+      }
+      if (sessionId && (reviewerAxis === "spec" || reviewerAxis === "standards")) {
+        let curDiffFp = "";
+        try {
+          curDiffFp = computeRepoDiffFingerprint(gitTop, "");
+        } catch {}
+        if (curDiffFp) {
+          const otherAxis = reviewerAxis === "spec" ? "standards" : "spec";
+          if (sessions.axisSigners?.[curDiffFp]?.[otherAxis] === sessionId) {
+            await writeOutAndSetExit({
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason:
+                  "[SELF_REVIEW_FORBIDDEN] A single agent session cannot sign both 'spec' and 'standards' blind-review axes. Each axis must run in its own independent subagent.",
+              },
+            });
+            return;
+          }
+          readWriteReviewSessions(gitTop, (data) => {
+            if (!data.axisSigners[curDiffFp]) data.axisSigners[curDiffFp] = {};
+            data.axisSigners[curDiffFp][reviewerAxis] = sessionId;
+            return data;
+          });
+        }
+      }
     }
 
     const memPre = checkFileAccess({

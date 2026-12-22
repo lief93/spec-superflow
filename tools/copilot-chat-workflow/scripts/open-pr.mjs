@@ -86,7 +86,6 @@ function parseArgs(argv) {
     else if (a === "--allow-behind-base") args.allowBehindBase = true;
     else if (a === "--allow-dirty") args.allowDirty = true;
     else if (a === "--fetch-upstream") args.fetchUpstream = true;
-    else if (a === "--skip-review-check") args.skipReviewCheck = true;
   }
   return args;
 }
@@ -608,12 +607,25 @@ export async function publishPullRequest(opts) {
   //     Whenever an active `feature_list.json` exists, dual-axis `Spec` + `Standards` signoff on the exact current diff is MANDATORY!
   const flPaths = resolveFeatureListPaths(gitTop);
   const hasActiveFeatureList = fs.existsSync(flPaths.listPath) || fs.existsSync(flPaths.lockPath);
+  if (
+    opts.enforceCliGates &&
+    Boolean(ticketCtx?.state?.activeIssueKey || ticketCtx?.ticket?.issueKey) &&
+    !hasActiveFeatureList
+  ) {
+    return {
+      ok: false,
+      stage: "FEATURE_LIST_NOT_INITIALIZED",
+      error:
+        "Active ticket context exists, but feature_list.json has not been initialized. Complete Step 2 ('feature-list.mjs --mode=init'), verification, and dual-axis 'sf-review' before running open-pr.mjs.",
+    };
+  }
   const featureCheck = verifyFeatureList({
     repo: gitTop,
     base: compareRef,
     requireReviewSignoff: hasActiveFeatureList && !opts.skipReviewCheck,
     skipSignoffCheck: Boolean(opts.skipReviewCheck),
     allowDirty: Boolean(opts.allowDirty),
+    enforceCliGates: Boolean(opts.enforceCliGates),
   });
   if (!featureCheck.ok) {
     return {
@@ -830,6 +842,7 @@ if (isDirectCliRun(import.meta.url)) {
     process.exitCode = 1;
   } else {
     const args = parseArgs(process.argv);
+    args.enforceCliGates = true;
     args.onProgress = (event) => process.stderr.write(JSON.stringify(event) + "\n");
     publishPullRequest(args)
       .then((res) => {

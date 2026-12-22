@@ -84,7 +84,7 @@ export const SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES = {
     approve: false,
     matchCommandLine: true,
   },
-  "/\\bgh\\s+(?:pr\\s+merge|repo\\s+delete|release\\s+(?:create|delete))\\b/": {
+  "/\\bgh\\s+(?:pr\\s+(?:create|merge)|repo\\s+delete|release\\s+(?:create|delete))\\b/": {
     approve: false,
     matchCommandLine: true,
   },
@@ -166,6 +166,7 @@ const LEGACY_AUTO_APPROVE_KEYS = [
 
 const LEGACY_DENY_AUTO_APPROVE_KEYS = [
   "/\\bgh\\s+pr\\s+merge\\b/",
+  "/\\bgh\\s+(?:pr\\s+merge|repo\\s+delete|release\\s+(?:create|delete))\\b/",
   "/\\bgit\\s+push\\s+\\S+\\s+(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i",
   "/\\bgit\\s+(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--|branch\\s+-D|stash\\s+(?:drop|clear)|add\\s+(?:-f|--force))\\b/",
   "/\\bfind\\b.*\\s-(?:exec|execdir|ok|okdir|delete)\\b/",

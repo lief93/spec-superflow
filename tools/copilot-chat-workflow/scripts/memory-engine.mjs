@@ -1220,22 +1220,36 @@ export function detectMissingActionScript(gitTop, actionCommand = "") {
  */
 export function checkDestructiveCommandOrLock({ repo = "", toolName = "", targetFile = "", commandLine = "" } = {}) {
   const isReadOnlyFileTool = /^(read|view|read_file|view_file|open)$/i.test(String(toolName || "").trim());
-  if (targetFile && /(feature_list\.lock\.json|review_signoff(?:\.(?:spec|standards))?\.json)$/.test(String(targetFile))) {
+  if (targetFile && /(feature_list\.lock\.json|review_signoff(?:\.(?:spec|standards))?\.json|\.review_sessions\.json)$/.test(String(targetFile))) {
     return {
       blocked: true,
       reason:
-        "[IMMUTABLE_HARNESS_LOCK] 'feature_list.lock.json' and 'review_signoff*.json' are managed exclusively by feature-list.mjs.",
+        "[IMMUTABLE_HARNESS_LOCK] 'feature_list.lock.json', 'review_signoff*.json', and '.review_sessions.json' are immutable harness artifacts managed exclusively by workflow scripts.",
     };
   }
-  if (targetFile && /(dual_gate_report\.json|figma_review_signoff\.json)$/.test(String(targetFile)) && !isReadOnlyFileTool) {
+  if (
+    targetFile &&
+    /(dual_gate_report\.json|figma_review_signoff\.json|runtime_e2e_evidence\.json|build_test_evidence\.json)$/.test(
+      String(targetFile)
+    ) &&
+    !isReadOnlyFileTool
+  ) {
     return {
       blocked: true,
       reason:
-        "[IMMUTABLE_HARNESS_LOCK] 'dual_gate_report.json' and 'figma_review_signoff.json' are immutable harness artifacts managed exclusively by verify_dual_gate.mjs and feature-list.mjs (read-only access is allowed).",
+        "[IMMUTABLE_HARNESS_LOCK] 'dual_gate_report.json', 'figma_review_signoff.json', 'runtime_e2e_evidence.json', and 'build_test_evidence.json' are immutable harness artifacts managed exclusively by workflow verification scripts (read-only access is allowed).",
     };
   }
   const cmd = String(commandLine || "").trim();
   if (!cmd) return { blocked: false, reason: "" };
+
+  if (/\.review_sessions\.json/.test(cmd)) {
+    return {
+      blocked: true,
+      reason:
+        "[IMMUTABLE_HARNESS_LOCK] Accessing or modifying '.review_sessions.json' directly via shell is forbidden.",
+    };
+  }
 
   if (
     /(feature_list\.lock\.json|review_signoff(?:\.(?:spec|standards))?\.json|figma_review_signoff\.json)/.test(cmd) &&
@@ -1258,6 +1272,38 @@ export function checkDestructiveCommandOrLock({ repo = "", toolName = "", target
         blocked: true,
         reason:
           "[IMMUTABLE_HARNESS_LOCK] Modifying or forging 'dual_gate_report.json' directly via shell is forbidden; run verify_dual_gate.mjs instead.",
+      };
+    }
+  }
+
+  if (/(runtime_e2e_evidence\.json|build_test_evidence\.json)/.test(cmd) && !/verify-gate\.mjs/.test(cmd)) {
+    const hasShellMutation =
+      /(?:^|[^0-9])>|>>|\b(?:tee|cp|mv|rm|unlink|truncate|touch|dd)\b|\b(?:sed|perl)\s+-[a-zA-Z]*i|\b(?:node|python3?|ruby|php)\s+-[ec]\b|writeFile/i.test(
+        cmd
+      );
+    if (hasShellMutation) {
+      return {
+        blocked: true,
+        reason:
+          "[IMMUTABLE_HARNESS_LOCK] Modifying or forging 'runtime_e2e_evidence.json' / 'build_test_evidence.json' directly via shell is forbidden; run verify-gate.mjs instead.",
+      };
+    }
+  }
+
+  if (!/open-pr\.mjs/.test(cmd)) {
+    const isDirectPrCli =
+      /\bgh\s+pr\s+create\b/.test(cmd) ||
+      /\bhub\s+pull-request\b/.test(cmd) ||
+      /\bglab\s+mr\s+create\b/.test(cmd);
+    const isDirectPrApiPost =
+      /\b(?:gh\s+api|curl)\b/.test(cmd) &&
+      /(?:^|[\s/"'])repos\/[^/\s]+\/[^/\s]+\/pulls(?![/\w])/.test(cmd) &&
+      /(?:-X\s*POST\b|--method\s+POST\b|-f\s+head=|-d\s|--data(?:-[a-z]+)?\b|--input\b)/i.test(cmd);
+    if (isDirectPrCli || isDirectPrApiPost) {
+      return {
+        blocked: true,
+        reason:
+          "[BYPASS_OPEN_PR_FORBIDDEN] Direct Pull Request creation ('gh pr create' / POST '/pulls') is forbidden. Always publish PRs via 'node .audit/.runtime/scripts/open-pr.mjs' so all verification gates execute.",
       };
     }
   }
