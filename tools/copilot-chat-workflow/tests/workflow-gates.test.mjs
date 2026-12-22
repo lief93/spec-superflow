@@ -395,6 +395,9 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     const sequence = readInstalled("skills/sf-sequence/SKILL.md");
     assert.match(sequence, /module.*cannot replace.*app build/i);
     assert.match(sequence, /rerun the failed check/i);
+    assert.doesNotMatch(sequence, /do not claim unrelated pre-existing failures as regressions/i);
+    assert.match(sequence, /upstream screen, auth\/login gate, or local environment\/config error[\s\S]*`Inconclusive`[\s\S]*never waived as an unrelated pre-existing failure/i);
+    assert.match(sequence, /without modifying production source code to bypass errors[\s\S]*stop before `git commit` \(`BLOCKED`\)[\s\S]*ask the user with the specific blocking screen and reason/i);
     assert.match(readInstalled("skills/sf-debug/SKILL.md"), /Unit tests show branch behavior, not bug absence/);
     const debugSkill = readInstalled("skills/sf-debug/SKILL.md");
     assert.match(debugSkill, /No red-capable repro, no Phase 2/);
@@ -421,6 +424,10 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       const superflow = readInstalled(rel);
       assert.match(superflow, /No skip-with-reason escape on delegation/, rel);
       assert.doesNotMatch(superflow, /<20`-line single-file/, rel);
+      assert.match(superflow, /Reporting pre-existing base debt in one line never waives a blocked verification check or an unreachable target screen\/flow in the running app\./, rel);
+      assert.match(superflow, /upstream screen or local environment\/config error that blocks reaching the target flow is `Inconclusive` and blocks `git commit`/i, rel);
+      assert.match(superflow, /upstream screen \(e\.g\., home\/login error state\) or local environment\/config error[\s\S]*`Inconclusive`[\s\S]*never waived as unrelated pre-existing debt/i, rel);
+      assert.match(superflow, /never altering production code to bypass errors[\s\S]*stop before `git commit` and Step 6 \(`BLOCKED`\)[\s\S]*ask the user via `sf-clarify` with the specific blocking screen and reason/i, rel);
     }
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
     assert.ok(fs.existsSync(path.join(tempHomeCopilot, "skills/sf-no-comments/references/comment-sicko.md")));
