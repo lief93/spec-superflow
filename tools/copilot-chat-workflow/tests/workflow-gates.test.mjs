@@ -4395,3 +4395,124 @@ test("22. Enterprise Hardening Regressions: repo-aware @VisibleForTesting, human
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+function simulateVsCodeTerminalAutoApprove(rulesMap, commandLine) {
+  const trimmed = String(commandLine || "").trim();
+  const executableToken = trimmed.split(/\s+/)[0] || "";
+  const matchesEntry = (key, rule) => {
+    const regexMatch = key.match(/^\/(.+)\/([a-z]*)$/);
+    if (regexMatch) {
+      const re = new RegExp(regexMatch[1], regexMatch[2]);
+      const target = typeof rule === "object" && rule?.matchCommandLine ? trimmed : executableToken;
+      return re.test(target);
+    }
+    return key === executableToken;
+  };
+  for (const [key, rule] of Object.entries(rulesMap)) {
+    const isDeny = rule === false || (typeof rule === "object" && rule !== null && rule.approve === false);
+    if (isDeny && matchesEntry(key, rule)) return "deny";
+  }
+  for (const [key, rule] of Object.entries(rulesMap)) {
+    const isAllow = rule === true || (typeof rule === "object" && rule !== null && rule.approve === true);
+    if (isAllow && matchesEntry(key, rule)) return "allow";
+  }
+  return "prompt";
+}
+
+test("VS Code chat.tools.terminal.autoApprove matchCommandLine simulator, legacy upgrade, and safe device/jq hook parity", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-vscode-sim-"));
+  const repo = makeTempGitRepo();
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  });
+
+  // 1. Argument-insensitive allow verification across runs with different args
+  const safeCommands = [
+    'node .audit/.runtime/scripts/jira-fetch.mjs --repo . --issue "MIP-1001"',
+    'node .audit/.runtime/scripts/jira-fetch.mjs --repo . --issue "https://jira.corp.internal/jira/browse/MIP-9999"',
+    "node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs FileA 10-20 .audit/MIP-1/figma",
+    "node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs FileB 88-99 .audit/MIP-2/figma",
+    "./gradlew testDebugUnitTest --tests com.app.FirstTest",
+    "./gradlew testDebugUnitTest --tests com.app.SecondTest",
+    'git commit -m "feat: unit 1"',
+    'git commit -m "feat: unit 2"',
+    "adb -s emulator-5554 shell am start -n com.app/.MainActivity",
+    "xcrun simctl io booted screenshot .audit/shot.png",
+    "jq .issueKey .audit/state.json",
+  ];
+  for (const cmd of safeCommands) {
+    assert.equal(
+      simulateVsCodeTerminalAutoApprove(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES, cmd),
+      "allow",
+      `Expected VS Code autoApprove='allow' for: ${cmd}`
+    );
+    assert.equal(
+      isAutoApprovableSafeCommand(cmd, repo),
+      true,
+      `Expected PreToolUse hook auto-approve for: ${cmd}`
+    );
+  }
+
+  // 2. Unsafe commands must evaluate to deny or prompt (NEVER allow)
+  const unsafeCommands = [
+    { cmd: 'node -e "process.exit(0)"', expected: "prompt" },
+    { cmd: "node /tmp/evil.mjs", expected: "prompt" },
+    { cmd: "./gradlew publish", expected: "deny" },
+    { cmd: "adb root", expected: "deny" },
+    { cmd: "adb shell rm -rf /sdcard/x", expected: "deny" },
+    { cmd: "git push origin main", expected: "deny" },
+    { cmd: "git push --force origin feat/x", expected: "deny" },
+    { cmd: "rm -rf build", expected: "deny" },
+  ];
+  for (const { cmd, expected } of unsafeCommands) {
+    const verdict = simulateVsCodeTerminalAutoApprove(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES, cmd);
+    assert.equal(verdict, expected, `Expected VS Code autoApprove='${expected}' for: ${cmd}`);
+    assert.notEqual(verdict, "allow");
+    assert.equal(
+      isAutoApprovableSafeCommand(cmd, repo),
+      false,
+      `Expected PreToolUse hook to reject unsafe command: ${cmd}`
+    );
+  }
+  assert.equal(isAutoApprovableSafeCommand("jq --rawfile secret /etc/passwd .", repo), false);
+
+  // 3. Legacy settings.json upgrade: upgrades bare `true` regex entries in-place while preserving user `rg: false`
+  const settingsPath = path.join(root, "settings.json");
+  const rulesKey = "chat.tools.terminal.autoApprove";
+  fs.writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      [rulesKey]: {
+        "/^node\\s+--test\\b/": true,
+        rg: false,
+      },
+    })
+  );
+  const res = ensureVsCodeSettings({ settingsPath });
+  assert.equal(res.updated, true);
+  assert.deepEqual(res.blocked, []);
+  const upgraded = JSON.parse(fs.readFileSync(settingsPath, "utf8"))[rulesKey];
+  assert.deepEqual(upgraded["/^node\\s+--test\\b/"], { approve: true, matchCommandLine: true });
+  assert.equal(upgraded.rg, false);
+  assert.equal(simulateVsCodeTerminalAutoApprove(upgraded, "node --test tools/test.mjs"), "allow");
+  assert.equal(simulateVsCodeTerminalAutoApprove(upgraded, "rg foo src/"), "deny");
+
+  // 4. Uninstall cleans up both upgraded objects and legacy bare `true` entries
+  fs.writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      [rulesKey]: {
+        "/^node\\s+--test\\b/": true,
+        "/^adb\\s+(?:(?:-s\\s+\\S+|-d|-e)\\s+)?(?:devices|get-state|version|install(?:\\s+-r)?|logcat|pull|shell\\s+(?:am|pm\\s+list|input|uiautomator|wm|dumpsys|getprop))\\b/":
+          { approve: true, matchCommandLine: true },
+        customUserCmd: true,
+      },
+    })
+  );
+  const unRes = ensureVsCodeSettings({ uninstall: true, settingsPath });
+  assert.equal(unRes.updated, true);
+  const afterUninstall = JSON.parse(fs.readFileSync(settingsPath, "utf8"))[rulesKey];
+  assert.equal("/^node\\s+--test\\b/" in afterUninstall, false);
+  assert.equal(afterUninstall.customUserCmd, true);
+});

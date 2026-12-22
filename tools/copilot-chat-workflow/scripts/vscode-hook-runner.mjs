@@ -572,9 +572,71 @@ function isSafeSingleSegment(words, gitTop, effectiveCwd) {
 
   if (bin === "./gradlew" || bin === "gradlew" || bin === "gradle") {
     if (args.some((a) => a === "-I" || a === "--init-script" || a.startsWith("--init-script="))) return false;
+    if (args.some((a) => /\b(?:publish|deploy|uploadArchives|bintrayUpload)\b/i.test(a))) return false;
     return { envOnly: false, nextCwd: effectiveCwd };
   }
   if (bin === "./hvigorw" || bin === "hvigorw" || bin === "./mvnw" || bin === "mvnw" || bin === "mvn") {
+    if (args.some((a) => /\b(?:publish|deploy|uploadArchives|bintrayUpload)\b/i.test(a))) return false;
+    return { envOnly: false, nextCwd: effectiveCwd };
+  }
+  if (bin === "adb") {
+    let idx = 0;
+    if (args[idx] === "-s") {
+      if (!args[idx + 1]) return false;
+      idx += 2;
+    } else if (args[idx] === "-d" || args[idx] === "-e") {
+      idx += 1;
+    }
+    const sub = args[idx];
+    const rest = args.slice(idx + 1);
+    if (!sub) return false;
+    if (["devices", "get-state", "version", "install", "logcat", "pull"].includes(sub)) {
+      return { envOnly: false, nextCwd: effectiveCwd };
+    }
+    if (sub === "shell") {
+      const shellCmd = rest[0];
+      if (!shellCmd) return false;
+      const joined = rest.join(" ");
+      if (/[;&|`$<>]/.test(joined) || /\b(?:rm|su|dd|mkfs|pm\s+clear)\b/i.test(joined)) return false;
+      if (shellCmd === "pm") {
+        return rest[1] === "list" ? { envOnly: false, nextCwd: effectiveCwd } : false;
+      }
+      if (["am", "input", "uiautomator", "wm", "dumpsys", "getprop"].includes(shellCmd)) {
+        return { envOnly: false, nextCwd: effectiveCwd };
+      }
+      return false;
+    }
+    return false;
+  }
+  if (bin === "xcrun") {
+    if (args[0] !== "simctl") return false;
+    const safeSimctlSubs = new Set([
+      "list",
+      "boot",
+      "bootstatus",
+      "install",
+      "launch",
+      "terminate",
+      "io",
+      "ui",
+      "get_app_container",
+      "spawn",
+    ]);
+    return safeSimctlSubs.has(args[1]) ? { envOnly: false, nextCwd: effectiveCwd } : false;
+  }
+  if (bin === "jq") {
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k];
+      if (a === "-f" || a === "--from-file") {
+        const fileArg = args[k + 1];
+        if (!fileArg || !isPathInsideDir(path.resolve(effectiveCwd, fileArg), gitTop)) return false;
+        k++;
+      } else if (a === "--rawfile" || a === "--slurpfile" || a === "--argfile") {
+        const fileArg = args[k + 2];
+        if (!fileArg || !isPathInsideDir(path.resolve(effectiveCwd, fileArg), gitTop)) return false;
+        k += 2;
+      }
+    }
     return { envOnly: false, nextCwd: effectiveCwd };
   }
   if (bin === "xcodebuild") {
