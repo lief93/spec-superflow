@@ -281,6 +281,17 @@ export function isEvidenceFresh(evidenceObj, validFingerprintsSet) {
   return recorded.some((fp) => validFingerprintsSet.has(fp));
 }
 
+function isRecordFingerprintsFresh(rec, validFingerprintsSet) {
+  if (!rec || typeof rec !== "object" || !(validFingerprintsSet instanceof Set)) return false;
+  const recorded = [
+    rec.diffFingerprint,
+    rec.threeDotPatchFingerprint,
+    rec.committedDiffFingerprint,
+    rec.committedThreeDotFingerprint,
+  ].filter(Boolean);
+  return recorded.some((fp) => validFingerprintsSet.has(fp));
+}
+
 function normalizeItemSource(rawSource, idx, { defaultSource } = {}) {
   const s = rawSource === undefined || rawSource === null ? "" : String(rawSource).trim().toLowerCase();
   if (!s) return defaultSource;
@@ -513,18 +524,15 @@ export function markFeaturePassed({
     parsedIndices.push(n);
   }
 
-  if (enforceRuntimeGate && parsedIndices.some((n) => list[n - 1]?.source === "ai-e2e")) {
-    let e2eEv = null;
-    if (fs.existsSync(paths.runtimeE2eEvidencePath)) {
-      try {
-        e2eEv = JSON.parse(fs.readFileSync(paths.runtimeE2eEvidencePath, "utf8"));
-      } catch {}
-    }
-    if (!e2eEv || e2eEv.ok !== true) {
+  if (enforceRuntimeGate) {
+    if (parsedIndices.length !== 1) {
       throw new Error(
-        "[CLIENT_RUNTIME_E2E_NOT_RUN] Missing runtime_e2e_evidence.json. Run real device/emulator E2E verification via 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo .' before marking an 'ai-e2e' item passed."
+        "[BATCH_PASS_FORBIDDEN] CLI '--mode=pass' requires a single '--index <k>' per invocation after verifying that specific checklist item."
       );
     }
+    const k = parsedIndices[0];
+    const item = list[k - 1];
+    const kKey = String(k);
     const validFpSet = new Set([
       computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false }),
       computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: false }),
@@ -533,10 +541,58 @@ export function markFeaturePassed({
       validFpSet.add(computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true }));
       validFpSet.add(computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true }));
     }
-    if (!isEvidenceFresh(e2eEv, validFpSet)) {
-      throw new Error(
-        "[CLIENT_RUNTIME_E2E_STALE_DIFF] Source files changed after runtime_e2e_evidence.json was recorded. Re-run 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo .' on the current code before marking --mode=pass."
-      );
+    let e2eEv = null;
+    if (fs.existsSync(paths.runtimeE2eEvidencePath)) {
+      try {
+        e2eEv = JSON.parse(fs.readFileSync(paths.runtimeE2eEvidencePath, "utf8"));
+      } catch {}
+    }
+    let btEv = null;
+    if (fs.existsSync(paths.buildTestEvidencePath)) {
+      try {
+        btEv = JSON.parse(fs.readFileSync(paths.buildTestEvidencePath, "utf8"));
+      } catch {}
+    }
+    if (item?.source === "ai-e2e") {
+      if (!e2eEv || e2eEv.ok !== true) {
+        throw new Error(
+          "[CLIENT_RUNTIME_E2E_NOT_RUN] Missing runtime_e2e_evidence.json. Run real device/emulator E2E verification via 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo . --index " +
+            k +
+            "' before marking an 'ai-e2e' item passed."
+        );
+      }
+      if (!isEvidenceFresh(e2eEv, validFpSet)) {
+        throw new Error(
+          "[CLIENT_RUNTIME_E2E_STALE_DIFF] Source files changed after runtime_e2e_evidence.json was recorded. Re-run 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo . --index " +
+            k +
+            "' on the current code before marking --mode=pass."
+        );
+      }
+      const itemEv = e2eEv?.verifiedItems?.[kKey];
+      if (!itemEv || !isRecordFingerprintsFresh(itemEv, validFpSet)) {
+        throw new Error(
+          `[ITEM_E2E_EVIDENCE_MISSING] Item #${k} ("${item?.description || ""}") has no dedicated runtime-e2e proof in runtime_e2e_evidence.json (verifiedItems["${k}"]). Run 'verify-gate.mjs --kind runtime-e2e --repo . --index ${k} --expect-text ...' specifically for item #${k}.`
+        );
+      }
+    } else {
+      const e2eItemOk =
+        e2eEv?.ok === true &&
+        isEvidenceFresh(e2eEv, validFpSet) &&
+        isRecordFingerprintsFresh(e2eEv?.verifiedItems?.[kKey], validFpSet);
+      const btItemOk =
+        btEv?.ok === true &&
+        isEvidenceFresh(btEv, validFpSet) &&
+        isRecordFingerprintsFresh(btEv?.verifiedItems?.[kKey], validFpSet);
+      if (!e2eItemOk && !btItemOk) {
+        if (e2eEv?.verifiedItems?.[kKey] || btEv?.verifiedItems?.[kKey]) {
+          throw new Error(
+            `[ITEM_EVIDENCE_STALE_DIFF] Verification evidence for item #${k} is stale after source changes. Re-run 'verify-gate.mjs --index ${k}' on the current tree.`
+          );
+        }
+        throw new Error(
+          `[ITEM_EVIDENCE_MISSING] Item #${k} ("${item?.description || ""}") has no dedicated verification evidence for index ${k}. Run 'verify-gate.mjs --kind build-test --repo . --index ${k} -- <test command>' or 'verify-gate.mjs --kind runtime-e2e --repo . --index ${k} ...' before marking --mode=pass.`
+        );
+      }
     }
   }
 
@@ -702,6 +758,72 @@ function resolveFigmaDirPath(paths, figmaDir) {
   return fromGit;
 }
 
+function validateFigmaWaiverEligibility(report) {
+  if (!report || typeof report !== "object") {
+    return {
+      eligible: false,
+      reason: "[FIGMA_UNWAIVABLE_DEFECT] Invalid or missing dual_gate_report.json payload.",
+    };
+  }
+  const counts = report.counts || {};
+  const failures = Array.isArray(report.failures) ? report.failures : [];
+
+  if (Number(counts.viewportAspect || 0) > 0 || failures.some((f) => f?.gate === "viewport_aspect")) {
+    return {
+      eligible: false,
+      reason:
+        "[FIGMA_UNWAIVABLE_DEFECT] Viewport truncation or aspect-ratio mismatch cannot be waived via PASS_WITH_NOTES.",
+    };
+  }
+  if (Number(counts.customNonText || 0) > 0 || failures.some((f) => f?.gate === "custom_non_text")) {
+    return {
+      eligible: false,
+      reason:
+        "[FIGMA_UNWAIVABLE_DEFECT] Custom non-text content/assets outside registered repo components must pass 94% / 0.88; zero waiver allowed.",
+    };
+  }
+  if (Number(counts.nonTextTiles || 0) > 0 || failures.some((f) => f?.gate === "non_text_tile")) {
+    return {
+      eligible: false,
+      reason:
+        "[FIGMA_UNWAIVABLE_DEFECT] Custom 4x8 non-text layout tiles outside registered repo components must pass 94% / 0.85; zero waiver allowed.",
+    };
+  }
+  if (failures.length === 0 && Number(report.totalFail || 0) > 0) {
+    return {
+      eligible: false,
+      reason:
+        "[FIGMA_UNWAIVABLE_DEFECT] Missing structured failures[] details in dual_gate_report.json; cannot verify component-only eligibility.",
+    };
+  }
+  for (const f of failures) {
+    const diags = Array.isArray(f?.diagnostics) ? f.diagnostics : [];
+    if (diags.some((d) => /\[Text:Missing\]|\[1\.Presence\]|\[Viewport:AspectMismatch\]/.test(String(d || "")))) {
+      return {
+        eligible: false,
+        reason:
+          "[FIGMA_UNWAIVABLE_DEFECT] Missing text, blank/missing component, or viewport aspect mismatch cannot be waived via PASS_WITH_NOTES.",
+      };
+    }
+    if (f?.gate !== "registered_component" && f?.gate !== "text_contract") {
+      return {
+        eligible: false,
+        reason: `[FIGMA_UNWAIVABLE_DEFECT] Failure gate '${f?.gate || "unknown"}' is not eligible for component-only PASS_WITH_NOTES waiver.`,
+      };
+    }
+    if (
+      f?.gate === "registered_component" &&
+      ((typeof f.px === "number" && f.px < 50) || (typeof f.ssim === "number" && f.ssim < 0.45))
+    ) {
+      return {
+        eligible: false,
+        reason: `[FIGMA_UNWAIVABLE_DEFECT] Registered component '${f?.label || f?.id || "unknown"}' fell below hard presence floor (px=${f.px}%, SSIM=${f.ssim}; min 50% / 0.45).`,
+      };
+    }
+  }
+  return { eligible: true };
+}
+
 /**
  * Records an independent Stage 2 Blind-Review Signoff (`PASS_WITH_NOTES` or `FAIL`) for a
  * `dual_gate_report.json` with residual component/font micro-diffs, cryptographically bound to
@@ -754,6 +876,12 @@ export function recordFigmaReviewVerdict({
     throw new Error(
       "recordFigmaReviewVerdict with verdict='PASS_WITH_NOTES' requires --summary (>= 15 chars) explaining why every residual failure in dual_gate_report.json is a genuine repository-component or font micro-diff."
     );
+  }
+  if (normVerdict === "PASS_WITH_NOTES") {
+    const elig = validateFigmaWaiverEligibility(report);
+    if (!elig.eligible) {
+      throw new Error(elig.reason);
+    }
   }
 
   const signoffFile = path.join(absFigmaDir, "figma_review_signoff.json");
@@ -819,6 +947,7 @@ export function verifyFeatureList({
   let itemsCount = 0;
   let passedCount = 0;
   let hasAiE2eItem = false;
+  let currentList = null;
 
   if (hasList) {
     if (!fs.existsSync(paths.listPath)) {
@@ -828,7 +957,6 @@ export function verifyFeatureList({
       return { ok: false, present: true, itemsCount: 0, passedCount: 0, violations };
     }
 
-    let currentList = null;
     try {
       currentList = JSON.parse(fs.readFileSync(paths.listPath, "utf8"));
     } catch (err) {
@@ -1000,6 +1128,7 @@ export function verifyFeatureList({
         }
         const signoffFile = path.join(figmaDir, "figma_review_signoff.json");
         let signoffValid = false;
+        let waiverRejectedReason = "";
         if (fs.existsSync(signoffFile)) {
           try {
             const signoff = JSON.parse(fs.readFileSync(signoffFile, "utf8"));
@@ -1011,11 +1140,18 @@ export function verifyFeatureList({
                 signoff?.diffFingerprint === workFp ||
                 signoff?.threeDotPatchFingerprint === work3Fp)
             ) {
-              signoffValid = true;
+              const elig = validateFigmaWaiverEligibility(report);
+              if (elig.eligible) {
+                signoffValid = true;
+              } else {
+                waiverRejectedReason = elig.reason;
+              }
             }
           } catch {}
         }
-        if (!signoffValid) {
+        if (waiverRejectedReason) {
+          violations.push(waiverRejectedReason);
+        } else if (!signoffValid) {
           violations.push(
             `[FIGMA_DUAL_GATE_FAILED] verify_dual_gate.mjs reported FAIL in ${dirLabel} (${report?.totalFail ?? "?"} failure(s)) without a fresh independent PASS_WITH_NOTES blind-review signoff.`
           );
@@ -1035,15 +1171,22 @@ export function verifyFeatureList({
       ? inspectChangedFilesAgainstBase(paths.gitTop, base, { committedOnly: Boolean(allowDirty) })
       : { files: [], hasCodeOrTestChanges: false, hasProductionRuntimeChanges: false };
 
+    let e2eEv = null;
+    if (fs.existsSync(paths.runtimeE2eEvidencePath)) {
+      try {
+        e2eEv = JSON.parse(fs.readFileSync(paths.runtimeE2eEvidencePath, "utf8"));
+      } catch {}
+    }
+    let btEv = null;
+    if (fs.existsSync(paths.buildTestEvidencePath)) {
+      try {
+        btEv = JSON.parse(fs.readFileSync(paths.buildTestEvidencePath, "utf8"));
+      } catch {}
+    }
+
     const requireRuntimeE2e =
       hasAiE2eItem || (enforceCliGates && detectMobileClientRepo(paths.gitTop) && changedInfo.hasProductionRuntimeChanges);
     if (requireRuntimeE2e) {
-      let e2eEv = null;
-      if (fs.existsSync(paths.runtimeE2eEvidencePath)) {
-        try {
-          e2eEv = JSON.parse(fs.readFileSync(paths.runtimeE2eEvidencePath, "utf8"));
-        } catch {}
-      }
       if (!e2eEv || e2eEv.ok !== true) {
         violations.push(
           "[CLIENT_RUNTIME_E2E_NOT_RUN] Missing runtime_e2e_evidence.json. Run real device/emulator E2E verification via 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo .' before marking complete or opening a PR."
@@ -1058,12 +1201,6 @@ export function verifyFeatureList({
     const requireBuildTest =
       enforceCliGates && detectProjectBuildManifest(paths.gitTop) && changedInfo.hasCodeOrTestChanges;
     if (requireBuildTest) {
-      let btEv = null;
-      if (fs.existsSync(paths.buildTestEvidencePath)) {
-        try {
-          btEv = JSON.parse(fs.readFileSync(paths.buildTestEvidencePath, "utf8"));
-        } catch {}
-      }
       if (!btEv || btEv.ok !== true) {
         violations.push(
           "[BUILD_TEST_NOT_RUN] Missing build_test_evidence.json. Execute the repository build and test suite via 'node .audit/.runtime/scripts/verify-gate.mjs --kind build-test --repo . -- <build/test command>' on the current code before opening a PR."
@@ -1072,6 +1209,38 @@ export function verifyFeatureList({
         violations.push(
           "[BUILD_TEST_STALE_DIFF] Code or tests changed after build_test_evidence.json was recorded. Re-run 'verify-gate.mjs --kind build-test' on the current code."
         );
+      }
+    }
+
+    if (enforceCliGates && hasList && Array.isArray(currentList)) {
+      const e2eTopFresh = e2eEv?.ok === true && isEvidenceFresh(e2eEv, validEvidenceFpSet);
+      const btTopFresh = btEv?.ok === true && isEvidenceFresh(btEv, validEvidenceFpSet);
+      if (requireRuntimeE2e && e2eTopFresh) {
+        for (let i = 0; i < currentList.length; i++) {
+          const item = currentList[i];
+          if (item?.source === "ai-e2e") {
+            const kKey = String(i + 1);
+            if (!isRecordFingerprintsFresh(e2eEv?.verifiedItems?.[kKey], validEvidenceFpSet)) {
+              violations.push(
+                `[ITEM_E2E_EVIDENCE_MISSING] Item #${i + 1} ("${item?.description || ""}") has no dedicated runtime-e2e proof in runtime_e2e_evidence.json (verifiedItems["${kKey}"]).`
+              );
+            }
+          }
+        }
+      }
+      if (requireBuildTest || requireRuntimeE2e) {
+        for (let i = 0; i < currentList.length; i++) {
+          const item = currentList[i];
+          if (item?.passes !== true) continue;
+          const kKey = String(i + 1);
+          const e2eItemOk = e2eTopFresh && isRecordFingerprintsFresh(e2eEv?.verifiedItems?.[kKey], validEvidenceFpSet);
+          const btItemOk = btTopFresh && isRecordFingerprintsFresh(btEv?.verifiedItems?.[kKey], validEvidenceFpSet);
+          if (!e2eItemOk && !btItemOk) {
+            violations.push(
+              `[ITEM_EVIDENCE_MISSING] Item #${i + 1} ("${item?.description || ""}") is marked passed without dedicated per-item verification evidence (verifiedItems["${kKey}"]).`
+            );
+          }
+        }
       }
     }
   }
@@ -1293,6 +1462,8 @@ if (isDirectCliRun(import.meta.url)) {
       fresh: isEvidenceFresh(e2eEv, showFpSet),
       platform: e2eEv?.platform || null,
       commands: e2eEv?.commands || [],
+      observedUiTexts: e2eEv?.observedUiTexts || [],
+      verifiedItems: e2eEv?.verifiedItems || {},
       verifiedAt: e2eEv?.verifiedAt || null,
     };
     const buildTestGate = {
@@ -1301,6 +1472,7 @@ if (isDirectCliRun(import.meta.url)) {
       ok: Boolean(btEv?.ok),
       fresh: isEvidenceFresh(btEv, showFpSet),
       commands: btEv?.commands || [],
+      verifiedItems: btEv?.verifiedItems || {},
       verifiedAt: btEv?.verifiedAt || null,
     };
     process.stdout.write(

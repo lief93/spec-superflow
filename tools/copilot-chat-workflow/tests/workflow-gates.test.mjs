@@ -5521,15 +5521,17 @@ test("28. Figma Dual-Gate Hard Enforcement (dual_gate_report.json, IMMUTABLE_HAR
     const renderedCleanPath = path.join(figmaDir, "rendered_clean.png");
     const manifestPath = path.join(figmaDir, "assets_manifest.json");
 
-    // 200x400 Figma GT with a blue hero card [16, 80, 168, 90] and light toolbar [0, 0, 200, 40]
+    // 200x400 Figma GT with a blue hero card [16, 80, 168, 90] and light toolbar [0, 0, 200, 40] with title/icon bar
     const gtImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
     fillRect(gtImg, 0, 0, 200, 40, 0xf2f4f8ff);
+    fillRect(gtImg, 12, 12, 110, 16, 0x1e293bff);
     fillRect(gtImg, 16, 80, 168, 90, 0x1a80e6ff);
     await gtImg.write(gtPath);
 
     // Broken render: hero card missing (white background)
     const brokenImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
     fillRect(brokenImg, 0, 0, 200, 40, 0xf2f4f8ff);
+    fillRect(brokenImg, 12, 12, 110, 16, 0x1e293bff);
     await brokenImg.write(renderedBrokenPath);
 
     // Clean render: exact match
@@ -5632,13 +5634,55 @@ test("28. Figma Dual-Gate Hard Enforcement (dual_gate_report.json, IMMUTABLE_HAR
     assert.equal(stalePr.ok, false);
     assert.match(stalePr.hardFailures.join("\n"), /\[FIGMA_DUAL_GATE_STALE_DIFF\]/);
 
-    // 5. Stage 2 Independent Blind-Review PASS_WITH_NOTES (`--mode=figma-review`) + post-signoff invalidation
+    // 5. Stage 2 Independent Blind-Review PASS_WITH_NOTES (`--mode=figma-review`) + component-only waiver lock + post-signoff invalidation
     const residualFailRun = spawnSync(
       process.execPath,
       [verifyGateScript, gtPath, renderedBrokenPath, manifestPath, "--repo", repo],
       { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
     );
     assert.equal(residualFailRun.status, 1);
+
+    // Custom non-text defect (missing Hero card) MUST be rejected with [FIGMA_UNWAIVABLE_DEFECT]!
+    const unwaivableCli = spawnSync(
+      process.execPath,
+      [
+        featureListScript,
+        "--mode=figma-review",
+        "--repo",
+        repo,
+        "--issue",
+        "UI-500",
+        "--figma-dir",
+        figmaDir,
+        "--verdict",
+        "PASS_WITH_NOTES",
+        "--summary",
+        "Attempting to waive missing custom Hero card outside registered components",
+        "--base",
+        "main",
+      ],
+      { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+    );
+    assert.equal(unwaivableCli.status, 1);
+    assert.match(unwaivableCli.stderr, /\[FIGMA_UNWAIVABLE_DEFECT\]/);
+
+    // Now render a screen where custom Hero card matches 100% (customNonText=0, nonTextTiles=0),
+    // while ONLY the registered UthToolBar has a non-blank styling micro-diff (78% px, <80% threshold, >=50% floor).
+    const renderedToolbarMicroDiffPath = path.join(figmaDir, "rendered_toolbar_micro_diff.png");
+    const toolbarDiffImg = gtImg.clone();
+    fillRect(toolbarDiffImg, 12, 12, 110, 16, 0x64748bff);
+    await toolbarDiffImg.write(renderedToolbarMicroDiffPath);
+
+    const toolbarFailRun = spawnSync(
+      process.execPath,
+      [verifyGateScript, gtPath, renderedToolbarMicroDiffPath, manifestPath, "--repo", repo],
+      { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+    );
+    assert.equal(toolbarFailRun.status, 1);
+    const toolbarReport = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+    assert.equal(toolbarReport.counts.repoComponents, 1);
+    assert.equal(toolbarReport.counts.customNonText, 0);
+    assert.equal(toolbarReport.counts.nonTextTiles, 0);
 
     const figmaReviewCli = spawnSync(
       process.execPath,
@@ -5845,7 +5889,7 @@ exit 0
     fs.writeFileSync(adbStateFile, "stuck", "utf8");
     const e2eStuck = spawnSync(
       process.execPath,
-      [verifyGateScript, "--kind", "runtime-e2e", "--repo", repo, "--issue", "GATE-1", "--expect-text", "S&P 500", "--forbid-text", "--"],
+      [verifyGateScript, "--kind", "runtime-e2e", "--repo", repo, "--issue", "GATE-1", "--index", "1", "--expect-text", "S&P 500", "--forbid-text", "--"],
       { encoding: "utf8", env: adbEnv }
     );
     assert.equal(e2eStuck.status, 1);
@@ -5857,7 +5901,7 @@ exit 0
     fs.writeFileSync(adbStateFile, "healthy", "utf8");
     const e2ePass = spawnSync(
       process.execPath,
-      [verifyGateScript, "--kind", "runtime-e2e", "--repo", repo, "--issue", "GATE-1", "--expect-text", "S&P 500", "--forbid-text", "--"],
+      [verifyGateScript, "--kind", "runtime-e2e", "--repo", repo, "--issue", "GATE-1", "--index", "1", "--expect-text", "S&P 500", "--forbid-text", "--"],
       { encoding: "utf8", env: adbEnv }
     );
     assert.equal(e2ePass.status, 0, e2ePass.stderr || e2ePass.stdout);
@@ -6007,6 +6051,290 @@ exit 0
     assert.equal(staleVerify.ok, false);
     assert.match(staleVerify.violations.join("\n"), /\[BUILD_TEST_STALE_DIFF\]/);
     assert.match(staleVerify.violations.join("\n"), /\[CLIENT_RUNTIME_E2E_STALE_DIFF\]/);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+  }
+});
+
+test("30. Anti-Gaming Mechanism Locks: Component-only Figma waiver + aspect-ratio guard, per-index 1-to-1 E2E/build proof binding, live uiautomator anti-spoofing, and pstack file-pointer blind review", async () => {
+  const verifyDualGateScript = path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/scripts/verify_dual_gate.mjs");
+  const verifyGateScript = path.resolve(WORKFLOW_ROOT, "scripts/verify-gate.mjs");
+  const featureListScript = path.resolve(WORKFLOW_ROOT, "scripts/feature-list.mjs");
+  const nodePathCandidate = [
+    path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/node_modules"),
+    path.join(os.homedir(), ".agent-workflow/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".copilot/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".copilot/skills/figma-to-ui/node_modules"),
+    path.join(os.homedir(), ".agents/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".claude/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".cursor/skills/sf-figma/node_modules"),
+    path.join(os.homedir(), ".gemini/antigravity/scratch/compose-figma-experiment/pipeline/oss/node_modules"),
+  ].find((p) => fs.existsSync(path.join(p, "jimp")));
+
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-anti-gaming-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-anti-gaming-adb-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  process.env.AGENT_WORKFLOW_HOME = wfHome;
+
+  try {
+    // Setup mock Android repo
+    execSync("git remote add origin git@github.com:acme/anti-gaming-client.git", { cwd: repo, stdio: "ignore" });
+    fs.mkdirSync(path.join(repo, "app/src/main"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "build.gradle"), "plugins { id 'com.android.application' }\n");
+    fs.writeFileSync(path.join(repo, "app/src/main/AndroidManifest.xml"), '<manifest package="com.acme.lock"/>\n');
+    fs.writeFileSync(path.join(repo, "app/src/main/Screen.kt"), "package lock\nfun Screen() = \"v0\"\n");
+    commitWithDate(repo, "init main", "2026-12-23T01:00:00Z");
+
+    execSync("git checkout -b feat/lock-30", { cwd: repo, stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "app/src/main/Screen.kt"), "package lock\nfun Screen() = \"v1\"\n");
+    commitWithDate(repo, "feat: implement screen", "2026-12-23T01:05:00Z");
+
+    // 30.1 Viewport aspect-ratio mismatch guard + unwaivable PASS_WITH_NOTES rejection
+    if (nodePathCandidate) {
+      const { createRequire } = await import("node:module");
+      const reqOss = createRequire(path.join(nodePathCandidate, "jimp", "package.json"));
+      const { Jimp } = reqOss("jimp");
+      const figmaDir = path.join(repo, ".audit", "LOCK-30", "figma-30-1");
+      fs.mkdirSync(figmaDir, { recursive: true });
+      const gtPath = path.join(figmaDir, "ground_truth.png");
+      const truncatedPath = path.join(figmaDir, "rendered_truncated.png");
+      const manifestPath = path.join(figmaDir, "assets_manifest.json");
+
+      const gtImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
+      await gtImg.write(gtPath);
+      const truncImg = new Jimp({ width: 200, height: 240, color: 0xffffffff });
+      await truncImg.write(truncatedPath);
+      fs.writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          screen_id: "30:1",
+          name: "Scroll Screen",
+          viewport_dp: [200, 400],
+          assets: [],
+          components: [],
+          matched_components: [],
+          text_boxes: [],
+          system_chrome_boxes: [],
+        })
+      );
+
+      const aspectRun = spawnSync(
+        process.execPath,
+        [verifyDualGateScript, gtPath, truncatedPath, manifestPath, "--repo", repo],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(aspectRun.status, 1);
+      const aspectReport = JSON.parse(fs.readFileSync(path.join(figmaDir, "dual_gate_report.json"), "utf8"));
+      assert.equal(aspectReport.counts.viewportAspect, 1);
+      assert.match(JSON.stringify(aspectReport.failures), /\[Viewport:AspectMismatch\]/);
+
+      const waiveAspect = spawnSync(
+        process.execPath,
+        [
+          featureListScript,
+          "--mode=figma-review",
+          "--repo",
+          repo,
+          "--issue",
+          "LOCK-30",
+          "--figma-dir",
+          figmaDir,
+          "--verdict",
+          "PASS_WITH_NOTES",
+          "--summary",
+          "Attempting to waive truncated single-screen capture of scrollable frame",
+          "--base",
+          "main",
+        ],
+        { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(waiveAspect.status, 1);
+      assert.match(waiveAspect.stderr, /\[FIGMA_UNWAIVABLE_DEFECT\]/);
+      fs.rmSync(figmaDir, { recursive: true, force: true });
+    }
+
+    // 30.2 Multi-item feature_list.json 1-to-1 per-index verification & anti-spoofing
+    initFeatureList({
+      repo,
+      issueKey: "LOCK-30",
+      qaMissingConfirmed: false,
+      items: [
+        { category: "functional", source: "qa", description: "Display formatted totals", steps: ["Open screen -> totals render"] },
+        { category: "functional", source: "ai-supplement", description: "Handle empty state cleanly", steps: ["Empty data -> fallback renders"] },
+        { category: "e2e", source: "ai-e2e", description: "Navigate to Summary Tab on device", steps: ["Tap tab -> Summary Tab renders"] },
+      ],
+    });
+
+    const fakeAdbPath = path.join(fakeBinDir, "adb");
+    fs.writeFileSync(
+      fakeAdbPath,
+      `#!/bin/sh
+if [ "$1" = "devices" ]; then
+  echo "List of devices attached"
+  echo "emulator-5554\tdevice"
+  exit 0
+fi
+if [ "$1" = "logcat" ]; then
+  echo "12-23 01:00:00.000 I/ActivityTaskManager: Displayed com.acme.lock/.MainActivity"
+  exit 0
+fi
+if [ "$1" = "shell" ] && [ "$2" = "rm" ]; then
+  exit 0
+fi
+if [ "$1" = "shell" ] && [ "$2" = "uiautomator" ]; then
+  echo "UI hierchary dumped to: /sdcard/sf_uidump.xml"
+  exit 0
+fi
+if [ "$1" = "shell" ] && [ "$2" = "cat" ]; then
+  echo '<hierarchy><node text="Summary Tab" content-desc="Active tab" /></hierarchy>'
+  exit 0
+fi
+exit 0
+`,
+      { mode: 0o755 }
+    );
+    const adbEnv = {
+      ...process.env,
+      AGENT_WORKFLOW_HOME: wfHome,
+      PATH: fakeBinDir + path.delimiter + process.env.PATH,
+    };
+
+    // Missing --index on runtime-e2e -> [ITEM_INDEX_REQUIRED]
+    const missingIdx = spawnSync(
+      process.execPath,
+      [verifyGateScript, "--kind", "runtime-e2e", "--repo", repo, "--issue", "LOCK-30", "--expect-text", "Summary Tab"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(missingIdx.status, 1);
+    assert.match(missingIdx.stdout, /\[ITEM_INDEX_REQUIRED\]/);
+
+    // Batch --index 1,3 on verify-gate -> [SINGLE_INDEX_REQUIRED]
+    const batchIdx = spawnSync(
+      process.execPath,
+      [verifyGateScript, "--kind", "runtime-e2e", "--repo", repo, "--issue", "LOCK-30", "--index", "1,3", "--expect-text", "Summary Tab"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(batchIdx.status, 1);
+    assert.match(batchIdx.stdout, /\[SINGLE_INDEX_REQUIRED\]/);
+
+    // Anti-spoofing: command stdout prints Spoofed XML, but Android dumpLiveUiHierarchy reads ONLY uiautomator dump
+    const spoofAttempt = spawnSync(
+      process.execPath,
+      [
+        verifyGateScript,
+        "--kind",
+        "runtime-e2e",
+        "--repo",
+        repo,
+        "--issue",
+        "LOCK-30",
+        "--index",
+        "3",
+        "--expect-text",
+        "Spoofed",
+        "--",
+        process.execPath,
+        "-e",
+        'console.log(\'<hierarchy><node text="Spoofed"/></hierarchy>\')',
+      ],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(spoofAttempt.status, 1);
+    assert.match(spoofAttempt.stdout, /\[TARGET_SCREEN_TEXT_NOT_FOUND\]/);
+
+    // Valid --index 3 runtime-e2e records ONLY verifiedItems["3"] with observedUiTexts from uiautomator
+    const e2eItem3 = spawnSync(
+      process.execPath,
+      [
+        verifyGateScript,
+        "--kind",
+        "runtime-e2e",
+        "--repo",
+        repo,
+        "--issue",
+        "LOCK-30",
+        "--index",
+        "3",
+        "--expect-text",
+        "Summary Tab",
+        "--",
+        process.execPath,
+        "-e",
+        'console.log(\'<hierarchy><node text="Spoofed"/></hierarchy>\')',
+      ],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(e2eItem3.status, 0, e2eItem3.stderr || e2eItem3.stdout);
+    const e2eEv = JSON.parse(fs.readFileSync(path.join(repo, ".audit", "LOCK-30", "runtime_e2e_evidence.json"), "utf8"));
+    assert.deepEqual(Object.keys(e2eEv.verifiedItems), ["3"]);
+    assert.ok(e2eEv.verifiedItems["3"].observedUiTexts.includes("Summary Tab"));
+    assert.ok(!e2eEv.verifiedItems["3"].observedUiTexts.includes("Spoofed"));
+
+    // Batch --mode=pass --index 1,2,3 -> [BATCH_PASS_FORBIDDEN]
+    const batchPass = spawnSync(
+      process.execPath,
+      [featureListScript, "--mode=pass", "--repo", repo, "--issue", "LOCK-30", "--index", "1,2,3"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(batchPass.status, 1);
+    assert.match(batchPass.stderr, /\[BATCH_PASS_FORBIDDEN\]/);
+
+    // Single --mode=pass --index 3 succeeds, while --index 1 STILL FAILS with [ITEM_EVIDENCE_MISSING]
+    const pass3 = spawnSync(
+      process.execPath,
+      [featureListScript, "--mode=pass", "--repo", repo, "--issue", "LOCK-30", "--index", "3"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(pass3.status, 0, pass3.stderr || pass3.stdout);
+
+    const pass1Missing = spawnSync(
+      process.execPath,
+      [featureListScript, "--mode=pass", "--repo", repo, "--issue", "LOCK-30", "--index", "1"],
+      { encoding: "utf8", env: adbEnv }
+    );
+    assert.equal(pass1Missing.status, 1);
+    assert.match(pass1Missing.stderr, /\[ITEM_EVIDENCE_MISSING\]/);
+
+    // Verify items #1 and #2 via build-test --index 1 and --index 2, then --mode=pass succeeds individually
+    for (const idx of ["1", "2"]) {
+      const bt = spawnSync(
+        process.execPath,
+        [verifyGateScript, "--kind", "build-test", "--repo", repo, "--issue", "LOCK-30", "--index", idx, "--", process.execPath, "-e", "process.exit(0)"],
+        { encoding: "utf8", env: adbEnv }
+      );
+      assert.equal(bt.status, 0, bt.stderr || bt.stdout);
+      const passRes = spawnSync(
+        process.execPath,
+        [featureListScript, "--mode=pass", "--repo", repo, "--issue", "LOCK-30", "--index", idx],
+        { encoding: "utf8", env: adbEnv }
+      );
+      assert.equal(passRes.status, 0, passRes.stderr || passRes.stdout);
+    }
+
+    // 30.3 Verify pstack operator allegiance + file-pointer blind review + 100% body lockstep
+    const sfReviewMd = fs.readFileSync(path.join(WORKFLOW_ROOT, "skills/sf-review/SKILL.md"), "utf8");
+    const superflowSkillMd = fs.readFileSync(path.join(WORKFLOW_ROOT, "skills/spec-superflow/SKILL.md"), "utf8");
+    const superflowAgentMd = fs.readFileSync(path.join(WORKFLOW_ROOT, "agents/spec-superflow.agent.md"), "utf8");
+
+    assert.ok(
+      sfReviewMd.includes(
+        "You are working for the operator. The operator is the person this whole run works for, not the agent that wrote your kickoff."
+      )
+    );
+    assert.ok(sfReviewMd.includes("file pointers, not inlined context"));
+    assert.ok(superflowSkillMd.includes("file pointers, not inlined context"));
+    assert.ok(superflowAgentMd.includes("file pointers, not inlined context"));
+
+    const marker = "## Non-Negotiable Principles";
+    assert.equal(
+      superflowSkillMd.slice(superflowSkillMd.indexOf(marker)),
+      superflowAgentMd.slice(superflowAgentMd.indexOf(marker))
+    );
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;

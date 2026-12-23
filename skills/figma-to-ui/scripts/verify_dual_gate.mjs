@@ -676,7 +676,11 @@ function summarizeRawNode(node, rb, depth = 0) {
 async function main() {
   await ensureVisualDepsLoaded();
   const cpRaw = await Jimp.read(renderedPath);
-  const fg = (await Jimp.read(figmaPath)).resize({ w: cpRaw.bitmap.width, h: cpRaw.bitmap.height });
+  const fgOrig = await Jimp.read(figmaPath);
+  const fgAspect = fgOrig.bitmap.width / Math.max(1, fgOrig.bitmap.height);
+  const cpAspect = cpRaw.bitmap.width / Math.max(1, cpRaw.bitmap.height);
+  const aspectDeltaRatio = Math.abs(fgAspect - cpAspect) / Math.max(1e-6, fgAspect);
+  const fg = fgOrig.clone().resize({ w: cpRaw.bitmap.width, h: cpRaw.bitmap.height });
   const manifest = manifestPath && fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : null;
   const assetById = new Map((manifest?.assets || []).map((a) => [a.node_id, a]));
   const rawIndex = loadRawIndex(manifestPath);
@@ -747,11 +751,31 @@ async function main() {
   console.log(`WHOLE SCREEN (RAW)     : px=${wholeRaw.px}% | SSIM=${wholeRaw.ssim}`);
   console.log(`WHOLE SCREEN (NON-TEXT): px=${wholeNT.px}% | SSIM=${wholeNT.ssim} (0% font-family noise)`);
 
+  let failViewportAspect = 0;
   let failNonTextComp = 0;
   let failRegisteredComp = 0;
   let failTextNodes = 0;
   let failNonTextTiles = 0;
   const failures = [];
+
+  if (aspectDeltaRatio > 0.08) {
+    failViewportAspect++;
+    const pct = (aspectDeltaRatio * 100).toFixed(1);
+    console.log(
+      `  [FAIL][ViewportAspect] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (max 8.0%)`
+    );
+    failures.push({
+      gate: "viewport_aspect",
+      id: "viewport",
+      label: "Viewport Aspect Ratio",
+      box_dp: [0, 0, vpW, vpH],
+      px: 0,
+      ssim: 0,
+      diagnostics: [
+        `[Viewport:AspectMismatch] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (> 8.0% max)`,
+      ],
+    });
+  }
 
   // GATE 1A: Strict Custom Screen Content & Exported Asset ROI (excludes boxes inside matched_components or page_shell header band!)
   const matchedNodeIdSet = new Set(matchedComponents.map((m) => m.node_id).filter(Boolean));
@@ -1001,7 +1025,7 @@ async function main() {
   }
   if (failNonTextTiles === 0) console.log("  ALL 32 NON-TEXT TILES PASSED (px>=94%, SSIM>=0.85)!");
 
-  const totalFail = failNonTextComp + failRegisteredComp + failTextNodes + failNonTextTiles;
+  const totalFail = failViewportAspect + failNonTextComp + failRegisteredComp + failTextNodes + failNonTextTiles;
   const fallbackDir = path.dirname(path.resolve(manifestPath || figmaPath));
   const gitTop = detectGitTop(cliRepo, fallbackDir);
   const fingerprints = await computeRepoFingerprints(gitTop);
@@ -1011,11 +1035,14 @@ async function main() {
     verdict: totalFail === 0 ? "PASS" : "FAIL",
     totalFail,
     counts: {
+      viewportAspect: failViewportAspect,
       customNonText: failNonTextComp,
       repoComponents: failRegisteredComp,
       textContract: failTextNodes,
       nonTextTiles: failNonTextTiles,
     },
+    wholeRaw: { px: wholeRaw.px, ssim: wholeRaw.ssim },
+    wholeNonText: { px: wholeNT.px, ssim: wholeNT.ssim },
     groundTruthSha256: sha256File(figmaPath),
     renderedPngSha256: sha256File(renderedPath),
     ...fingerprints,
@@ -1033,7 +1060,7 @@ async function main() {
     `\nFINAL VERDICT: ${
       totalFail === 0
         ? "PASS (0 failures)"
-        : `FAIL (CustomNonText=${failNonTextComp}, RepoComponents=${failRegisteredComp}, TextContract=${failTextNodes}, NonTextTiles=${failNonTextTiles})`
+        : `FAIL (ViewportAspect=${failViewportAspect}, CustomNonText=${failNonTextComp}, RepoComponents=${failRegisteredComp}, TextContract=${failTextNodes}, NonTextTiles=${failNonTextTiles})`
     }`
   );
   process.exit(totalFail === 0 ? 0 : 1);

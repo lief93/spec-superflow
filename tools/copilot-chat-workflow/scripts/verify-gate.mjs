@@ -89,6 +89,7 @@ function parseCliArgs(argv) {
     kind: "",
     repo: process.cwd(),
     issue: "",
+    indexRaw: "",
     platform: "",
     device: "",
     packageName: "",
@@ -108,6 +109,8 @@ function parseCliArgs(argv) {
     else if (a === "--kind" && argv[i + 1]) args.kind = argv[++i].trim();
     else if (a === "--repo" && argv[i + 1]) args.repo = path.resolve(argv[++i]);
     else if (a === "--issue" && argv[i + 1]) args.issue = argv[++i].trim();
+    else if (a.startsWith("--index=")) args.indexRaw = a.slice("--index=".length).trim();
+    else if (a === "--index" && argv[i + 1] !== undefined) args.indexRaw = String(argv[++i]).trim();
     else if (a.startsWith("--platform=")) args.platform = a.slice("--platform=".length).trim().toLowerCase();
     else if (a === "--platform" && argv[i + 1]) args.platform = argv[++i].trim().toLowerCase();
     else if (a === "--device" && argv[i + 1]) args.device = argv[++i].trim();
@@ -117,6 +120,54 @@ function parseCliArgs(argv) {
     else if (a === "--forbid-text" && argv[i + 1] !== undefined) args.forbidTexts.push(String(argv[++i]));
   }
   return args;
+}
+
+function validateItemIndex(indexRaw, listPath) {
+  const raw = String(indexRaw || "").trim();
+  if (!raw) return { ok: true, itemIndex: null };
+  if (!/^[1-9]\d*$/.test(raw)) {
+    return {
+      ok: false,
+      exitCode: 1,
+      stage: "SINGLE_INDEX_REQUIRED",
+      error:
+        "[SINGLE_INDEX_REQUIRED] verify-gate.mjs accepts only a single 1-based --index <k> per invocation (batch comma lists or ranges are forbidden).",
+    };
+  }
+  const itemIndex = Number(raw);
+  if (listPath && fs.existsSync(listPath)) {
+    try {
+      const list = JSON.parse(fs.readFileSync(listPath, "utf8"));
+      if (Array.isArray(list) && (itemIndex < 1 || itemIndex > list.length)) {
+        return {
+          ok: false,
+          exitCode: 1,
+          stage: "INVALID_ITEM_INDEX",
+          error: `[INVALID_ITEM_INDEX] --index ${itemIndex} is out of range for feature_list.json (1..${list.length}).`,
+        };
+      }
+    } catch {}
+  }
+  return { ok: true, itemIndex };
+}
+
+function filterMatchingVerifiedItems(prevVerifiedItems, fps) {
+  const out = {};
+  if (!prevVerifiedItems || typeof prevVerifiedItems !== "object") return out;
+  const curSet = new Set(Object.values(fps).filter(Boolean));
+  for (const [k, entry] of Object.entries(prevVerifiedItems)) {
+    if (!entry || typeof entry !== "object") continue;
+    const entryFps = [
+      entry.diffFingerprint,
+      entry.threeDotPatchFingerprint,
+      entry.committedDiffFingerprint,
+      entry.committedThreeDotFingerprint,
+    ].filter(Boolean);
+    if (entryFps.some((fp) => curSet.has(fp))) {
+      out[k] = entry;
+    }
+  }
+  return out;
 }
 
 function computeAllFingerprints(gitTop, base = "") {
@@ -257,16 +308,21 @@ function checkAndroidLogcatForCrash(deviceArgs, packageName, gitTop) {
 function dumpLiveUiHierarchy(platform, device, gitTop, cmdOutput) {
   if (platform === "android") {
     const deviceArgs = device ? ["-s", device] : [];
-    spawnSync("adb", [...deviceArgs, "shell", "uiautomator", "dump", "/sdcard/sf_uidump.xml"], {
+    const dumpRes = spawnSync("adb", [...deviceArgs, "shell", "uiautomator", "dump", "/sdcard/sf_uidump.xml"], {
       cwd: gitTop,
       encoding: "utf8",
     });
-    const catRes = spawnSync("adb", [...deviceArgs, "shell", "cat", "/sdcard/sf_uidump.xml"], {
-      cwd: gitTop,
-      encoding: "utf8",
-    });
-    let dump = String(catRes.stdout || "");
-    if (!dump.trim() || catRes.status !== 0) {
+    let dump = "";
+    if (!dumpRes.error && dumpRes.status === 0) {
+      const catRes = spawnSync("adb", [...deviceArgs, "shell", "cat", "/sdcard/sf_uidump.xml"], {
+        cwd: gitTop,
+        encoding: "utf8",
+      });
+      if (!catRes.error && catRes.status === 0) {
+        dump = String(catRes.stdout || "");
+      }
+    }
+    if (!dump.trim()) {
       const ttyRes = spawnSync("adb", [...deviceArgs, "exec-out", "uiautomator", "dump", "/dev/tty"], {
         cwd: gitTop,
         encoding: "utf8",
@@ -344,6 +400,11 @@ export function runVerifyGate(args) {
   const gitTop = paths.gitTop;
   const command = Array.isArray(args.command) ? args.command : [];
   const cmdString = command.join(" ").trim();
+  const idxCheck = validateItemIndex(args.indexRaw || "", paths.listPath);
+  if (!idxCheck.ok) {
+    return { ...idxCheck, kind };
+  }
+  const itemIndex = idxCheck.itemIndex;
 
   if (kind === "build-test") {
     if (command.length === 0) {
@@ -371,13 +432,24 @@ export function runVerifyGate(args) {
     const evidencePath = path.join(paths.issueDir, "build_test_evidence.json");
     const prev = readPreviousMatchingEvidence(evidencePath, fps);
     const commands = mergeUniqueStrings(prev?.commands, [cmdString]);
+    const nowIso = new Date().toISOString();
+    const verifiedItems = filterMatchingVerifiedItems(prev?.verifiedItems, fps);
+    if (itemIndex !== null) {
+      verifiedItems[String(itemIndex)] = {
+        index: itemIndex,
+        command: cmdString,
+        ...fps,
+        verifiedAt: nowIso,
+      };
+    }
     const payload = {
       schemaVersion: 1,
       kind: "build-test",
       ok: true,
       commands,
+      verifiedItems,
       ...fps,
-      verifiedAt: new Date().toISOString(),
+      verifiedAt: nowIso,
     };
     fs.mkdirSync(paths.issueDir, { recursive: true });
     fs.writeFileSync(evidencePath, JSON.stringify(payload, null, 2) + "\n", "utf8");
@@ -385,6 +457,16 @@ export function runVerifyGate(args) {
   }
 
   // --kind runtime-e2e
+  if (fs.existsSync(paths.listPath) && !itemIndex) {
+    return {
+      ok: false,
+      exitCode: 1,
+      kind,
+      stage: "ITEM_INDEX_REQUIRED",
+      error:
+        "[ITEM_INDEX_REQUIRED] verify-gate.mjs --kind runtime-e2e requires --index <1..N> specifying the single feature_list.json item being verified.",
+    };
+  }
   const expectTexts = Array.isArray(args.expectTexts) ? args.expectTexts : [];
   const forbidTexts = Array.isArray(args.forbidTexts) ? args.forbidTexts : [];
   if (command.length === 0 && expectTexts.length === 0) {
@@ -429,6 +511,7 @@ export function runVerifyGate(args) {
     }
   }
 
+  let observedUiTexts = [];
   if (expectTexts.length > 0 || forbidTexts.length > 0) {
     if (platform === "android") {
       const deviceArgs = args.device ? ["-s", args.device] : [];
@@ -447,6 +530,15 @@ export function runVerifyGate(args) {
 
     const rawDump = dumpLiveUiHierarchy(platform, args.device || "", gitTop, cmdOutput);
     const { decoded, strings } = extractUiStrings(rawDump);
+    const seenUi = new Set();
+    for (const s of strings) {
+      const trimmed = String(s || "").trim();
+      if (trimmed && !seenUi.has(trimmed)) {
+        seenUi.add(trimmed);
+        observedUiTexts.push(trimmed);
+        if (observedUiTexts.length >= 200) break;
+      }
+    }
 
     for (const forbidden of forbidTexts) {
       const trimmedForbidden = String(forbidden).trim();
@@ -486,6 +578,19 @@ export function runVerifyGate(args) {
   const commands = mergeUniqueStrings(prev?.commands, cmdString ? [cmdString] : []);
   const mergedExpect = mergeUniqueStrings(prev?.expectTexts, expectTexts);
   const mergedForbid = mergeUniqueStrings(prev?.forbidTexts, forbidTexts);
+  const nowIso = new Date().toISOString();
+  const verifiedItems = filterMatchingVerifiedItems(prev?.verifiedItems, fps);
+  if (itemIndex !== null) {
+    verifiedItems[String(itemIndex)] = {
+      index: itemIndex,
+      command: cmdString,
+      expectTexts,
+      forbidTexts,
+      observedUiTexts,
+      ...fps,
+      verifiedAt: nowIso,
+    };
+  }
   const payload = {
     schemaVersion: 1,
     kind: "runtime-e2e",
@@ -494,8 +599,10 @@ export function runVerifyGate(args) {
     commands,
     expectTexts: mergedExpect,
     forbidTexts: mergedForbid,
+    observedUiTexts,
+    verifiedItems,
     ...fps,
-    verifiedAt: new Date().toISOString(),
+    verifiedAt: nowIso,
   };
   fs.mkdirSync(paths.issueDir, { recursive: true });
   fs.writeFileSync(evidencePath, JSON.stringify(payload, null, 2) + "\n", "utf8");
