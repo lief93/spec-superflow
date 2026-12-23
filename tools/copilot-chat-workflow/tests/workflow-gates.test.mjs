@@ -1175,8 +1175,8 @@ test("9. 3-Layer Eval Graders enforce strict pstack blinding, RED-first transcri
     assert.equal(l2.ok, true);
     assert.equal(l2.score, 100);
 
-    // 5. Verify new Zero-Hint composite enterprise eval cases (TODO-607, TODO-608, TODO-609) graders & setupWorktree!
-    assert.equal(ENTERPRISE_TRAP_CASES.length, 9);
+    // 5. Verify enterprise eval cases (TODO-601..616) graders & setupWorktree!
+    assert.equal(ENTERPRISE_TRAP_CASES.length, 16);
     const c607 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-607");
     const c608 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-608");
     const c609 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-609");

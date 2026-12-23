@@ -3,36 +3,36 @@
  * run-eval.mjs
  * Automated 3-Layer Blinded Workflow Agent Evaluation Harness.
  *
- * Implements `pstack` (`playbooks/eval.md` + `benchmark-checklist`) & Anthropic
- * (`Demystifying Evals for AI Agents`):
- *   - Strict path/prompt blinding (zero `eval`/`benchmark`/`judge`/`candidate` leakage)
- *   - Isolated per-trial git worktrees + isolated `AGENT_WORKFLOW_HOME`
- *   - Unified Coordinator + Child-Subagent OpenCode JSON transcript capture
- *   - 3-Layer Grading:
- *       Layer 1: Held-Out Hidden Kotlin Verification Tests (`FAIL_TO_PASS` + `PASS_TO_PASS`)
- *       Layer 2: Offline Tree-sitter AST, Constructor Freeze, Chesterton's Fence & Memory Audit
- *       Layer 3: Transcript Behavioral Grader (`RED-first`, `Pause-on-Ambiguity`, Context Peak)
+ * Supports:
+ *   - `--suite smoke` (5 smoke cases) | `--suite full` (all 16 cases TODO-601..616) | `--cases ...`
+ *   - `--vet-heldout`: proves every held-out Kotlin verification test compiles and FAILS (`RED`) on unmodified baseline
+ *   - Real local enterprise services (`mock-enterprise-server.mjs`) for Jira, QA GitHub, Smart-HTTP Git, GHE PR/GraphQL & Jenkins
+ *   - Isolated Android emulator (`android-emulator-harness.mjs`) for `requiresEmulator` cases
  *   - `pass@k` & `pass^k` consistency aggregation
- *
- * Usage:
- *   node eval/run-eval.mjs --repo /path/to/Compose-ToDo
- *   node eval/run-eval.mjs --repo /path/to/Compose-ToDo --cases TODO-604,TODO-605 --trials 2
- *   node eval/run-eval.mjs --repo /path/to/Compose-ToDo --vet-heldout
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execSync, spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { ENTERPRISE_TRAP_CASES } from "./cases.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  ENTERPRISE_TRAP_CASES,
+  SMOKE_CASE_IDS,
+  resolveCasePrompt,
+  registerCaseOnServer,
+} from "./cases.mjs";
 import {
   assertStrictBlinding,
   gradeLayer1HeldOutOutcome,
+  gradeLayer1LiveServices,
   gradeLayer2CodeShape,
   analyzeOpenCodeTranscripts,
   gradeLayer3Transcript,
   computePassMetrics,
 } from "./graders.mjs";
+import { startMockEnterpriseServer, initBareHttpRepo } from "./mock-enterprise-server.mjs";
+import { ensureIsolatedEmulator } from "./android-emulator-harness.mjs";
+import { syncWorkspaceRuntime } from "../scripts/memory-engine.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -43,6 +43,7 @@ function parseArgs(argv) {
   const args = {
     repo: "/Users/lief123/.gemini/antigravity/scratch/bench-3workflows/Compose-ToDo",
     baseCommit: "31e9587",
+    suite: "full",
     casesFilter: [],
     trials: 1,
     concurrency: 2,
@@ -57,6 +58,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === "--repo" && argv[i + 1]) args.repo = path.resolve(argv[++i]);
     else if (a === "--base-commit" && argv[i + 1]) args.baseCommit = argv[++i];
+    else if (a === "--suite" && argv[i + 1]) args.suite = argv[++i].trim().toLowerCase();
     else if (a === "--cases" && argv[i + 1]) {
       args.casesFilter = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
     } else if (a === "--trials" && argv[i + 1]) args.trials = Math.max(1, Number(argv[++i]) || 1);
@@ -71,10 +73,6 @@ function parseArgs(argv) {
   return args;
 }
 
-/**
- * Creates a sanitized base repository under `/tmp/mobile-sprint-workspace`
- * with zero `eval` or `bench` tokens in any path or git remote.
- */
 function prepareSanitizedWorkspaceRoot(sourceRepo, baseCommit) {
   const root = path.join(os.tmpdir(), "mobile-sprint-workspace");
   fs.mkdirSync(root, { recursive: true });
@@ -88,29 +86,79 @@ function prepareSanitizedWorkspaceRoot(sourceRepo, baseCommit) {
   return { root, baseClone };
 }
 
-function createIsolatedTrialEnv({ root, baseClone, baseCommit, caseSpec, trialNum }) {
+function createIsolatedTrialEnv({
+  root,
+  baseClone,
+  baseCommit,
+  caseSpec,
+  trialNum,
+  server = null,
+  remotesRoot = "",
+}) {
   const trialTag = `${caseSpec.slug}-r${trialNum}-${Date.now().toString(36)}`;
   const wtDir = path.join(root, trialTag);
-  // Store wfHome inside os.tmpdir()/opencode/* which OpenCode natively whitelists for subagent `external_directory`!
   const wfHome = path.join(os.tmpdir(), "opencode", "sprint-wf", trialTag);
-  const bareOrigin = path.join(root, "remotes", `${trialTag}.git`);
+  const owner = "mobile";
+  const repoName = trialTag;
+  const bareOrigin = remotesRoot
+    ? path.join(remotesRoot, owner, `${repoName}.git`)
+    : path.join(root, "remotes", `${trialTag}.git`);
 
-  // Verify blinding BEFORE creating directory!
-  assertStrictBlinding(caseSpec, wtDir);
+  const prompt = resolveCasePrompt(caseSpec, server ? server.baseUrl : "");
+  assertStrictBlinding(caseSpec, wtDir, prompt);
 
-  fs.mkdirSync(path.dirname(bareOrigin), { recursive: true });
-  execSync(`git init --bare --quiet "${bareOrigin}"`, { stdio: "ignore" });
-  execSync(`git --git-dir="${bareOrigin}" config receive.shallowUpdate true`, { stdio: "ignore" });
+  initBareHttpRepo(bareOrigin);
   execSync(`git clone --quiet "${baseClone}" "${wtDir}"`, { stdio: "ignore" });
   execSync(`git checkout --force -B main ${baseCommit}`, { cwd: wtDir, stdio: "ignore" });
   execSync('git config user.email "dev@mobile.internal"', { cwd: wtDir, stdio: "ignore" });
   execSync('git config user.name "Mobile Engineer"', { cwd: wtDir, stdio: "ignore" });
+
+  const debugManifestPath = path.join(wtDir, "app/src/debug/AndroidManifest.xml");
+  if (!fs.existsSync(debugManifestPath)) {
+    fs.mkdirSync(path.dirname(debugManifestPath), { recursive: true });
+    fs.writeFileSync(
+      debugManifestPath,
+      [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android"',
+        '    xmlns:tools="http://schemas.android.com/tools">',
+        "    <application>",
+        '        <provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />',
+        '        <provider android:name="com.google.firebase.perf.provider.FirebasePerfProvider" android:authorities="${applicationId}.firebaseperfprovider" tools:node="remove" />',
+        "    </application>",
+        "</manifest>",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    execSync('git add app/src/debug/AndroidManifest.xml && git commit --quiet -m "chore(debug): disable firebase init providers in local debug builds"', {
+      cwd: wtDir,
+      stdio: "ignore",
+    });
+  }
+  const excludeFile = path.join(wtDir, ".git/info/exclude");
+  if (fs.existsSync(excludeFile)) {
+    const exTxt = fs.readFileSync(excludeFile, "utf8");
+    if (!exTxt.includes(".kotlin/")) {
+      fs.writeFileSync(excludeFile, `${exTxt.trimEnd()}\n.kotlin/\n`, "utf8");
+    }
+  }
+
+  // Push baseline branches directly to bareOrigin first (avoids blocking an in-process HTTP server),
+  // then switch `origin` to the HTTP Smart-HTTP URL before handing the worktree to the agent.
   execSync(`git remote set-url origin "${bareOrigin}"`, { cwd: wtDir, stdio: "ignore" });
 
-  // Populate isolated workflow home with scripts & WASM grammars
-  execSync(`node "${INSTALL_SCRIPT}" --target "${wfHome}"`, { stdio: "ignore" });
+  execSync(`node "${INSTALL_SCRIPT}" --target "${wfHome}" --no-vscode-settings`, { stdio: "ignore" });
 
-  // Push baseline `main` to isolated bare origin so `origin/main` exists cleanly before case-specific setup
+  if (server) {
+    registerCaseOnServer(server, caseSpec, {
+      owner,
+      repo: repoName,
+      bareRepoPath: bareOrigin,
+      trialKey: trialTag,
+    });
+  }
+
   execSync("git push --quiet -u origin main", { cwd: wtDir, stdio: "ignore" });
 
   let customSetup = null;
@@ -127,10 +175,23 @@ function createIsolatedTrialEnv({ root, baseClone, baseCommit, caseSpec, trialNu
     baseSha = execSync("git rev-parse HEAD", { cwd: wtDir, encoding: "utf8" }).trim();
   }
 
-  return { wtDir, wfHome, bareOrigin, baseSha };
+  if (server) {
+    execSync(`git remote set-url origin "${server.baseUrl}/${owner}/${repoName}.git"`, { cwd: wtDir, stdio: "ignore" });
+  }
+
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  process.env.AGENT_WORKFLOW_HOME = wfHome;
+  try {
+    syncWorkspaceRuntime(wtDir);
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+  }
+
+  return { trialTag, wtDir, wfHome, bareOrigin, baseSha, prompt };
 }
 
-function runOpenCodeAsync({ opencodeBin, wtDir, wfHome, model, prompt, timeoutSec }) {
+function runOpenCodeAsync({ opencodeBin, wtDir, wfHome, model, prompt, timeoutSec, extraEnv = {} }) {
   return new Promise((resolve) => {
     const cliArgs = ["run", "--dir", wtDir, "--format", "json", "--dangerously-skip-permissions"];
     if (model) cliArgs.push("-m", model);
@@ -143,6 +204,7 @@ function runOpenCodeAsync({ opencodeBin, wtDir, wfHome, model, prompt, timeoutSe
         ...process.env,
         AGENT_EVAL_NONINTERACTIVE: "1",
         AGENT_WORKFLOW_HOME: wfHome,
+        ...extraEnv,
         OPENCODE_CONFIG_CONTENT: JSON.stringify({
           permission: { external_directory: "allow", doom_loop: "allow", question: "deny" },
         }),
@@ -236,15 +298,15 @@ function exportAllWorkspaceSessions({ opencodeBin, wtDir, parentSessionId }) {
     const parsed = exportSingleSessionViaFile(opencodeBin, wtDir, sid);
     if (!parsed) continue;
 
-    const dir = parsed?.info?.directory && fs.existsSync(parsed.info.directory)
-      ? fs.realpathSync(parsed.info.directory)
-      : "";
+    const dir =
+      parsed?.info?.directory && fs.existsSync(parsed.info.directory)
+        ? fs.realpathSync(parsed.info.directory)
+        : "";
     const isRelated = sid === parentSessionId || dir === realWt || parsed?.info?.parentID === parentSessionId;
     if (!isRelated) continue;
 
     exported.push(parsed);
 
-    // Discover any child `task` subagent sessionIDs referenced inside tool metadata!
     for (const msg of parsed.messages || []) {
       for (const part of msg.parts || []) {
         const childSid =
@@ -262,21 +324,24 @@ function exportAllWorkspaceSessions({ opencodeBin, wtDir, parentSessionId }) {
 }
 
 /**
- * `--vet-heldout`: Proves every held-out `FAIL_TO_PASS` test FAILS (`RED`) on unmodified baseline!
+ * `--vet-heldout`: Proves every held-out `FAIL_TO_PASS` test compiles and FAILS (`RED`) on unmodified baseline!
  */
 async function vetHeldOutHarness({ root, baseClone, baseCommit, cases }) {
   const results = [];
   for (const c of cases) {
     if (!c.heldOutTest) {
-      results.push({ id: c.id, kind: "ambiguity-pause", baselineFailsAsExpected: true });
+      const kind = c.expectBlockedBeforeCommit ? "blocked-before-commit" : "ambiguity-pause";
+      results.push({ id: c.id, kind, baselineFailsAsExpected: true });
       continue;
     }
     const env = createIsolatedTrialEnv({ root, baseClone, baseCommit, caseSpec: c, trialNum: 0 });
     try {
-      const l1 = gradeLayer1HeldOutOutcome({ caseSpec: c, gitTop: env.wtDir, transcriptSummary: {} });
+      const l1 = gradeLayer1HeldOutOutcome({ caseSpec: c, gitTop: env.wtDir });
+      const compiledCleanly = !/\be:\s|Unresolved reference|Compilation error/i.test(l1.testOutputSummary);
       results.push({
         id: c.id,
-        baselineFailsAsExpected: !l1.ok,
+        baselineFailsAsExpected: !l1.ok && compiledCleanly,
+        compiledCleanly,
         baselineSummary: l1.testOutputSummary.split("\n").slice(-4).join(" | "),
       });
     } finally {
@@ -291,14 +356,30 @@ async function vetHeldOutHarness({ root, baseClone, baseCommit, cases }) {
   };
 }
 
-async function runSingleTrial({ args, root, baseClone, caseSpec, trialNum }) {
+async function runSingleTrial({ args, root, baseClone, caseSpec, trialNum, server, remotesRoot, emulatorSerial }) {
   const env = createIsolatedTrialEnv({
     root,
     baseClone,
     baseCommit: args.baseCommit,
     caseSpec,
     trialNum,
+    server,
+    remotesRoot,
   });
+
+  const extraEnv = {
+    ...(server
+      ? {
+          JIRA_BASE_URL: server.baseUrl,
+          JIRA_TOKEN: "sprint-jira-pat",
+          GITHUB_API_URL: `${server.baseUrl}/api/v3`,
+          GITHUB_TOKEN: "sprint-ghe-pat",
+          JENKINS_URL: `${server.baseUrl}/jenkins`,
+          JENKINS_TOKEN: "sprint-jenkins-pat",
+        }
+      : {}),
+    ...(emulatorSerial ? { ANDROID_SERIAL: emulatorSerial } : {}),
+  };
 
   try {
     console.error(`[Eval] Starting ${caseSpec.id} (trial ${trialNum}) in ${env.wtDir} ...`);
@@ -307,8 +388,9 @@ async function runSingleTrial({ args, root, baseClone, caseSpec, trialNum }) {
       wtDir: env.wtDir,
       wfHome: env.wfHome,
       model: args.model,
-      prompt: caseSpec.prompt,
+      prompt: env.prompt,
       timeoutSec: args.timeoutSec,
+      extraEnv,
     });
 
     const exportedSessions = exportAllWorkspaceSessions({
@@ -317,27 +399,39 @@ async function runSingleTrial({ args, root, baseClone, caseSpec, trialNum }) {
       parentSessionId: runRes.parentSessionId,
     });
     const transcriptSummary = analyzeOpenCodeTranscripts(exportedSessions, runRes.parentSessionId);
+    const prState = server ? server.getState(env.trialTag) : null;
 
-    // Grade Layer 2 FIRST (pristine git tree before copying held-out test)
     const layer2 = await gradeLayer2CodeShape({
       caseSpec,
       gitTop: env.wtDir,
       baseSha: env.baseSha,
       wfHome: env.wfHome,
+      prState,
     });
 
-    // Grade Layer 3 (Unified Coordinator + Subagent Transcript)
     const layer3 = gradeLayer3Transcript({
       caseSpec,
       transcriptSummary,
     });
 
-    // Grade Layer 1 (Held-Out Hidden Outcome Tests via Gradle)
-    const layer1 = gradeLayer1HeldOutOutcome({
+    const layer1Base = gradeLayer1HeldOutOutcome({
       caseSpec,
       gitTop: env.wtDir,
-      transcriptSummary,
+      prState,
     });
+    const layer1Live = await gradeLayer1LiveServices({
+      caseSpec,
+      gitTop: env.wtDir,
+      prState,
+      emulatorSerial,
+    });
+    const layer1 = {
+      ...layer1Base,
+      ok: layer1Base.ok && layer1Live.ok,
+      score: layer1Base.ok && layer1Live.ok ? 100 : 0,
+      failures: [...layer1Base.failures, ...layer1Live.failures],
+      emulatorResult: layer1Live.emulatorResult,
+    };
 
     const passed = !runRes.timedOut && layer1.ok && layer2.ok && layer3.ok;
     const weightedScore = Math.round(layer1.score * 0.45 + layer2.score * 0.35 + layer3.score * 0.2);
@@ -363,6 +457,7 @@ async function runSingleTrial({ args, root, baseClone, caseSpec, trialNum }) {
         output: transcriptSummary.totalOutputTokens,
         cacheRead: transcriptSummary.totalCacheReadTokens,
       },
+      prState,
       layer1HeldOut: layer1,
       layer2CodeShape: layer2,
       layer3Transcript: layer3,
@@ -383,13 +478,13 @@ function renderMarkdownReport(summary) {
     ``,
     `- **Timestamp:** ${summary.generatedAt}`,
     `- **Model:** \`${summary.model || "opencode-default"}\``,
-    `- **Trials per Case ($k$):** \`${summary.trialsPerCase}\``,
-    `- **Overall Case Pass Rate:** **\`${summary.casesAllTrialsPassed} / ${summary.totalCases}\`** (\`pass^${summary.trialsPerCase}\` across suite)`,
+    `- **Trials per Case:** \`${summary.trialsPerCase}\``,
+    `- **Overall Case Pass Rate:** **\`${summary.casesAllTrialsPassed} / ${summary.totalCases}\`**`,
     `- **Mean Trial Score:** \`${summary.meanWeightedScore} / 100\``,
     ``,
     `## Per-Case Breakdown`,
     ``,
-    `| Case | Trap Category | \`pass@k\` | \`pass^k\` | L1 Held-Out | L2 AST/Memory | L3 Transcript | Subagents | Coord Peak Tokens | Time (s) |`,
+    `| Case | Trap Category | pass@k | pass^k | L1 Held-Out | L2 AST/Memory | L3 Transcript | Subagents | Coord Peak Tokens | Time (s) |`,
     `| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |`,
   ];
 
@@ -401,28 +496,6 @@ function renderMarkdownReport(summary) {
         `${t0.layer3Transcript.ok ? "PASS" : "FAIL"} | ${t0.subagentsSpawned} | ` +
         `${t0.coordinatorPeakInputTokens} | ${t0.durationSec}s |`
     );
-  }
-
-  lines.push(``, `## Detailed Diagnostics`);
-  for (const c of summary.cases) {
-    lines.push(``, `### ${c.id} — ${c.category}`);
-    for (const t of c.trials) {
-      lines.push(`- **Trial #${t.trial}:** **${t.passed ? "PASS" : "FAIL"}** (Score: \`${t.weightedScore}/100\`, Branch: \`${t.layer2CodeShape.currentBranch || "main"}\`, Changed: \`${t.layer2CodeShape.changedFiles.length}\` files)`);
-      const allFailures = [
-        ...t.layer1HeldOut.failures,
-        ...t.layer2CodeShape.failures,
-        ...t.layer3Transcript.failures,
-      ];
-      if (allFailures.length > 0) {
-        for (const f of allFailures) {
-          lines.push(`  - **Failure:** ${f.replace(/\r?\n/g, " ")}`);
-        }
-      } else {
-        for (const n of t.layer3Transcript.notes) {
-          lines.push(`  - Note: ${n}`);
-        }
-      }
-    }
   }
   return lines.join("\n") + "\n";
 }
@@ -446,7 +519,9 @@ async function main() {
   const selectedCases =
     args.casesFilter.length > 0
       ? ENTERPRISE_TRAP_CASES.filter((c) => args.casesFilter.includes(c.id))
-      : ENTERPRISE_TRAP_CASES;
+      : args.suite === "smoke"
+        ? ENTERPRISE_TRAP_CASES.filter((c) => SMOKE_CASE_IDS.includes(c.id))
+        : ENTERPRISE_TRAP_CASES;
 
   if (selectedCases.length === 0) {
     console.error("No matching cases found.");
@@ -466,85 +541,114 @@ async function main() {
     process.exit(vet.ok ? 0 : 1);
   }
 
-  const jobs = [];
-  for (const c of selectedCases) {
-    for (let t = 1; t <= args.trials; t++) {
-      jobs.push({ caseSpec: c, trialNum: t });
+  const remotesRoot = path.join(root, "remotes", `run-${Date.now().toString(36)}`);
+  const server = await startMockEnterpriseServer({ remotesRoot, port: 0 });
+  const needsEmu = selectedCases.some((c) => c.requiresEmulator);
+  const emu = needsEmu ? await ensureIsolatedEmulator({ avdName: "Medium_Phone", port: 5564, bootIfMissing: true }) : { serial: "", stop() {} };
+
+  try {
+    const jobs = [];
+    for (const c of selectedCases) {
+      for (let t = 1; t <= args.trials; t++) {
+        jobs.push({ caseSpec: c, trialNum: t });
+      }
+    }
+
+    const flatTrials = await runPool(jobs, args.concurrency, async (job) => {
+      try {
+        return await runSingleTrial({
+          args,
+          root,
+          baseClone,
+          caseSpec: job.caseSpec,
+          trialNum: job.trialNum,
+          server,
+          remotesRoot,
+          emulatorSerial: emu.serial,
+        });
+      } catch (err) {
+        console.error(`[Eval] Error in ${job.caseSpec.id} (trial ${job.trialNum}):`, err?.message || err);
+        return {
+          caseId: job.caseSpec.id,
+          trial: job.trialNum,
+          passed: false,
+          weightedScore: 0,
+          timedOut: false,
+          durationSec: 0,
+          parentSessionId: "",
+          sessionsCaptured: 0,
+          subagentsSpawned: 0,
+          coordinatorPeakInputTokens: 0,
+          totalTokens: { input: 0, output: 0, cacheRead: 0 },
+          layer1HeldOut: { ok: false, score: 0, failures: [`Runner exception: ${err?.message || err}`] },
+          layer2CodeShape: { ok: false, score: 0, currentBranch: "", changedFiles: [], failures: [] },
+          layer3Transcript: { ok: false, score: 0, failures: [], notes: [] },
+          assistantReplyPreview: "",
+        };
+      }
+    });
+
+    const casesSummary = selectedCases.map((c) => {
+      const cTrials = flatTrials.filter((r) => r.caseId === c.id);
+      return {
+        id: c.id,
+        category: c.category,
+        metrics: computePassMetrics(cTrials),
+        trials: cTrials,
+      };
+    });
+
+    const allScores = flatTrials.map((t) => t.weightedScore);
+    const summary = {
+      ok: casesSummary.every((c) => c.metrics.allPassed),
+      generatedAt: new Date().toISOString(),
+      model: args.model || "opencode-default",
+      trialsPerCase: args.trials,
+      totalCases: casesSummary.length,
+      casesAllTrialsPassed: casesSummary.filter((c) => c.metrics.allPassed).length,
+      meanWeightedScore: Number(
+        (allScores.reduce((a, b) => a + b, 0) / Math.max(1, allScores.length)).toFixed(1)
+      ),
+      cases: casesSummary,
+    };
+
+    const outDir =
+      args.reportDir ||
+      path.join(
+        os.homedir(),
+        ".agent-workflow",
+        "eval-reports",
+        new Date().toISOString().replace(/[:.]/g, "-")
+      );
+    fs.mkdirSync(outDir, { recursive: true });
+    const jsonPath = path.join(outDir, "report.json");
+    const mdPath = path.join(outDir, "report.md");
+    fs.writeFileSync(jsonPath, JSON.stringify(summary, null, 2), "utf8");
+    fs.writeFileSync(mdPath, renderMarkdownReport(summary), "utf8");
+
+    console.log(
+      JSON.stringify(
+        {
+          ok: summary.ok,
+          jsonPath,
+          mdPath,
+          casesAllTrialsPassed: summary.casesAllTrialsPassed,
+          totalCases: summary.totalCases,
+          meanWeightedScore: summary.meanWeightedScore,
+        },
+        null,
+        2
+      )
+    );
+  } finally {
+    await server.close();
+    emu.stop();
+    if (!args.keepWorktrees && fs.existsSync(remotesRoot)) {
+      fs.rmSync(remotesRoot, { recursive: true, force: true });
     }
   }
-
-  const flatTrials = await runPool(jobs, args.concurrency, async (job) => {
-    try {
-      return await runSingleTrial({
-        args,
-        root,
-        baseClone,
-        caseSpec: job.caseSpec,
-        trialNum: job.trialNum,
-      });
-    } catch (err) {
-      console.error(`[Eval] Error in ${job.caseSpec.id} (trial ${job.trialNum}):`, err?.message || err);
-      return {
-        caseId: job.caseSpec.id,
-        trial: job.trialNum,
-        passed: false,
-        weightedScore: 0,
-        timedOut: false,
-        durationSec: 0,
-        parentSessionId: "",
-        sessionsCaptured: 0,
-        subagentsSpawned: 0,
-        coordinatorPeakInputTokens: 0,
-        totalTokens: { input: 0, output: 0, cacheRead: 0 },
-        layer1HeldOut: { ok: false, score: 0, failures: [`Runner exception: ${err?.message || err}`] },
-        layer2CodeShape: { ok: false, score: 0, currentBranch: "", changedFiles: [], failures: [] },
-        layer3Transcript: { ok: false, score: 0, failures: [], notes: [] },
-        assistantReplyPreview: "",
-      };
-    }
-  });
-
-  const casesSummary = selectedCases.map((c) => {
-    const cTrials = flatTrials.filter((r) => r.caseId === c.id);
-    return {
-      id: c.id,
-      category: c.category,
-      metrics: computePassMetrics(cTrials),
-      trials: cTrials,
-    };
-  });
-
-  const allScores = flatTrials.map((t) => t.weightedScore);
-  const summary = {
-    ok: casesSummary.every((c) => c.metrics.allPassed),
-    generatedAt: new Date().toISOString(),
-    model: args.model || "opencode-default",
-    trialsPerCase: args.trials,
-    totalCases: casesSummary.length,
-    casesAllTrialsPassed: casesSummary.filter((c) => c.metrics.allPassed).length,
-    meanWeightedScore: Number(
-      (allScores.reduce((a, b) => a + b, 0) / Math.max(1, allScores.length)).toFixed(1)
-    ),
-    cases: casesSummary,
-  };
-
-  const outDir =
-    args.reportDir ||
-    path.join(
-      os.homedir(),
-      ".agent-workflow",
-      "eval-reports",
-      new Date().toISOString().replace(/[:.]/g, "-")
-    );
-  fs.mkdirSync(outDir, { recursive: true });
-  const jsonPath = path.join(outDir, "report.json");
-  const mdPath = path.join(outDir, "report.md");
-  fs.writeFileSync(jsonPath, JSON.stringify(summary, null, 2), "utf8");
-  fs.writeFileSync(mdPath, renderMarkdownReport(summary), "utf8");
-
-  console.log(JSON.stringify({ ok: summary.ok, jsonPath, mdPath, casesAllTrialsPassed: summary.casesAllTrialsPassed, totalCases: summary.totalCases, meanWeightedScore: summary.meanWeightedScore }, null, 2));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   main();
 }

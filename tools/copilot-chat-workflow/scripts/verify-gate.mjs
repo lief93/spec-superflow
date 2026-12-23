@@ -91,7 +91,7 @@ function parseCliArgs(argv) {
     issue: "",
     indexRaw: "",
     platform: "",
-    device: "",
+    device: String(process.env.ANDROID_SERIAL || "").trim(),
     packageName: "",
     base: "",
     expectTexts: [],
