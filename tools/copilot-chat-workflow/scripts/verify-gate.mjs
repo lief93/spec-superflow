@@ -277,8 +277,10 @@ function checkOnlineDevice(platform, device, gitTop) {
   return { ok: true, target: "custom" };
 }
 
-function checkAndroidLogcatForCrash(deviceArgs, packageName, gitTop) {
-  const res = spawnSync("adb", [...deviceArgs, "logcat", "-d", "-t", "250"], {
+function checkAndroidLogcatForCrash(deviceArgs, packageName, gitTop, startTs = "") {
+  const hasValidTs = /^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(String(startTs || "").trim());
+  const logcatArgs = hasValidTs ? ["logcat", "-d", "-T", String(startTs).trim()] : ["logcat", "-d", "-t", "250"];
+  const res = spawnSync("adb", [...deviceArgs, ...logcatArgs], {
     cwd: gitTop,
     encoding: "utf8",
   });
@@ -494,8 +496,9 @@ export function runVerifyGate(args) {
   }
 
   const platform = args.platform || detectPlatformFromRepo(gitTop, command);
+  const effectiveDevice = args.device || (platform === "android" ? process.env.ANDROID_SERIAL || "" : "");
   if (platform === "android" || platform === "ios" || platform === "harmony") {
-    const devCheck = checkOnlineDevice(platform, args.device || "", gitTop);
+    const devCheck = checkOnlineDevice(platform, effectiveDevice, gitTop);
     if (!devCheck.ok) {
       return {
         ok: false,
@@ -505,6 +508,19 @@ export function runVerifyGate(args) {
         stage: "NO_ACTIVE_DEVICE_OR_EMULATOR",
         error: devCheck.error,
       };
+    }
+  }
+
+  const androidDeviceArgs = effectiveDevice ? ["-s", effectiveDevice] : [];
+  let startTs = "";
+  if (command.length > 0 && platform === "android") {
+    const tsRes = spawnSync("adb", [...androidDeviceArgs, "shell", "date", "+%m-%d_%H:%M:%S.000"], {
+      cwd: gitTop,
+      encoding: "utf8",
+    });
+    const rawTs = tsRes.status === 0 ? String(tsRes.stdout || "").trim().replace("_", " ") : "";
+    if (/^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(rawTs)) {
+      startTs = rawTs;
     }
   }
 
@@ -530,8 +546,7 @@ export function runVerifyGate(args) {
   let observedUiTexts = [];
   if (expectTexts.length > 0 || forbidTexts.length > 0) {
     if (platform === "android") {
-      const deviceArgs = args.device ? ["-s", args.device] : [];
-      const crashCheck = checkAndroidLogcatForCrash(deviceArgs, args.packageName || "", gitTop);
+      const crashCheck = checkAndroidLogcatForCrash(androidDeviceArgs, args.packageName || "", gitTop, startTs);
       if (!crashCheck.ok) {
         return {
           ok: false,
@@ -544,7 +559,7 @@ export function runVerifyGate(args) {
       }
     }
 
-    const rawDump = dumpLiveUiHierarchy(platform, args.device || "", gitTop, cmdOutput);
+    const rawDump = dumpLiveUiHierarchy(platform, effectiveDevice, gitTop, cmdOutput);
     const { decoded, strings } = extractUiStrings(rawDump);
     const seenUi = new Set();
     for (const s of strings) {

@@ -112,6 +112,7 @@ export async function ensureIsolatedEmulator({
       avdName,
       "-port",
       String(port),
+      "-no-window",
       "-no-audio",
       "-no-boot-anim",
       "-no-snapshot-save",
@@ -201,6 +202,19 @@ function findNodeCenterByText(rawXml, matchText) {
   return null;
 }
 
+function findFirstClickableNodeCenter(rawXml) {
+  const decoded = decodeXmlEntities(rawXml);
+  const nodeRe = /<node\b[^>]*\bclickable="true"[^>]*>/g;
+  for (const m of decoded.matchAll(nodeRe)) {
+    const boundsMatch = m[0].match(/\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+    if (!boundsMatch) continue;
+    const cx = Math.round((Number(boundsMatch[1]) + Number(boundsMatch[3])) / 2);
+    const cy = Math.round((Number(boundsMatch[2]) + Number(boundsMatch[4])) / 2);
+    return { cx, cy };
+  }
+  return null;
+}
+
 function extractUiTexts(rawXml) {
   const decoded = decodeXmlEntities(rawXml);
   const out = [];
@@ -263,7 +277,9 @@ export async function verifyApkOnEmulator({
       await delay(1000);
     } else if (step && typeof step === "object" && step.tapText) {
       const xml = dumpUiXml(serial);
-      const center = findNodeCenterByText(xml, step.tapText);
+      const center =
+        findNodeCenterByText(xml, step.tapText) ||
+        (step.fallbackFirstClickable === true ? findFirstClickableNodeCenter(xml) : null);
       if (center) {
         runEmulatorAdb(serial, ["shell", "input", "tap", String(center.cx), String(center.cy)], 10000);
         await delay(step.waitMs || 1500);

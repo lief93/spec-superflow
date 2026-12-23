@@ -172,7 +172,7 @@ async function cmdPrepare(opts) {
     execSync('git config user.email "dev@mobile.internal"', { cwd: wtDir, stdio: "ignore" });
     execSync('git config user.name "Mobile Engineer"', { cwd: wtDir, stdio: "ignore" });
 
-    // Disable dummy Firebase providers in debug builds so app-debug.apk launches cleanly on headless AOSP emulators
+    // Disable firebase-perf & crashlytics collection in debug builds while keeping FirebaseInitProvider
     const debugManifestPath = path.join(wtDir, "app/src/debug/AndroidManifest.xml");
     if (!fs.existsSync(debugManifestPath)) {
       fs.mkdirSync(path.dirname(debugManifestPath), { recursive: true });
@@ -183,15 +183,19 @@ async function cmdPrepare(opts) {
           '<manifest xmlns:android="http://schemas.android.com/apk/res/android"',
           '    xmlns:tools="http://schemas.android.com/tools">',
           "    <application>",
-          '        <provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />',
-          '        <provider android:name="com.google.firebase.perf.provider.FirebasePerfProvider" android:authorities="${applicationId}.firebaseperfprovider" tools:node="remove" />',
+          '        <meta-data android:name="firebase_performance_collection_deactivated" android:value="true" />',
+          '        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />',
+          "        <provider",
+          '            android:name="com.google.firebase.perf.provider.FirebasePerfProvider"',
+          '            android:authorities="${applicationId}.firebaseperfprovider"',
+          '            tools:node="remove" />',
           "    </application>",
           "</manifest>",
           "",
         ].join("\n"),
         "utf8"
       );
-      execSync('git add app/src/debug/AndroidManifest.xml && git commit --quiet -m "chore(debug): disable firebase init providers in local debug builds"', {
+      execSync('git add app/src/debug/AndroidManifest.xml && git commit --quiet -m "chore(debug): disable firebase perf and crashlytics collection in local debug builds"', {
         cwd: wtDir,
         stdio: "ignore",
       });
@@ -213,22 +217,36 @@ async function cmdPrepare(opts) {
     // Register case on running server before pushing so Smart-HTTP tracks repo state
     if (serverUrl) {
       const ticket = materializeJiraTicket(caseSpec, serverUrl);
-      await fetch(`${serverUrl}/_internal/register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          issue: ticket,
-          qaFiles: caseSpec.qaFiles || [],
-          repo: {
-            owner,
-            repo: repoName,
-            bareRepoPath: bareOrigin,
-            trialKey: trialTag,
-            ciPolicy: caseSpec.ciPolicy || null,
-            initialThreads: caseSpec.initialThreads || [],
-          },
-        }),
+      const registerBody = JSON.stringify({
+        issue: ticket,
+        qaFiles: caseSpec.qaFiles || [],
+        repo: {
+          owner,
+          repo: repoName,
+          bareRepoPath: bareOrigin,
+          trialKey: trialTag,
+          ciPolicy: caseSpec.ciPolicy || null,
+          initialThreads: caseSpec.initialThreads || [],
+        },
       });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await fetch(`${serverUrl}/_internal/register`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Connection": "close",
+            },
+            body: registerBody,
+          });
+          break;
+        } catch (err) {
+          if (attempt === 0 && /fetch failed/i.test(String(err?.message || err))) {
+            continue;
+          }
+          throw err;
+        }
+      }
     }
 
     // Push baseline `main`
@@ -250,6 +268,7 @@ async function cmdPrepare(opts) {
 
     const envVars = {
       AGENT_WORKFLOW_HOME: wfHome,
+      ANDROID_HOME: process.env.ANDROID_HOME || path.join(os.homedir(), "Library/Android/sdk"),
       ...(serverUrl
         ? {
             JIRA_BASE_URL: serverUrl,
@@ -343,7 +362,7 @@ async function cmdGrade(opts) {
     try {
       const res = await fetch(
         `${manifest.serverUrl}/_internal/state?trialKey=${encodeURIComponent(trial.trialTag)}`,
-        { signal: AbortSignal.timeout(5000) }
+        { headers: { "Connection": "close" }, signal: AbortSignal.timeout(5000) }
       );
       if (res.ok) {
         const json = await res.json();

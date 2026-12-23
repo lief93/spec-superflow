@@ -868,6 +868,9 @@ export async function startMockEnterpriseServer({
     }
   });
 
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
+
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => {

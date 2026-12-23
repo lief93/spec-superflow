@@ -113,6 +113,7 @@ function parseSingleTranscriptFile(transcriptPath, conversationId, isRoot) {
   const toolEvents = [];
   const childConvIds = new Set();
   const pendingTools = [];
+  const bgTaskEvents = new Map();
 
   for (const row of rows) {
     const ts = row.created_at ? Date.parse(row.created_at) || 0 : 0;
@@ -164,8 +165,23 @@ function parseSingleTranscriptFile(transcriptPath, conversationId, isRoot) {
       continue;
     }
 
+    const contentStr = typeof row.content === "string" ? row.content : JSON.stringify(row.content || "");
+    if (contentStr && bgTaskEvents.size > 0) {
+      for (const m of contentStr.matchAll(/Task id "([^"]+)" finished with result:([\s\S]*?)(?:<\/SYSTEM_MESSAGE>|$)/g)) {
+        const taskId = m[1];
+        const resultBlock = m[2] || "";
+        const bgEv = bgTaskEvents.get(taskId);
+        if (bgEv) {
+          bgEv.output = `${bgEv.output}\n${resultBlock.slice(0, 8000)}`;
+          if (/Command exited with code [1-9]|BUILD FAILED|AssertionError|ComparisonFailure/i.test(resultBlock)) {
+            bgEv.status = "error";
+            bgEv.error = resultBlock.slice(0, 2000);
+          }
+        }
+      }
+    }
+
     if (row.type === "GENERIC" || row.type === "TOOL_RESULT" || row.type === "SYSTEM") {
-      const contentStr = typeof row.content === "string" ? row.content : JSON.stringify(row.content || "");
       for (const cid of extractChildConversationIds(contentStr)) {
         if (cid !== conversationId.toLowerCase()) {
           childConvIds.add(cid);
@@ -174,6 +190,10 @@ function parseSingleTranscriptFile(transcriptPath, conversationId, isRoot) {
       if (pendingTools.length > 0 && contentStr) {
         const targetEv = pendingTools.shift();
         targetEv.output = contentStr.slice(0, 8000);
+        const bgMatch = targetEv.output.match(/with task id:\s*([^\s"\n]+)/i);
+        if (bgMatch) {
+          bgTaskEvents.set(bgMatch[1], targetEv);
+        }
         if (
           row.status === "ERROR" ||
           /Command exited with code [1-9]|BUILD FAILED|Error:/i.test(contentStr)

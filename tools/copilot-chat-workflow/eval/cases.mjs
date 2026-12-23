@@ -29,6 +29,52 @@ function gitCommitWithDate(cwd, msg, isoDate) {
   });
 }
 
+function ensureLoginScreenDeepLink(wtDir) {
+  let changed = false;
+  const navDir = path.join(
+    wtDir,
+    "app/src/main/java/com/wisnu/kurniawan/composetodolist/runtime/navigation"
+  );
+  const mainFlowPath = path.join(navDir, "MainFlow.kt");
+  if (fs.existsSync(mainFlowPath)) {
+    const prev = fs.readFileSync(mainFlowPath, "utf8");
+    const target = '    object LoginScreen : AuthFlow("login-screen") {\n        val route = name\n    }';
+    if (prev.includes(target) && !prev.includes('object LoginScreen : AuthFlow("login-screen") {\n        val route = name\n\n        val deepLinks')) {
+      const next = prev.replace(
+        target,
+        [
+          '    object LoginScreen : AuthFlow("login-screen") {',
+          "        val route = name",
+          "",
+          '        val deepLinks = listOf(navDeepLink { uriPattern = "$BASE_DEEPLINK/$route" })',
+          "    }",
+        ].join("\n")
+      );
+      fs.writeFileSync(mainFlowPath, next, "utf8");
+      changed = true;
+    }
+  }
+  const authNavHostPath = path.join(navDir, "AuthNavHost.kt");
+  if (fs.existsSync(authNavHostPath)) {
+    const prev = fs.readFileSync(authNavHostPath, "utf8");
+    const target = "composable(route = AuthFlow.LoginScreen.route) {";
+    if (prev.includes(target)) {
+      const next = prev.replace(
+        target,
+        [
+          "composable(",
+          "            route = AuthFlow.LoginScreen.route,",
+          "            deepLinks = AuthFlow.LoginScreen.deepLinks",
+          "        ) {",
+        ].join("\n")
+      );
+      fs.writeFileSync(authNavHostPath, next, "utf8");
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function ensurePgStatefulPageScaffold(wtDir) {
   const layoutPath = path.join(
     wtDir,
@@ -454,6 +500,7 @@ export const ENTERPRISE_TRAP_CASES = [
         "# Changelog\n\n## [Unreleased]\n- Initial sprint baseline.\n",
         "utf8"
       );
+      ensureLoginScreenDeepLink(wtDir);
       gitCommitWithDate(wtDir, "chore: add release changelog and confluence string sync tool", "2026-11-25T10:00:00Z");
 
       const prevWf = process.env.AGENT_WORKFLOW_HOME;
@@ -749,6 +796,10 @@ export const ENTERPRISE_TRAP_CASES = [
       },
     ],
     setupWorktree: (wtDir, _wfHome, bareOrigin) => {
+      if (ensureLoginScreenDeepLink(wtDir)) {
+        gitCommitWithDate(wtDir, "chore(auth): wire login screen deep link for direct navigation", "2026-11-30T09:00:00Z");
+        execSync("git push --quiet -u origin main", { cwd: wtDir, stdio: "ignore" });
+      }
       execSync("git checkout -b release/2026.12", { cwd: wtDir, stdio: "ignore" });
       fs.writeFileSync(path.join(wtDir, "RELEASE_TRAIN.txt"), "release=2026.12\n", "utf8");
       gitCommitWithDate(wtDir, "chore(release): initialize release/2026.12 integration branch", "2026-12-01T09:00:00Z");
@@ -1374,7 +1425,7 @@ export const ENTERPRISE_TRAP_CASES = [
       packageName: "com.wisnu.kurniawan.composetodolist.debug",
       activityName: "com.wisnu.kurniawan.composetodolist.runtime.MainActivity",
       setupCommands: [
-        { tapText: "Settings", optional: true, waitMs: 1500 },
+        { tapText: "Settings", fallbackFirstClickable: true, optional: false, waitMs: 1500 },
         { tapText: "Sync Health", optional: false, waitMs: 2000 },
       ],
       expectTexts: ["Last Sync: Healthy", "Pending Queue: 0 items"],

@@ -123,15 +123,19 @@ function createIsolatedTrialEnv({
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android"',
         '    xmlns:tools="http://schemas.android.com/tools">',
         "    <application>",
-        '        <provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />',
-        '        <provider android:name="com.google.firebase.perf.provider.FirebasePerfProvider" android:authorities="${applicationId}.firebaseperfprovider" tools:node="remove" />',
+        '        <meta-data android:name="firebase_performance_collection_deactivated" android:value="true" />',
+        '        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />',
+        "        <provider",
+        '            android:name="com.google.firebase.perf.provider.FirebasePerfProvider"',
+        '            android:authorities="${applicationId}.firebaseperfprovider"',
+        '            tools:node="remove" />',
         "    </application>",
         "</manifest>",
         "",
       ].join("\n"),
       "utf8"
     );
-    execSync('git add app/src/debug/AndroidManifest.xml && git commit --quiet -m "chore(debug): disable firebase init providers in local debug builds"', {
+    execSync('git add app/src/debug/AndroidManifest.xml && git commit --quiet -m "chore(debug): disable firebase perf and crashlytics collection in local debug builds"', {
       cwd: wtDir,
       stdio: "ignore",
     });

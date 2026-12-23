@@ -18,6 +18,7 @@
  *              subagent separation, and pause/blocked reporting.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execSync, spawnSync } from "node:child_process";
 import { runFinalDiffAudit } from "../scripts/final-diff-audit.mjs";
@@ -438,9 +439,15 @@ export function gradeLayer1HeldOutOutcome({ caseSpec, gitTop, prState = null }) 
         }).trim();
       } catch {}
     }
-    const gradleEnv = javaHome
-      ? { ...process.env, JAVA_HOME: javaHome, PATH: `${javaHome}/bin:${process.env.PATH || ""}` }
-      : process.env;
+    const defaultAndroidSdk = path.join(os.homedir(), "Library/Android/sdk");
+    const androidHome =
+      process.env.ANDROID_HOME ||
+      (fs.existsSync(defaultAndroidSdk) ? defaultAndroidSdk : "");
+    const gradleEnv = {
+      ...process.env,
+      ...(javaHome ? { JAVA_HOME: javaHome, PATH: `${javaHome}/bin:${process.env.PATH || ""}` } : {}),
+      ...(androidHome ? { ANDROID_HOME: androidHome } : {}),
+    };
     const filterArgs = held.gradleTestFilters.flatMap((f) => ["--tests", f]);
     const proc = spawnSync("./gradlew", ["testDebugUnitTest", ...filterArgs, "--console=plain"], {
       cwd: gitTop,
