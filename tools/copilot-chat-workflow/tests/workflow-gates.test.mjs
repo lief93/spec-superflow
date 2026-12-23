@@ -3067,6 +3067,80 @@ test("17. Visual & Component Gate Adversarial Confusion Matrix (6 Positive Desig
     const neg7 = await runGate("neg7_extra_unrequested_control", neg7Img);
     assert.equal(neg7.status, 1);
     assert.match(neg7.stdout, /\[FAIL\]\[NonText\] Tile\(/);
+
+    // NEG-8: Same-color wrong 20x20dp icon (`>` chevron vs `+` cross in `#191919` on `#F8F8F8`) -> [Icon:ShapeMismatch]
+    const gtIconImg = buildGroundTruth();
+    // Draw `>` chevron inside [300, 320, 20, 20]
+    for (let d = 0; d < 6; d++) {
+      fillRect(gtIconImg, 306 + d, 324 + d, 2, 2, 0x191919ff);
+      fillRect(gtIconImg, 306 + d, 334 - d, 2, 2, 0x191919ff);
+    }
+    const gtIconPath = path.join(tmpDir, "gt_icon.png");
+    await gtIconImg.write(gtIconPath);
+    const neg8Img = buildHeadlessClean();
+    // Draw `+` cross of the exact same `#191919` stroke color inside [300, 320, 20, 20]
+    fillRect(neg8Img, 309, 323, 2, 14, 0x191919ff);
+    fillRect(neg8Img, 303, 329, 14, 2, 0x191919ff);
+    const neg8Path = path.join(tmpDir, "neg8_wrong_icon_shape.png");
+    await neg8Img.write(neg8Path);
+    const manifestWithIcon = {
+      ...manifest,
+      assets: [
+        ...manifest.assets,
+        { node_id: "1:60", name: "Row Chevron Icon", box_dp: [300, 320, 20, 20], file: "asset_1_60.png" },
+      ],
+    };
+    const manifestIconPath = path.join(tmpDir, "assets_manifest_icon.json");
+    fs.writeFileSync(manifestIconPath, JSON.stringify(manifestWithIcon, null, 2), "utf8");
+    const neg8 = spawnSync(process.execPath, [verifyGateScript, gtIconPath, neg8Path, manifestIconPath], {
+      env: { ...process.env, NODE_PATH: nodePathCandidate },
+      encoding: "utf8",
+    });
+    assert.equal(neg8.status, 1, `NEG-8 should fail:\n${neg8.stdout}`);
+    assert.match(neg8.stdout, /\[Icon:ShapeMismatch\]/);
+
+    // NEG-9: Subtle light-gray card background `#EAECEF` vs `#FFFFFF` white (delta ~ 18 < 28) -> [2.Color:Bg]
+    const gtCardBgImg = buildGroundTruth();
+    fillRect(gtCardBgImg, 24, 340, 312, 80, 0xeaecefff);
+    const gtCardBgPath = path.join(tmpDir, "gt_card_bg.png");
+    await gtCardBgImg.write(gtCardBgPath);
+    const neg9Img = buildHeadlessClean();
+    fillRect(neg9Img, 24, 340, 312, 80, 0xffffffff);
+    const neg9Path = path.join(tmpDir, "neg9_subtle_bg_mismatch.png");
+    await neg9Img.write(neg9Path);
+    const manifestWithCard = {
+      ...manifest,
+      components: [{ node_id: "1:70", name: "Summary Card", box_dp: [24, 340, 312, 80] }],
+    };
+    const manifestCardPath = path.join(tmpDir, "assets_manifest_card.json");
+    fs.writeFileSync(manifestCardPath, JSON.stringify(manifestWithCard, null, 2), "utf8");
+    const neg9 = spawnSync(process.execPath, [verifyGateScript, gtCardBgPath, neg9Path, manifestCardPath], {
+      env: { ...process.env, NODE_PATH: nodePathCandidate },
+      encoding: "utf8",
+    });
+    assert.equal(neg9.status, 1, `NEG-9 should fail:\n${neg9.stdout}`);
+    assert.match(neg9.stdout, /\[2\.Color:Bg\]/);
+
+    // NEG-10: Unrequested 1dp `#CBD5E1` perimeter border drawn around a borderless `#FFFFFF` custom card -> [5.Shape:Border]
+    const gtFlatCardImg = buildGroundTruth();
+    fillRect(gtFlatCardImg, 24, 340, 312, 80, 0xffffffff);
+    const gtFlatCardPath = path.join(tmpDir, "gt_flat_card.png");
+    await gtFlatCardImg.write(gtFlatCardPath);
+    const neg10Img = buildHeadlessClean();
+    fillRect(neg10Img, 24, 340, 312, 80, 0xffffffff);
+    // Draw 1dp `#CBD5E1` border on all 4 sides
+    fillRect(neg10Img, 24, 340, 312, 1, 0xcbd5e1ff);
+    fillRect(neg10Img, 24, 419, 312, 1, 0xcbd5e1ff);
+    fillRect(neg10Img, 24, 340, 1, 80, 0xcbd5e1ff);
+    fillRect(neg10Img, 335, 340, 1, 80, 0xcbd5e1ff);
+    const neg10Path = path.join(tmpDir, "neg10_unrequested_card_border.png");
+    await neg10Img.write(neg10Path);
+    const neg10 = spawnSync(process.execPath, [verifyGateScript, gtFlatCardPath, neg10Path, manifestCardPath], {
+      env: { ...process.env, NODE_PATH: nodePathCandidate },
+      encoding: "utf8",
+    });
+    assert.equal(neg10.status, 1, `NEG-10 should fail:\n${neg10.stdout}`);
+    assert.match(neg10.stdout, /\[5\.Shape:Border\]/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -6352,13 +6426,29 @@ exit 0
     assert.match(pass1Missing.stderr, /\[ITEM_EVIDENCE_MISSING\]/);
 
     // Verify items #1 and #2 via build-test --index 1 and --index 2, then --mode=pass succeeds individually
+    // Also verify passing verify-gate.mjs does NOT dump noisy UP-TO-DATE stdout to stderr!
     for (const idx of ["1", "2"]) {
       const bt = spawnSync(
         process.execPath,
-        [verifyGateScript, "--kind", "build-test", "--repo", repo, "--issue", "LOCK-30", "--index", idx, "--", process.execPath, "-e", "process.exit(0)"],
+        [
+          verifyGateScript,
+          "--kind",
+          "build-test",
+          "--repo",
+          repo,
+          "--issue",
+          "LOCK-30",
+          "--index",
+          idx,
+          "--",
+          process.execPath,
+          "-e",
+          'console.log("> Task :app:compile UP-TO-DATE"); process.exit(0);',
+        ],
         { encoding: "utf8", env: adbEnv }
       );
       assert.equal(bt.status, 0, bt.stderr || bt.stdout);
+      assert.equal(bt.stderr.includes("UP-TO-DATE"), false, "Passing verify-gate should not dump noisy UP-TO-DATE stdout to stderr");
       const passRes = spawnSync(
         process.execPath,
         [featureListScript, "--mode=pass", "--repo", repo, "--issue", "LOCK-30", "--index", idx],
@@ -6388,6 +6478,7 @@ exit 0
     );
 
     const figmaSkillMd = fs.readFileSync(path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/SKILL.md"), "utf8");
+    assert.equal(/up to 3 rounds/i.test(figmaSkillMd), false, "skills/figma-to-ui/SKILL.md must not contain 'Up to 3 Rounds'");
     for (const token of [
       "Paparazzi",
       "Roborazzi",

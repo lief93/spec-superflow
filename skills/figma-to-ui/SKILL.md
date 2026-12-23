@@ -28,14 +28,15 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
    - Respect `raw_v1.json` bottom-to-top z-order (`children` array order).
 5. **CLEAN PRODUCTION SIGNATURES & DOMAIN MODELS**:
    - Follow `sf-design` and sibling screens' state-hoisting conventions. Keep production screen/component signatures free of hardcoded mock/preview default payloads—pass sample/preview state strictly at `@Preview` or snapshot-test call sites.
-6. **REUSE REPOSITORY ICON/ASSET SYSTEM BEFORE EXPORTED PNGS**:
-   - Check whether the repository already provides an icon or graphic through its shared icon library, vector resources, or asset module first (excluding icons already owned inside reused repository components); copy exported non-text graphic PNGs from `assets_manifest.json` only for genuinely new bespoke illustrations/graphics absent from the repository's asset system, rendering them at their `box_dp` dimensions.
+6. **REUSE REPOSITORY ICON/ASSET SYSTEM ONLY WHEN PROVEN BY PRECEDENT & SHAPE GATE**:
+   - Because this workflow is Zero-Vision and cannot eyeball icon glyphs, never blind-guess generic system/Material icons by layer name when an exported asset exists in `assets_manifest.json`.
+   - Reuse a repository vector/icon component only when established by sibling precedent or `component_registry.json` AND proven by `verify_dual_gate.mjs` icon-shape IoU; otherwise render the exact Figma vector path (`raw_v1.json`) or exported `assets/asset_*.png` at `box_dp`.
 7. **NO FONT-WIDTH HACKS**:
    - Never tweak `letterSpacing` to chase cross-font glyph width differences.
 
 ## Mandatory 2-Stage Workflow
 
-### Stage 1: Fetch, Bootstrap Component Registry (First Run), Build, Render & Verify (Up to 3 Rounds)
+### Stage 1: Fetch, Bootstrap Component Registry (First Run), UI Subagent Inner Loop (Until 0 Unwaivable Failures) & Main Agent Final Gate
 Online requests inherit FIGMA_TOKEN from the process environment. Never put the token on the command line.
 
 0. **Screen Node Pre-Flight (STOP & ASK IF TARGET SCREEN IS UNCERTAIN)**:
@@ -57,7 +58,9 @@ Online requests inherit FIGMA_TOKEN from the process environment. Never put the 
         ```bash
         node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs --reapply-registry <externalFigmaOutDir> --repo <repoRoot>
         ```
-3. **Implement UI**: Reuse every `matched_components` entry (including wrapping the screen in the repo's `page_shell` when present and implementing the Figma body inside its `content` slot), and build custom `content` modularly and responsively.
+3. **Implement UI & Run UI Subagent Inner Loop Until `0` Unwaivable Failures**:
+   - Reuse every `matched_components` entry (including wrapping the screen in the repo's `page_shell` when present and implementing the Figma body inside its `content` slot), and build custom `content` modularly and responsively.
+   - **UI Implementation Subagent owns the iterative inner loop (`Implement -> Render [vpW, vpH] Snapshot -> Run verify_dual_gate.mjs -> Fix 100% of unwaivable [FAIL] items -> Repeat until custom failures reach 0`)** inside its own focused context (migrating/fixing modularly section-by-section on tall multi-section screens rather than stopping after partial fixes). If a UI subagent's context grows before reaching `0` unwaivable failures, it reports the remaining failure count and the Coordinator spawns a **fresh UI-fix subagent** pointed at `<externalFigmaOutDir>/dual_gate_report.json` until `0` custom/missing failures remain—partial fixes never advance.
 4. **Render Full-Height Stateless Snapshot(s) & Cover All UI States**:
    - **Stateless Component Snapshots Only (Live Device Screencaps Forbidden):** `verify_dual_gate.mjs` only accepts deterministic, stateless UI component snapshots rendered directly from the pure UI layer (`@Composable` / SwiftUI `View` / ArkUI `@Component` or `@Builder`) with explicit state data—**never** feed `adb exec-out screencap`, `xcrun simctl io screenshot`, or `hdc shell snapshot_display` live device screenshots into `verify_dual_gate.mjs` (rejected in code via `[Snapshot:LiveScreencapForbidden]`).
    - **Decouple Repo-Committed Snapshots from `.audit/` Figma Verification PNGs:**
@@ -85,15 +88,17 @@ Online requests inherit FIGMA_TOKEN from the process environment. Never put the 
    - **Full UI State Coverage (`Loaded/Success`, `Loading`, `Error`, `Empty`, Tab/Filter/Toggle Variants):**
      - *States with a Figma Frame:* Fetch each state's Frame into its own `.audit/<issue-key>/figma-<nodeId>/` directory, pass the matching deterministic `UiState` to render its full-height `[vpW, vpH]` snapshot, and run `verify_dual_gate.mjs` on **every** `figma-<nodeId>` directory (`open-pr.mjs` enforces all discovered `figma-*` directories).
      - *States without a separate Figma Frame* (e.g., Figma only provides `Loaded`, while the screen also implements `Loading`, `Error`, `Empty`, or tab/toggle branches): **never** compare an `Error` or `Loading` render against the `Loaded` Figma `ground_truth.png`; instead, exercise and assert every non-Figma UI state (`Loading`, `Error`, `Empty`, switched tabs/toggles) in the repository's committed component/snapshot tests so all states are proven crash-free and non-blank.
-5. **Run Dual-Threshold Orthogonal Gate (Executed Personally by Main Agent):**
+5. **Run Dual-Threshold Orthogonal Gate (UI Subagent Inner Loop + Main Agent 1-Shot Final Check):**
    ```bash
    node .audit/.runtime/skills/sf-figma/scripts/verify_dual_gate.mjs <externalFigmaOutDir>/ground_truth.png <rendered_png> <externalFigmaOutDir>/assets_manifest.json --repo <repoRoot> [--component-px 80] [--component-ssim 0.72]
    ```
-   - `verify_dual_gate.mjs` persists a repo-diff-fingerprinted `<externalFigmaOutDir>/dual_gate_report.json` (immutable via harness lock; read-only access allowed). The **Main Agent (Coordinator)** MUST run `verify_dual_gate.mjs` personally in its own terminal and read `<externalFigmaOutDir>/dual_gate_report.json` (`failures[]`) directly—never trusting an implementation worker's prose summary.
-   - **Custom `content` & exported assets** outside `matched_components` are audited at strict **`px >= 94.0% / SSIM >= 0.88`** (with automatic vertical content-origin alignment when a registered `page_shell` header has a different height from Figma's mock header).
+   - `verify_dual_gate.mjs` persists a repo-diff-fingerprinted `<externalFigmaOutDir>/dual_gate_report.json` (immutable via harness lock; read-only access allowed).
+   - **UI Subagent inner loop:** Repeat Steps 4–5 inside the UI subagent until `0` custom/missing/aspect/border/icon failures remain (spawning a fresh UI-fix subagent pointed at `<externalFigmaOutDir>/dual_gate_report.json` if context grows—never advancing on partial fixes).
+   - **Main Agent 1-shot final verification:** Once the UI subagent reports clean, **the Main Agent (Coordinator) MUST run `verify_dual_gate.mjs` personally once** in its own terminal and read `<externalFigmaOutDir>/dual_gate_report.json` (`failures[]`) directly—never trusting an implementation worker's prose summary, never editing UI code inline in the Coordinator, and bouncing any remaining unwaivable `[FAIL]` to a fresh subagent with file pointers.
+   - **Custom `content` & exported assets** outside `matched_components` are audited at strict **`px >= 94.0% / SSIM >= 0.88`**, plus rigid icon-shape IoU (`>= 62%`), subtle surface background (`ΔRGB < 8.0`), and perimeter border contract checks (with automatic vertical content-origin alignment when a registered `page_shell` header has a different height from Figma's mock header).
    - **Registered `matched_components`** (`page_shell` / `business_composite` / `atomic`) are audited under **component-level thresholds** (`component_thresholds` in `component_registry.json` or `--component-px` / `--component-ssim`), verifying component presence & text while tolerating the repo component's own Design System token/height/icon differences.
    - **Exit code `0`**: **`PASS`** — Done!
-   - **Exit code `1`**: Inspect every `[FAIL]` item in `<externalFigmaOutDir>/dual_gate_report.json` + its attached `ASSET_SPEC` / `RAW_NODE_SPEC`, fix genuine layout/mapping defects cleanly (**never** dropping registered repo components or breaking established repository conventions to chase raw Figma pixel drift), and repeat Steps 4–5 (up to 3 rounds).
+   - **Exit code `1`**: Inspect every `[FAIL]` item in `<externalFigmaOutDir>/dual_gate_report.json` + its attached `ASSET_SPEC` / `RAW_NODE_SPEC`, fix 100% of genuine layout/mapping/icon/background/border defects cleanly (**never** dropping registered repo components or breaking established repository conventions to chase raw Figma pixel drift), and repeat Steps 4–5 until `0` unwaivable failures remain.
 
 ### Stage 2: Independent Review Adjudication (Only if Residual `[FAIL]` Remains)
 - The builder and Coordinator **cannot** self-waive residual failures (`open-pr.mjs` and `feature-list.mjs --mode=verify` hard-block on missing, stale, or unresolved `dual_gate_report.json` failures).

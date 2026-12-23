@@ -374,6 +374,15 @@ function extractUiStrings(rawDump) {
   return { decoded, strings };
 }
 
+function compactFailureTail(stdout, stderr, maxLines = 50) {
+  const combined = `${stdout || ""}\n${stderr || ""}`;
+  const filtered = combined
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() && !/^>\s*Task\s+.*\bUP-TO-DATE\b/.test(l) && !/^\s*Downloading\s+/i.test(l));
+  return filtered.slice(-maxLines);
+}
+
 function runSubcommand(command, gitTop) {
   const [cmd, ...cmdArgs] = command;
   const res = spawnSync(cmd, cmdArgs, {
@@ -381,8 +390,13 @@ function runSubcommand(command, gitTop) {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   });
-  if (res.stdout) process.stderr.write(res.stdout);
-  if (res.stderr) process.stderr.write(res.stderr);
+  if (res.error || res.status !== 0) {
+    const tail = compactFailureTail(res.stdout, res.stderr, 50);
+    if (tail.length > 0) {
+      process.stderr.write(`${tail.join("\n")}\n`);
+    }
+    res.failureTail = tail;
+  }
   return res;
 }
 
@@ -422,6 +436,7 @@ export function runVerifyGate(args) {
         exitCode: res.status || 1,
         kind,
         command: cmdString,
+        ...(Array.isArray(res.failureTail) && res.failureTail.length > 0 ? { failureTail: res.failureTail } : {}),
         error: res.error
           ? `Build/test command failed to spawn: ${res.error.message}`
           : `Build/test command exited with status ${res.status}.`,
@@ -504,6 +519,7 @@ export function runVerifyGate(args) {
         kind,
         platform,
         command: cmdString,
+        ...(Array.isArray(res.failureTail) && res.failureTail.length > 0 ? { failureTail: res.failureTail } : {}),
         error: res.error
           ? `Runtime E2E command failed to spawn: ${res.error.message}`
           : `Runtime E2E command exited with status ${res.status}.`,

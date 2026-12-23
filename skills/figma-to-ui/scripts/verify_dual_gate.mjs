@@ -148,6 +148,241 @@ function colorDist(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
+function dominantUnmaskedBg(img, maskImg = null, x0 = 0, y0 = 0, x1 = img.bitmap.width, y1 = img.bitmap.height) {
+  const { width: w, height: h, data } = img.bitmap;
+  const md = maskImg ? maskImg.bitmap.data : null;
+  const sx = Math.max(0, Math.floor(x0)), sy = Math.max(0, Math.floor(y0));
+  const ex = Math.min(w, Math.ceil(x1)), ey = Math.min(h, Math.ceil(y1));
+  const buckets = new Map();
+  let unmaskedCnt = 0;
+  for (let y = sy; y < ey; y++) {
+    for (let x = sx; x < ex; x++) {
+      const idx = (y * w + x) * 4;
+      if (md && md[idx] !== 0) continue;
+      unmaskedCnt++;
+      const key = ((data[idx] >> 3) << 10) | ((data[idx + 1] >> 3) << 5) | (data[idx + 2] >> 3);
+      buckets.set(key, (buckets.get(key) || 0) + 1);
+    }
+  }
+  if (unmaskedCnt < 40) return null;
+  let bestKey = 0, bestCnt = -1;
+  for (const [k, cnt] of buckets) {
+    if (cnt > bestCnt) { bestCnt = cnt; bestKey = k; }
+  }
+  const center = [((bestKey >> 10) & 31) * 8 + 4, ((bestKey >> 5) & 31) * 8 + 4, (bestKey & 31) * 8 + 4];
+  let br = 0, bgG = 0, bb = 0, nearCnt = 0;
+  for (let y = sy; y < ey; y++) {
+    for (let x = sx; x < ex; x++) {
+      const idx = (y * w + x) * 4;
+      if (md && md[idx] !== 0) continue;
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+      if (colorDist([r, g, b], center) <= 14) {
+        br += r; bgG += g; bb += b; nearCnt++;
+      }
+    }
+  }
+  const bg = nearCnt > 0 ? [Math.round(br / nearCnt), Math.round(bgG / nearCnt), Math.round(bb / nearCnt)] : center;
+  return { bg, unmaskedCnt, bgFraction: nearCnt / unmaskedCnt };
+}
+
+function evalIconShapeIoU(imgA, imgB, scaleDp) {
+  const w = imgA.bitmap.width, h = imgA.bitmap.height;
+  const da = imgA.bitmap.data, db = imgB.bitmap.data;
+  const a = analyzeBox(imgA), b = analyzeBox(imgB);
+  const diagnostics = [];
+  const bgDist = colorDist(a.bg, b.bg);
+  if (bgDist >= 8.0) {
+    diagnostics.push(
+      `[2.Color:Bg] Surface background mismatch: Figma=${rgbToHex(...a.bg)} vs Rendered=${rgbToHex(...b.bg)} (delta=${bgDist.toFixed(1)} >= 8.0)`
+    );
+  }
+  const total = Math.max(1, w * h);
+  const maskA = new Uint8Array(total);
+  const maskB = new Uint8Array(total);
+  let cntA = 0, cntB = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      const idx = p * 4;
+      if (colorDist([da[idx], da[idx + 1], da[idx + 2]], a.bg) >= 20) {
+        maskA[p] = 1;
+        cntA++;
+      }
+      if (colorDist([db[idx], db[idx + 1], db[idx + 2]], b.bg) >= 20) {
+        maskB[p] = 1;
+        cntB++;
+      }
+    }
+  }
+  const inkRatioA = cntA / total;
+  const inkRatioB = cntB / total;
+  if (inkRatioA < 0.015 && inkRatioB < 0.015) {
+    return { ok: diagnostics.length === 0, iou: 1.0, diagnostics };
+  }
+  if ((inkRatioA >= 0.02 && inkRatioB < 0.008) || (inkRatioB >= 0.02 && inkRatioA < 0.008)) {
+    diagnostics.push(
+      `[1.Presence] Icon/graphic presence mismatch: Figma ink=${(inkRatioA * 100).toFixed(1)}% vs Rendered=${(inkRatioB * 100).toFixed(1)}%`
+    );
+    return { ok: false, iou: 0, diagnostics };
+  }
+  const fgDist = colorDist(a.coreFg, b.coreFg);
+  if (fgDist >= 32) {
+    diagnostics.push(
+      `[2.Color:Fg] Icon foreground color mismatch: Figma~${rgbToHex(...a.coreFg)} vs Rendered~${rgbToHex(...b.coreFg)} (delta=${fgDist.toFixed(1)} >= 32.0)`
+    );
+  }
+  const dilate1 = (src) => {
+    const out = new Uint8Array(total);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!src[y * w + x]) continue;
+        const y0 = Math.max(0, y - 1), y1 = Math.min(h - 1, y + 1);
+        const x0 = Math.max(0, x - 1), x1 = Math.min(w - 1, x + 1);
+        for (let ny = y0; ny <= y1; ny++) {
+          for (let nx = x0; nx <= x1; nx++) out[ny * w + nx] = 1;
+        }
+      }
+    }
+    return out;
+  };
+  const dilA = dilate1(maskA);
+  const dilB = dilate1(maskB);
+  const maxShiftPx = Math.max(1, Math.round(scaleDp * 1.5));
+  let bestIoU = 0;
+  for (let dy = -maxShiftPx; dy <= maxShiftPx; dy++) {
+    for (let dx = -maxShiftPx; dx <= maxShiftPx; dx++) {
+      let matchedA = 0, matchedB = 0;
+      for (let y = 0; y < h; y++) {
+        const by = y + dy;
+        for (let x = 0; x < w; x++) {
+          const p = y * w + x;
+          if (maskA[p]) {
+            const bx = x + dx;
+            if (bx >= 0 && bx < w && by >= 0 && by < h && dilB[by * w + bx]) matchedA++;
+          }
+          if (maskB[p]) {
+            const ax = x - dx, ay = y - dy;
+            if (ax >= 0 && ax < w && ay >= 0 && ay < h && dilA[ay * w + ax]) matchedB++;
+          }
+        }
+      }
+      const inter = Math.min(matchedA, matchedB);
+      const union = cntA + cntB - inter;
+      const iou = union > 0 ? inter / union : 1;
+      if (iou > bestIoU) bestIoU = iou;
+    }
+  }
+  if (bestIoU < 0.62) {
+    diagnostics.push(
+      `[Icon:ShapeMismatch] Icon/graphic glyph shape mismatch (inkIoU=${(bestIoU * 100).toFixed(1)}% < 62.0% min after rigid ±1.5dp alignment) -> wrong icon glyph/direction/size; render exact Figma vector or exported asset PNG instead of guessing a system icon!`
+    );
+  }
+  return { ok: diagnostics.length === 0, iou: bestIoU, diagnostics };
+}
+
+function countBorderStrokeSides(img, maskImg, scaleDp) {
+  const { width: w, height: h, data } = img.bitmap;
+  const md = maskImg ? maskImg.bitmap.data : null;
+  const coreInfo = dominantUnmaskedBg(img, maskImg, w * 0.2, h * 0.2, w * 0.8, h * 0.8);
+  if (!coreInfo || coreInfo.bgFraction < 0.5) return 0;
+  const coreBg = coreInfo.bg;
+  const borderBandPx = Math.max(2, Math.round(scaleDp * 2.5));
+  const insetStart = borderBandPx + 2;
+  const insetEnd = borderBandPx + Math.max(4, Math.round(scaleDp * 3));
+  if (w <= insetEnd * 2 + 4 || h <= insetEnd * 2 + 4) return 0;
+
+  const xMid0 = Math.floor(w * 0.25), xMid1 = Math.ceil(w * 0.75);
+  const yMid0 = Math.floor(h * 0.25), yMid1 = Math.ceil(h * 0.75);
+  let strokeSides = 0;
+
+  const checkHorizontalSide = (isTop) => {
+    let colsTotal = 0, colsWithStroke = 0;
+    let insetTotal = 0, insetMatch = 0;
+    for (let x = xMid0; x < xMid1; x++) {
+      let sawUnmasked = false, sawStroke = false;
+      for (let d = 0; d < borderBandPx; d++) {
+        const y = isTop ? d : h - 1 - d;
+        const idx = (y * w + x) * 4;
+        if (md && md[idx] !== 0) continue;
+        sawUnmasked = true;
+        if (colorDist([data[idx], data[idx + 1], data[idx + 2]], coreBg) >= 14) sawStroke = true;
+      }
+      if (sawUnmasked) {
+        colsTotal++;
+        if (sawStroke) colsWithStroke++;
+      }
+      for (let d = insetStart; d <= insetEnd; d++) {
+        const y = isTop ? d : h - 1 - d;
+        const idx = (y * w + x) * 4;
+        if (md && md[idx] !== 0) continue;
+        insetTotal++;
+        if (colorDist([data[idx], data[idx + 1], data[idx + 2]], coreBg) < 8) insetMatch++;
+      }
+    }
+    return colsTotal >= 8 && insetTotal >= 8 && colsWithStroke / colsTotal >= 0.5 && insetMatch / insetTotal >= 0.7;
+  };
+
+  const checkVerticalSide = (isLeft) => {
+    let rowsTotal = 0, rowsWithStroke = 0;
+    let insetTotal = 0, insetMatch = 0;
+    for (let y = yMid0; y < yMid1; y++) {
+      let sawUnmasked = false, sawStroke = false;
+      for (let d = 0; d < borderBandPx; d++) {
+        const x = isLeft ? d : w - 1 - d;
+        const idx = (y * w + x) * 4;
+        if (md && md[idx] !== 0) continue;
+        sawUnmasked = true;
+        if (colorDist([data[idx], data[idx + 1], data[idx + 2]], coreBg) >= 14) sawStroke = true;
+      }
+      if (sawUnmasked) {
+        rowsTotal++;
+        if (sawStroke) rowsWithStroke++;
+      }
+      for (let d = insetStart; d <= insetEnd; d++) {
+        const x = isLeft ? d : w - 1 - d;
+        const idx = (y * w + x) * 4;
+        if (md && md[idx] !== 0) continue;
+        insetTotal++;
+        if (colorDist([data[idx], data[idx + 1], data[idx + 2]], coreBg) < 8) insetMatch++;
+      }
+    }
+    return rowsTotal >= 8 && insetTotal >= 8 && rowsWithStroke / rowsTotal >= 0.5 && insetMatch / insetTotal >= 0.7;
+  };
+
+  if (checkHorizontalSide(true)) strokeSides++;
+  if (checkHorizontalSide(false)) strokeSides++;
+  if (checkVerticalSide(true)) strokeSides++;
+  if (checkVerticalSide(false)) strokeSides++;
+  return strokeSides;
+}
+
+function checkSurfaceBgAndBorder(aCropNT, bCropNT, maskCrop, boxW_dp, boxH_dp, scaleDp) {
+  const diagnostics = [];
+  const infoA = dominantUnmaskedBg(aCropNT, maskCrop);
+  const infoB = dominantUnmaskedBg(bCropNT, maskCrop);
+  if (infoA && infoB && infoA.bgFraction >= 0.35 && infoB.bgFraction >= 0.35) {
+    const bgDelta = colorDist(infoA.bg, infoB.bg);
+    if (bgDelta >= 8.0) {
+      diagnostics.push(
+        `[2.Color:Bg] Surface background mismatch: Figma=${rgbToHex(...infoA.bg)} vs Rendered=${rgbToHex(...infoB.bg)} (delta=${bgDelta.toFixed(1)} >= 8.0)`
+      );
+    } else if (boxW_dp >= 48 && boxH_dp >= 28) {
+      const strokeSidesA = countBorderStrokeSides(aCropNT, maskCrop, scaleDp);
+      const strokeSidesB = countBorderStrokeSides(bCropNT, maskCrop, scaleDp);
+      if ((strokeSidesA >= 3 && strokeSidesB === 0) || (strokeSidesA === 0 && strokeSidesB >= 3)) {
+        diagnostics.push(
+          `[5.Shape:Border] Container border mismatch: Figma has ${
+            strokeSidesA >= 3 ? "a perimeter border stroke" : "NO border stroke (flat surface)"
+          } while Rendered has ${
+            strokeSidesB >= 3 ? "an unrequested perimeter border stroke" : "missing border stroke"
+          }!`
+        );
+      }
+    }
+  }
+  return diagnostics;
+}
+
 // Compute dominant background color (quantized mode) + foreground ink stats in one pass
 function analyzeBox(img) {
   const { width: w, height: h, data } = img.bitmap;
@@ -823,6 +1058,9 @@ async function main() {
     if (item.node_id) seenGate1.add(item.node_id);
     return true;
   });
+  const MAX_CONSOLE_FAILURES = 12;
+  let printedFailures = 0;
+
   if (gate1Items.length) {
     console.log(`\n--- GATE 1A: CUSTOM CONTENT & ASSET ROI [STRICT: px>=94.0%, SSIM>=0.88] (${gate1Items.length} items) ---`);
     for (const c of gate1Items) {
@@ -830,19 +1068,36 @@ async function main() {
       const a = safeCrop(fgNT, box, vpW, vpH), b = safeCrop(cpNT, box, vpW, vpH), mc = safeCrop(mask, box, vpW, vpH);
       if (!a || !b) continue;
       const r = evalPair(a, b, scaleDp, mc);
-      const ok = r.ssim >= 0.88 && r.px >= 94.0;
+      const extraDiags = [];
+      const isSmallIcon = Math.max(box[2], box[3]) <= 64;
+      if (isSmallIcon) {
+        const iconRes = evalIconShapeIoU(a, b, scaleDp);
+        if (!iconRes.ok) extraDiags.push(...iconRes.diagnostics);
+      } else {
+        extraDiags.push(...checkSurfaceBgAndBorder(a, b, mc, box[2], box[3], scaleDp));
+      }
+      const ok = r.ssim >= 0.88 && r.px >= 94.0 && extraDiags.length === 0;
       if (!ok) {
         failNonTextComp++;
-        console.log(`  [FAIL][NonText] ${(c.name || c.component_name).padEnd(28)} id=${c.node_id || "?"} box=${JSON.stringify(box)} | px=${r.px}% SSIM=${r.ssim}`);
-        r.diagnostics.forEach((h) => console.log(`         -> ${h}`));
+        const mergedDiags = [...extraDiags];
+        for (const h of r.diagnostics) {
+          if (!mergedDiags.includes(h)) mergedDiags.push(h);
+        }
         let spec = null;
         if (c.node_id && assetById.has(c.node_id)) {
           const aSpec = assetById.get(c.node_id);
           spec = { id: aSpec.node_id, name: aSpec.name, box_dp: aSpec.box_dp, file: path.basename(aSpec.file) };
-          console.log(`         -> ASSET_SPEC: ${JSON.stringify(spec)}`);
         } else if (rawIndex && c.node_id && rawIndex.byId.has(c.node_id)) {
           spec = summarizeRawNode(rawIndex.byId.get(c.node_id), rawIndex.rb, 0);
-          console.log(`         -> RAW_NODE_SPEC: ${JSON.stringify(spec)}`);
+        }
+        if (printedFailures < MAX_CONSOLE_FAILURES) {
+          printedFailures++;
+          console.log(`  [FAIL][NonText] ${(c.name || c.component_name).padEnd(28)} id=${c.node_id || "?"} box=${JSON.stringify(box)} | px=${r.px}% SSIM=${r.ssim}`);
+          mergedDiags.forEach((h) => console.log(`         -> ${h}`));
+          if (spec) {
+            const specTag = c.node_id && assetById.has(c.node_id) ? "ASSET_SPEC" : "RAW_NODE_SPEC";
+            console.log(`         -> ${specTag}: ${JSON.stringify(spec)}`);
+          }
         }
         failures.push({
           gate: "custom_non_text",
@@ -851,7 +1106,7 @@ async function main() {
           box_dp: box,
           px: r.px,
           ssim: r.ssim,
-          diagnostics: r.diagnostics,
+          diagnostics: mergedDiags,
           ...(spec ? { spec } : {}),
         });
       }
@@ -1025,9 +1280,9 @@ async function main() {
     gate3MaskBoxes
   );
 
-  // GATE 3: 4x8 Tiled Block Comparison (Custom Content Non-Text Layer)
-  console.log(`\n--- GATE 3: 4x8 TILED BLOCKS [CUSTOM CONTENT NON-TEXT LAYER] (32 blocks) ---`);
-  const cols = 4, rows = 8;
+  // GATE 3: Adaptive Tiled Block Comparison (Custom Content Non-Text Layer)
+  const cols = 4, rows = Math.max(8, Math.round(vpH / 88));
+  console.log(`\n--- GATE 3: ${cols}x${rows} TILED BLOCKS [CUSTOM CONTENT NON-TEXT LAYER] (${cols * rows} blocks) ---`);
   const bw = Math.floor(cp.bitmap.width / cols), bh = Math.floor(cp.bitmap.height / rows);
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
@@ -1035,11 +1290,29 @@ async function main() {
       const b = cpGate3.clone().crop({ x: col * bw, y: row * bh, w: bw, h: bh });
       const mc = maskGate3.clone().crop({ x: col * bw, y: row * bh, w: bw, h: bh });
       const r = evalPair(a, b, scaleDp, mc);
-      if (r.ssim < 0.85 || r.px < 94.0) {
+      const tileExtraDiags = [];
+      const tBgA = dominantUnmaskedBg(a, mc);
+      const tBgB = dominantUnmaskedBg(b, mc);
+      if (tBgA && tBgB && tBgA.bgFraction >= 0.6 && tBgB.bgFraction >= 0.6) {
+        const tileBgDelta = colorDist(tBgA.bg, tBgB.bg);
+        if (tileBgDelta >= 8.0) {
+          tileExtraDiags.push(
+            `[2.Color:Bg] Tile surface background mismatch: Figma=${rgbToHex(...tBgA.bg)} vs Rendered=${rgbToHex(...tBgB.bg)} (delta=${tileBgDelta.toFixed(1)} >= 8.0)`
+          );
+        }
+      }
+      if (r.ssim < 0.85 || r.px < 94.0 || tileExtraDiags.length > 0) {
         failNonTextTiles++;
         const boxDp = [Math.round((col / cols) * vpW), Math.round((row / rows) * vpH), Math.round(vpW / cols), Math.round(vpH / rows)];
-        console.log(`  [FAIL][NonText] Tile(${row},${col}) box_dp=${JSON.stringify(boxDp)} | px=${r.px}% SSIM=${r.ssim}`);
-        r.diagnostics.forEach((h) => console.log(`         -> ${h}`));
+        const mergedTileDiags = [...tileExtraDiags];
+        for (const h of r.diagnostics) {
+          if (!mergedTileDiags.includes(h)) mergedTileDiags.push(h);
+        }
+        if (printedFailures < MAX_CONSOLE_FAILURES) {
+          printedFailures++;
+          console.log(`  [FAIL][NonText] Tile(${row},${col}) box_dp=${JSON.stringify(boxDp)} | px=${r.px}% SSIM=${r.ssim}`);
+          mergedTileDiags.forEach((h) => console.log(`         -> ${h}`));
+        }
         failures.push({
           gate: "non_text_tile",
           id: `Tile(${row},${col})`,
@@ -1047,12 +1320,15 @@ async function main() {
           box_dp: boxDp,
           px: r.px,
           ssim: r.ssim,
-          diagnostics: r.diagnostics,
+          diagnostics: mergedTileDiags,
         });
       }
     }
   }
-  if (failNonTextTiles === 0) console.log("  ALL 32 NON-TEXT TILES PASSED (px>=94%, SSIM>=0.85)!");
+  if (failNonTextTiles === 0) console.log(`  ALL ${cols * rows} NON-TEXT TILES PASSED (px>=94%, SSIM>=0.85)!`);
+  if (failures.length > MAX_CONSOLE_FAILURES) {
+    console.log(`  ... (${failures.length - MAX_CONSOLE_FAILURES} more failures recorded in dual_gate_report.json)`);
+  }
 
   const totalFail =
     failSnapshotSource + failViewportAspect + failNonTextComp + failRegisteredComp + failTextNodes + failNonTextTiles;

@@ -999,7 +999,7 @@ async function main() {
     const cx1 = Math.max(0, rx), cy1 = Math.max(0, ry);
     const cx2 = Math.min(rb.width, rx + rw), cy2 = Math.min(rb.height, ry + rh);
     const cw = +(cx2 - cx1).toFixed(1), ch = +(cy2 - cy1).toFixed(1);
-    if (cw < 24 || ch < 24) return;
+    if (cw < 8 || ch < 8) return;
     if (cw >= rb.width - 2 && ch >= rb.height - 2) return;
     const box = [+cx1.toFixed(1), +cy1.toFixed(1), cw, ch];
     if (seenCompBoxes.some((b) => Math.abs(b[0] - box[0]) <= 2 && Math.abs(b[1] - box[1]) <= 2 && Math.abs(b[2] - box[2]) <= 2 && Math.abs(b[3] - box[3]) <= 2)) return;
