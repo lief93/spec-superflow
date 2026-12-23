@@ -6155,6 +6155,57 @@ test("30. Anti-Gaming Mechanism Locks: Component-only Figma waiver + aspect-rati
       );
       assert.equal(waiveAspect.status, 1);
       assert.match(waiveAspect.stderr, /\[FIGMA_UNWAIVABLE_DEFECT\]/);
+
+      // 7.5% height crop (200x370 vs 200x400) MUST also fail under the strict <= 2.0% full-height [vpW, vpH] rule
+      const croppedPath = path.join(figmaDir, "rendered_cropped_370.png");
+      const croppedImg = new Jimp({ width: 200, height: 370, color: 0xffffffff });
+      await croppedImg.write(croppedPath);
+      const cropRun = spawnSync(
+        process.execPath,
+        [verifyDualGateScript, gtPath, croppedPath, manifestPath, "--repo", repo],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(cropRun.status, 1);
+      const cropReport = JSON.parse(fs.readFileSync(path.join(figmaDir, "dual_gate_report.json"), "utf8"));
+      assert.equal(cropReport.counts.viewportAspect, 1);
+
+      // Live device/emulator screencap filename MUST fail with [Snapshot:LiveScreencapForbidden] and be unwaivable
+      const screencapPath = path.join(figmaDir, "adb_screencap.png");
+      const screencapImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
+      await screencapImg.write(screencapPath);
+      const screencapRun = spawnSync(
+        process.execPath,
+        [verifyDualGateScript, gtPath, screencapPath, manifestPath, "--repo", repo],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(screencapRun.status, 1);
+      const screencapReport = JSON.parse(fs.readFileSync(path.join(figmaDir, "dual_gate_report.json"), "utf8"));
+      assert.equal(screencapReport.counts.snapshotSource, 1);
+      assert.match(JSON.stringify(screencapReport.failures), /\[Snapshot:LiveScreencapForbidden\]/);
+
+      const waiveScreencap = spawnSync(
+        process.execPath,
+        [
+          featureListScript,
+          "--mode=figma-review",
+          "--repo",
+          repo,
+          "--issue",
+          "LOCK-30",
+          "--figma-dir",
+          figmaDir,
+          "--verdict",
+          "PASS_WITH_NOTES",
+          "--summary",
+          "Attempting to waive forbidden live adb screencap input",
+          "--base",
+          "main",
+        ],
+        { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(waiveScreencap.status, 1);
+      assert.match(waiveScreencap.stderr, /\[FIGMA_UNWAIVABLE_DEFECT\]/);
+
       fs.rmSync(figmaDir, { recursive: true, force: true });
     }
 
@@ -6335,6 +6386,22 @@ exit 0
       superflowSkillMd.slice(superflowSkillMd.indexOf(marker)),
       superflowAgentMd.slice(superflowAgentMd.indexOf(marker))
     );
+
+    const figmaSkillMd = fs.readFileSync(path.resolve(WORKFLOW_ROOT, "../../skills/figma-to-ui/SKILL.md"), "utf8");
+    for (const token of [
+      "Paparazzi",
+      "Roborazzi",
+      "SnapshotTesting",
+      "UIGraphicsImageRenderer",
+      "componentSnapshot",
+      "screencap",
+      ".audit",
+      "Loading",
+      "Error",
+      "Empty",
+    ]) {
+      assert.ok(figmaSkillMd.includes(token), `skills/figma-to-ui/SKILL.md missing '${token}'`);
+    }
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;

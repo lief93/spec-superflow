@@ -768,6 +768,13 @@ function validateFigmaWaiverEligibility(report) {
   const counts = report.counts || {};
   const failures = Array.isArray(report.failures) ? report.failures : [];
 
+  if (Number(counts.snapshotSource || 0) > 0 || failures.some((f) => f?.gate === "snapshot_source")) {
+    return {
+      eligible: false,
+      reason:
+        "[FIGMA_UNWAIVABLE_DEFECT] Live device/emulator screen capture is forbidden for Figma visual parity; render a deterministic full-height stateless component snapshot.",
+    };
+  }
   if (Number(counts.viewportAspect || 0) > 0 || failures.some((f) => f?.gate === "viewport_aspect")) {
     return {
       eligible: false,
@@ -798,11 +805,17 @@ function validateFigmaWaiverEligibility(report) {
   }
   for (const f of failures) {
     const diags = Array.isArray(f?.diagnostics) ? f.diagnostics : [];
-    if (diags.some((d) => /\[Text:Missing\]|\[1\.Presence\]|\[Viewport:AspectMismatch\]/.test(String(d || "")))) {
+    if (
+      diags.some((d) =>
+        /\[Text:Missing\]|\[1\.Presence\]|\[Viewport:AspectMismatch\]|\[Snapshot:LiveScreencapForbidden\]/.test(
+          String(d || "")
+        )
+      )
+    ) {
       return {
         eligible: false,
         reason:
-          "[FIGMA_UNWAIVABLE_DEFECT] Missing text, blank/missing component, or viewport aspect mismatch cannot be waived via PASS_WITH_NOTES.",
+          "[FIGMA_UNWAIVABLE_DEFECT] Missing text, blank/missing component, live screencap input, or viewport aspect mismatch cannot be waived via PASS_WITH_NOTES.",
       };
     }
     if (f?.gate !== "registered_component" && f?.gate !== "text_contract") {

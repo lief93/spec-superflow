@@ -58,20 +58,33 @@ Online requests inherit FIGMA_TOKEN from the process environment. Never put the 
         node .audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs --reapply-registry <externalFigmaOutDir> --repo <repoRoot>
         ```
 3. **Implement UI**: Reuse every `matched_components` entry (including wrapping the screen in the repo's `page_shell` when present and implementing the Figma body inside its `content` slot), and build custom `content` modularly and responsively.
-4. **Render Real Screenshot for Local Verification**:
-   - **Repo with Existing Snapshot Runner (Paparazzi / Roborazzi / Shot / iOS SnapshotTesting / HarmonyOS Hypium)**: Run the repository's existing snapshot record/verify task (`./gradlew ...recordPaparazziDebug` / `recordRoborazziDebug`, `xcodebuild test`, `hvigorw test`).
-   - **Existing Android Repo without Paparazzi**: Render the screen composable (passing `--extra-dirs` for the repo's shared UI component / theme directories so reused `page_shell` and Design System components render natively in normal/loaded state):
-     ```bash
-     node .audit/.runtime/scripts/legacy-compose-snapshot.mjs \
-       --repo <repoRoot> \
-       --feature-dir <relFeatureUiDir> \
-       --extra-dirs <relFoundationThemeAndUiComponentDirs> \
-       --composable <fully.qualified.ScreenOrContentComposable> \
-       --call "<ScreenOrContentCallWithLoadedPreviewData>" \
-       --figma-dir <externalFigmaOutDir>
-     ```
-   - **iOS (SnapshotTesting)**: `xcodebuild test -scheme <Scheme> -destination <Simulator> -only-testing:<TestTarget>/<TestClass>`
-   - **HarmonyOS (Hypium)**: `hvigorw test` / Hypium snapshot runner
+4. **Render Full-Height Stateless Snapshot(s) & Cover All UI States**:
+   - **Stateless Component Snapshots Only (Live Device Screencaps Forbidden):** `verify_dual_gate.mjs` only accepts deterministic, stateless UI component snapshots rendered directly from the pure UI layer (`@Composable` / SwiftUI `View` / ArkUI `@Component` or `@Builder`) with explicit state data—**never** feed `adb exec-out screencap`, `xcrun simctl io screenshot`, or `hdc shell snapshot_display` live device screenshots into `verify_dual_gate.mjs` (rejected in code via `[Snapshot:LiveScreencapForbidden]`).
+   - **Decouple Repo-Committed Snapshots from `.audit/` Figma Verification PNGs:**
+     - *Repository-committed snapshot tests:* Keep 100% fidelity to existing sibling snapshot tests in Git (preserving the repo's own `DeviceConfig`, `RenderingMode.SHRINK`, naming, and golden directories).
+     - *Figma verification PNGs (`<repoRoot>/.audit/<issue-key>/figma-<nodeId>/rendered.png`, untracked via `.git/info/exclude`):* Always render at exact Figma `viewport_dp` (`[vpW, vpH]` full scrollable frame height, `showSystemUi = false`) so canvas aspect ratio matches `ground_truth.png` `1:1` (`<= 2.0%` tolerance). If you temporarily add a capture helper inside a repo test file to export `<externalFigmaOutDir>/rendered.png` using the project's internal dependencies, remove that temporary helper via file edit **before** running `verify_dual_gate.mjs` so `dual_gate_report.json` binds to the clean final `diffFingerprint`.
+   - **Recommended Full-Height (`[vpW, vpH]`) Snapshot Runners Across All 3 Platforms:**
+     - **Android (Compose):**
+       - *Existing `Paparazzi` (preferred):* `Paparazzi(deviceConfig = DeviceConfig.PIXEL_5.copy(screenWidth = vpW * density, screenHeight = vpH * density, softButtons = false), showSystemUi = false)` — renders full `[vpW, vpH]` height (expanding scrollable lists without vertical clipping or `SHRINK` height loss).
+       - *Existing `Roborazzi`:* `@Config(qualifiers = "w<vpW>dp-h<vpH>dp-xhdpi")` + `captureRoboImage("<externalFigmaOutDir>/rendered.png")`.
+       - *Android repo without snapshot runner:* `legacy-compose-snapshot.mjs` (renders inside external `~/.agent-workflow/paparazzi-host` at exact `viewport_dp` `[vpW, vpH]`, touching zero repo files):
+         ```bash
+         node .audit/.runtime/scripts/legacy-compose-snapshot.mjs \
+           --repo <repoRoot> \
+           --feature-dir <relFeatureUiDir> \
+           --extra-dirs <relFoundationThemeAndUiComponentDirs> \
+           --composable <fully.qualified.ScreenOrContentComposable> \
+           --call "<ScreenOrContentCallWithLoadedPreviewData>" \
+           --figma-dir <externalFigmaOutDir>
+         ```
+     - **iOS (SwiftUI / UIKit):**
+       - *Existing `swift-snapshot-testing` (`SnapshotTesting`, preferred):* `assertSnapshot(of: view, as: .image(layout: .fixed(width: vpW, height: vpH)))`.
+       - *Zero-dependency `XCTest` fallback:* host the stateless view in `UIHostingController(rootView: view.frame(width: vpW, height: vpH))` and render at exact `CGSize(width: vpW, height: vpH)` via `UIGraphicsImageRenderer` to `<externalFigmaOutDir>/rendered.png`.
+     - **HarmonyOS (ArkUI):**
+       - *Native `ohosTest` (`Hypium` + `@ohos.arkui.componentSnapshot`):* render the stateless `@Builder` / `@Component` with explicit `.width(vpW).height(vpH)` via `componentSnapshot.createFromBuilder(...)` and pack the `PixelMap` to `<externalFigmaOutDir>/rendered.png` via `@ohos.multimedia.image` (`ImagePacker`).
+   - **Full UI State Coverage (`Loaded/Success`, `Loading`, `Error`, `Empty`, Tab/Filter/Toggle Variants):**
+     - *States with a Figma Frame:* Fetch each state's Frame into its own `.audit/<issue-key>/figma-<nodeId>/` directory, pass the matching deterministic `UiState` to render its full-height `[vpW, vpH]` snapshot, and run `verify_dual_gate.mjs` on **every** `figma-<nodeId>` directory (`open-pr.mjs` enforces all discovered `figma-*` directories).
+     - *States without a separate Figma Frame* (e.g., Figma only provides `Loaded`, while the screen also implements `Loading`, `Error`, `Empty`, or tab/toggle branches): **never** compare an `Error` or `Loading` render against the `Loaded` Figma `ground_truth.png`; instead, exercise and assert every non-Figma UI state (`Loading`, `Error`, `Empty`, switched tabs/toggles) in the repository's committed component/snapshot tests so all states are proven crash-free and non-blank.
 5. **Run Dual-Threshold Orthogonal Gate (Executed Personally by Main Agent):**
    ```bash
    node .audit/.runtime/skills/sf-figma/scripts/verify_dual_gate.mjs <externalFigmaOutDir>/ground_truth.png <rendered_png> <externalFigmaOutDir>/assets_manifest.json --repo <repoRoot> [--component-px 80] [--component-ssim 0.72]

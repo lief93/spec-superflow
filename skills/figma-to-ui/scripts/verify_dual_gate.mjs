@@ -751,6 +751,7 @@ async function main() {
   console.log(`WHOLE SCREEN (RAW)     : px=${wholeRaw.px}% | SSIM=${wholeRaw.ssim}`);
   console.log(`WHOLE SCREEN (NON-TEXT): px=${wholeNT.px}% | SSIM=${wholeNT.ssim} (0% font-family noise)`);
 
+  let failSnapshotSource = 0;
   let failViewportAspect = 0;
   let failNonTextComp = 0;
   let failRegisteredComp = 0;
@@ -758,11 +759,39 @@ async function main() {
   let failNonTextTiles = 0;
   const failures = [];
 
-  if (aspectDeltaRatio > 0.08) {
-    failViewportAspect++;
-    const pct = (aspectDeltaRatio * 100).toFixed(1);
+  const LIVE_SCREENCAP_RE =
+    /(?:^|[\\/._-])(?:screencap|snapshot_display|simctl[_-]?screenshot|emulator[_-]?screen(?:shot)?|device[_-]?screen(?:shot)?)(?:[\\/._-]|$)|(?:^|[\\/])sdcard(?:[\\/]|$)/i;
+  if (LIVE_SCREENCAP_RE.test(String(renderedPath || ""))) {
+    failSnapshotSource++;
+    const baseName = path.basename(renderedPath);
     console.log(
-      `  [FAIL][ViewportAspect] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (max 8.0%)`
+      `  [FAIL][SnapshotSource] Live device/emulator screen capture '${baseName}' is forbidden; render a stateless full-height [${vpW}, ${vpH}] component snapshot instead.`
+    );
+    failures.push({
+      gate: "snapshot_source",
+      id: "snapshot_source",
+      label: baseName,
+      box_dp: [0, 0, vpW, vpH],
+      px: 0,
+      ssim: 0,
+      diagnostics: [
+        `[Snapshot:LiveScreencapForbidden] Live device/emulator screen capture '${baseName}' cannot be used for Figma visual parity; render a deterministic stateless full-height [${vpW}, ${vpH}] component snapshot.`,
+      ],
+    });
+  }
+
+  const vpAspect = vpW > 0 && vpH > 0 ? vpW / vpH : fgAspect;
+  const vpAspectDeltaRatio =
+    Array.isArray(manifest?.viewport_dp) && manifest.viewport_dp.length >= 2 && vpW > 0 && vpH > 0
+      ? Math.abs(cpAspect - vpAspect) / Math.max(1e-6, vpAspect)
+      : 0;
+  const maxAspectDeltaRatio = Math.max(aspectDeltaRatio, vpAspectDeltaRatio);
+
+  if (maxAspectDeltaRatio > 0.02) {
+    failViewportAspect++;
+    const pct = (maxAspectDeltaRatio * 100).toFixed(1);
+    console.log(
+      `  [FAIL][ViewportAspect] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (max 2.0%)`
     );
     failures.push({
       gate: "viewport_aspect",
@@ -772,7 +801,7 @@ async function main() {
       px: 0,
       ssim: 0,
       diagnostics: [
-        `[Viewport:AspectMismatch] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (> 8.0% max)`,
+        `[Viewport:AspectMismatch] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (> 2.0% max; render a full-height [${vpW}, ${vpH}] stateless component snapshot instead of a single-screen or SHRINK-cropped capture)`,
       ],
     });
   }
@@ -1025,7 +1054,8 @@ async function main() {
   }
   if (failNonTextTiles === 0) console.log("  ALL 32 NON-TEXT TILES PASSED (px>=94%, SSIM>=0.85)!");
 
-  const totalFail = failViewportAspect + failNonTextComp + failRegisteredComp + failTextNodes + failNonTextTiles;
+  const totalFail =
+    failSnapshotSource + failViewportAspect + failNonTextComp + failRegisteredComp + failTextNodes + failNonTextTiles;
   const fallbackDir = path.dirname(path.resolve(manifestPath || figmaPath));
   const gitTop = detectGitTop(cliRepo, fallbackDir);
   const fingerprints = await computeRepoFingerprints(gitTop);
@@ -1035,6 +1065,7 @@ async function main() {
     verdict: totalFail === 0 ? "PASS" : "FAIL",
     totalFail,
     counts: {
+      snapshotSource: failSnapshotSource,
       viewportAspect: failViewportAspect,
       customNonText: failNonTextComp,
       repoComponents: failRegisteredComp,
@@ -1060,7 +1091,7 @@ async function main() {
     `\nFINAL VERDICT: ${
       totalFail === 0
         ? "PASS (0 failures)"
-        : `FAIL (ViewportAspect=${failViewportAspect}, CustomNonText=${failNonTextComp}, RepoComponents=${failRegisteredComp}, TextContract=${failTextNodes}, NonTextTiles=${failNonTextTiles})`
+        : `FAIL (SnapshotSource=${failSnapshotSource}, ViewportAspect=${failViewportAspect}, CustomNonText=${failNonTextComp}, RepoComponents=${failRegisteredComp}, TextContract=${failTextNodes}, NonTextTiles=${failNonTextTiles})`
     }`
   );
   process.exit(totalFail === 0 ? 0 : 1);
