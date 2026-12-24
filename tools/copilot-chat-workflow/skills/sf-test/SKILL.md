@@ -45,14 +45,7 @@ For each behavior and branch:
   1. **Break the behavior** (return a wrong value, skip or double an effect, flip a branch condition): if the test still passes, it proves nothing—rewrite or delete it.
   2. **Change the internals** while keeping every observable result identical: if the test fails, it is coupled to implementation—re-anchor it to the public seam.
 - Run the repository's real test command and confirm GREEN before advancing.
-
-### 3. Prove test sensitivity
-
-For each critical behavior covered by new or changed tests (including regression fixes), demonstrate a real failure and recovery. A focused pre-fix RED against missing or broken production behavior for the same symptom followed by GREEN already counts; whenever a test was **not** already proven RED before going GREEN, run the surgical mutation check below:
-
-1. Run the focused test on the green candidate. Serially inside the current workspace (with no concurrent writers and without copying the whole repository), make **one surgical single-line mutation** in a production file already created or modified by this task (e.g. omit an effect or invert a guard). Never touch unrelated developer files, never change the test to force failure, and never stage (`git add`) the mutation.
-2. Rerun the same focused test. Require the intended assertion to fail, not a build error, timeout, or unrelated failure. If it stays green, strengthen the test and repeat. Restore the exact original line via surgical edit (never a blunt `git checkout --` that could discard unrelated local edits), confirm `git diff` matches the pre-mutation candidate with zero residual mutation diff, and rerun the same test to GREEN.
-3. Report the command, the fault, the failing assertion, and the restored GREEN result. If the proof is unavailable, report the gap instead of marking the check passed.
+- For bug fixes, report the failing-before test or executable check (and the failure it produced) alongside the passing-after test run; if failing-before evidence could not be demonstrated, state why and describe the closest executable regression check used instead.
 
 ## Guardrails
 

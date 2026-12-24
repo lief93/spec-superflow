@@ -430,7 +430,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(reviewSkill, /The repo overrides:/);
     assert.match(reviewSkill, /user-confirmed clarifications/);
     assert.match(reviewSkill, /worse than base/);
-    assert.match(reviewSkill, /pre-existing limitation in shared base infrastructure that existing sibling callers already use/);
+    assert.match(reviewSkill, /report a problem the base already has in one line/i);
+    assert.doesNotMatch(reviewSkill, /shared base infrastructure/);
     assert.doesNotMatch(reviewSkill, /class\/ViewModel\/function/);
     assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
     assert.doesNotMatch(reviewSkill, /Boundary & Type System Discipline:/);
@@ -438,7 +439,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     const testSkill = readInstalled("skills/sf-test/SKILL.md");
     const mockingDoc = readInstalled("skills/sf-test/mocking.md");
     assert.match(testSkill, /The repo overrides:/);
-    assert.match(testSkill, /without copying the whole repository/);
+    assert.match(testSkill, /Judge each test against two imagined edits:/);
+    assert.doesNotMatch(testSkill, /Prove test sensitivity|surgical single-line mutation/);
     assert.doesNotMatch(testSkill, /pure UI layout, build config, device\/bridge-only surface/);
     assert.match(testSkill, /applicable unit, UI, or snapshot test suite, only when genuinely no practical test seam exists/);
     assert.doesNotMatch(testSkill, /ViewModel/);
@@ -490,6 +492,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       assert.match(superflow, /Report a problem the base already has in one line\./, rel);
       assert.doesNotMatch(superflow, /Apply \*\*`Laziness Protocol`\*\* first/, rel);
       assert.doesNotMatch(superflow, /refactoring unrelated shared infrastructure/, rel);
+      assert.match(superflow, /modules, build\/configuration\/resource files/, rel);
+      assert.doesNotMatch(superflow, /test sensitivity checks/, rel);
       assert.match(superflow, /reaches and exercises the delivered behavior without depending on any uncommitted code or runtime\/feature configuration edits/, rel);
     }
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
