@@ -1,6 +1,6 @@
 ---
 name: sf-design
-description: "Sketch types, signatures, and deep module structure before coding ('architect this', 'design this'). Combines pstack's architect, Laziness Protocol, Redesign from First Principles, Model the Domain, Foundational Thinking, Minimize Reader Load, Boundary Discipline, and Type System Discipline with Matt Pocock's Deep Modules, Seams, Ports & Adapters, and Design It Twice."
+description: "Sketch types, signatures, and deep module structure before coding ('architect this', 'design this'). Combines pstack's architect, Redesign from First Principles, Laziness Protocol, Model the Domain, Foundational Thinking, Minimize Reader Load, Boundary Discipline, and Type System Discipline with Matt Pocock's Deep Modules, Seams, Ports & Adapters, and Design It Twice."
 ---
 
 # Architect & Codebase Design (`sf-design`)
@@ -12,20 +12,19 @@ Before writing code, trace every system the change touches, then **sketch two di
 
 Redesign instead of patching if workarounds repeat. For a large or contested design admitting multiple valid shapes, run parallel candidates per [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md).
 
-## 1. Laziness Protocol (Apply First)
+## 1. Redesign from First Principles
 
-Apply when refactoring, evaluating diff size, or tempted to add abstractions, layers, or signal threading. Bias toward deletion and the smallest change that solves the problem:
-- **Consolidate decisions.** Do not repeat the same choice in several places. Put it behind one source of truth and pass the result as a simple flag.
-- **Minimize the diff.** Make the smallest change that solves the problem. Fewer lines beat "elegant" boilerplate.
-- **Base-debt note.** If shared base code has a pre-existing limitation outside the ticket's scope that existing callers already live with, report the base problem in one line rather than refactoring unrelated shared infrastructure.
-
-## 2. Redesign from First Principles
-
-When integrating a new requirement into an existing design, don't bolt it onto the existing design—redesign as if the requirement had been a foundational assumption from the start:
+Apply when integrating a new requirement into an existing design. Don't bolt it onto the existing design—redesign as if the requirement had been a foundational assumption from the start:
 - Read all affected files and understand the current design.
 - Ask: *"if we were writing this from scratch with this new requirement, what would we build?"*
 - **Propagate the change through every reference: types, docs, examples, rationale sections.**
 - Think about the whole redesign, then deliver it incrementally while leaving existing consumers no worse than base.
+
+## 2. Laziness Protocol
+
+Apply when refactoring, evaluating diff size, or tempted to add abstractions, layers, or signal threading. Bias toward deletion and the smallest change that solves the problem:
+- **Consolidate decisions.** Do not repeat the same choice in several places. Put it behind one source of truth and pass the result as a simple flag.
+- **Minimize the diff.** Make the smallest change that solves the problem. Fewer lines beat "elegant" boilerplate.
 
 ## 3. Foundational Thinking & Model the Domain (Choose Before Writing Logic)
 

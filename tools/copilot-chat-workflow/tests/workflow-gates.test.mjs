@@ -419,6 +419,13 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(designSkill, /Redesign from First Principles/);
     assert.match(designSkill, /Propagate the change through every reference: types, docs, examples/);
     assert.doesNotMatch(designSkill, /add no unrequested validators, compatibility switches, or per-caller boolean flags/);
+    assert.doesNotMatch(designSkill, /Laziness Protocol \(Apply First\)/);
+    assert.doesNotMatch(designSkill, /Base-debt note/);
+    assert.doesNotMatch(designSkill, /refactoring unrelated shared infrastructure/);
+    assert.ok(
+      designSkill.indexOf("## 1. Redesign from First Principles") >= 0 &&
+        designSkill.indexOf("## 2. Laziness Protocol") > designSkill.indexOf("## 1. Redesign from First Principles")
+    );
     const reviewSkill = readInstalled("skills/sf-review/SKILL.md");
     assert.match(reviewSkill, /The repo overrides:/);
     assert.match(reviewSkill, /user-confirmed clarifications/);
@@ -480,6 +487,9 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       assert.doesNotMatch(superflow, /never hand-roll a parallel duplicated config\/schema\/file/, rel);
       assert.doesNotMatch(superflow, /bolting a per-caller boolean flag/, rel);
       assert.match(superflow, /Redesign from First Principles/, rel);
+      assert.match(superflow, /Report a problem the base already has in one line\./, rel);
+      assert.doesNotMatch(superflow, /Apply \*\*`Laziness Protocol`\*\* first/, rel);
+      assert.doesNotMatch(superflow, /refactoring unrelated shared infrastructure/, rel);
       assert.match(superflow, /reaches and exercises the delivered behavior without depending on any uncommitted code or runtime\/feature configuration edits/, rel);
     }
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
