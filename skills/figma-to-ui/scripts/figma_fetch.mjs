@@ -640,33 +640,81 @@ function findSiblingScreensUsingPattern(docRoot, { compId = "", namePattern = ""
 }
 
 /**
- * Builds a lightweight (<2-3KB) zero-coordinate, zero-style semantic summary (`probe_summary.json`)
+ * Builds a zero-coordinate, zero-style semantic summary (`probe_summary.json`)
  * for Step 1 (`sf-how`) codebase probing and Step 2 (`sf-design` / `architect`) domain modeling.
- * Collapses identical repeated rows via `repeat_count` while preserving structurally distinct variants.
+ * Preserves full semantic text & empty/hidden slot names while collapsing identical repeated rows via `repeat_count`.
  */
 function buildProbeSummary(root, { matchedComponents = [], figmaComponentCandidates = [], registryExists = false, registryPath = "" } = {}) {
   const GENERIC_WRAPPER_RE = /^(frame|group|auto\s*layout|container|wrapper|content|body|list|column|row|section)(\s+\d+)?$/i;
+  const SYSTEM_CHROME_RE = /^(status\s*bar|home\s*indicator)$/i;
 
-  function collectDirectOrLeafTexts(n, out, maxItems = 6) {
-    if (!n || n.visible === false || n.opacity === 0 || out.length >= maxItems) return;
-    if (n.type === "TEXT") {
-      const t = String(n.characters || "").replace(/\s+/g, " ").trim().slice(0, 42);
-      if (t && !out.includes(t)) out.push(t);
+  function formatSemanticText(n) {
+    const t = String(n?.characters || "").replace(/\s+/g, " ").trim().slice(0, 280);
+    if (!t) return "";
+    const nm = String(n?.name || "").replace(/\s+/g, " ").trim();
+    if (nm && nm !== t && !/^text(\s+\d+)?$/i.test(nm) && !GENERIC_WRAPPER_RE.test(nm)) {
+      return `${nm}: ${t}`.slice(0, 280);
+    }
+    return t;
+  }
+
+  function pushUnique(arr, val) {
+    if (val && !arr.includes(val)) arr.push(val);
+  }
+
+  function collectDirectOrLeafTexts(n, out, slotOut) {
+    if (!n || n.opacity === 0) return;
+    const nm = String(n.name || "").replace(/\s+/g, " ").trim();
+    if (SYSTEM_CHROME_RE.test(nm)) return;
+    if (n.visible === false) {
+      if (
+        slotOut &&
+        (n.type === "TEXT" || n.type === "INSTANCE" || n.type === "FRAME") &&
+        nm &&
+        !GENERIC_WRAPPER_RE.test(nm)
+      ) {
+        pushUnique(slotOut, `${nm} (hidden)`);
+      }
       return;
     }
-    for (const ch of n.children || []) collectDirectOrLeafTexts(ch, out, maxItems);
+    if (n.type === "TEXT") {
+      const formatted = formatSemanticText(n);
+      if (formatted) {
+        pushUnique(out, formatted);
+      } else if (slotOut && nm) {
+        pushUnique(slotOut, `${nm} (empty)`);
+      }
+      return;
+    }
+    for (const ch of n.children || []) collectDirectOrLeafTexts(ch, out, slotOut);
   }
 
   function summarizeNode(n, depth = 0) {
     if (!n || n.visible === false || n.opacity === 0) return null;
-    if (/^(status\s*bar|home\s*indicator)$/i.test(String(n.name || "").trim())) return null;
+    if (SYSTEM_CHROME_RE.test(String(n.name || "").trim())) return null;
     if (n.type === "VECTOR" || n.type === "BOOLEAN_OPERATION" || n.type === "LINE" || n.type === "ELLIPSE") return null;
 
-    const visibleKids = (n.children || []).filter((c) => c && c.visible !== false && c.opacity !== 0);
-    // Unwrap trivial single-child generic layout wrappers
+    const allKids = n.children || [];
+    const visibleKids = allKids.filter((c) => c && c.visible !== false && c.opacity !== 0);
+    const directEmptyOrHiddenSlots = [];
+    for (const c of allKids) {
+      if (!c || c.opacity === 0) continue;
+      const cName = String(c.name || "").replace(/\s+/g, " ").trim();
+      if (!cName || SYSTEM_CHROME_RE.test(cName)) continue;
+      if (c.visible === false) {
+        if ((c.type === "TEXT" || c.type === "INSTANCE" || c.type === "FRAME") && !GENERIC_WRAPPER_RE.test(cName)) {
+          pushUnique(directEmptyOrHiddenSlots, `${cName} (hidden)`);
+        }
+      } else if (c.type === "TEXT" && String(c.characters || "").trim() === "") {
+        pushUnique(directEmptyOrHiddenSlots, `${cName} (empty)`);
+      }
+    }
+
+    // Unwrap trivial single-child generic layout wrappers (only when no hidden/empty sibling slots would be lost)
     if (
       depth >= 1 &&
       visibleKids.length === 1 &&
+      directEmptyOrHiddenSlots.length === 0 &&
       n.type !== "INSTANCE" &&
       n.type !== "COMPONENT" &&
       GENERIC_WRAPPER_RE.test(String(n.name || "").trim())
@@ -675,32 +723,34 @@ function buildProbeSummary(root, { matchedComponents = [], figmaComponentCandida
     }
 
     if (n.type === "TEXT") {
-      const t = String(n.characters || "").replace(/\s+/g, " ").trim().slice(0, 42);
+      const t = formatSemanticText(n);
       return t ? { text: t } : null;
     }
 
     const props = n.componentProperties ? extractProps(n) : undefined;
     if (depth >= 3 || n.type === "INSTANCE" || n.type === "COMPONENT") {
       const texts = [];
-      collectDirectOrLeafTexts(n, texts, 5);
+      const slots = [...directEmptyOrHiddenSlots];
+      collectDirectOrLeafTexts(n, texts, slots);
       const childInstNames = [];
       const scanChildInstances = (sub) => {
         for (const c of sub.children || []) {
           if (!c || c.visible === false || c.opacity === 0) continue;
           if (c.type === "INSTANCE" || c.type === "COMPONENT") {
             const nm = String(c.name || "").trim();
-            if (nm && !childInstNames.includes(nm) && childInstNames.length < 5) childInstNames.push(nm);
+            if (nm && !childInstNames.includes(nm)) childInstNames.push(nm);
           } else {
             scanChildInstances(c);
           }
         }
       };
       scanChildInstances(n);
-      if (!texts.length && !childInstNames.length && n.type !== "INSTANCE" && n.type !== "COMPONENT") return null;
+      if (!texts.length && !slots.length && !childInstNames.length && n.type !== "INSTANCE" && n.type !== "COMPONENT") return null;
       const leaf = { name: String(n.name || n.type).trim() };
       if (n.type === "INSTANCE" || n.type === "COMPONENT") leaf.kind = "component_instance";
       if (props && Object.keys(props).length > 0) leaf.variant_props = props;
       if (texts.length > 0) leaf.sample_texts = texts;
+      if (slots.length > 0) leaf.empty_or_hidden_slots = slots;
       if (childInstNames.length > 0) leaf.sub_components = childInstNames;
       return leaf;
     }
@@ -711,43 +761,48 @@ function buildProbeSummary(root, { matchedComponents = [], figmaComponentCandida
       if (s) childSummaries.push(s);
     }
 
-    // Deduplicate structurally identical sibling items while keeping distinct variants separate
+    // Deduplicate structurally AND textually identical sibling items while keeping distinct variants/values separate
     const dedupedChildren = [];
     const seenShapeIdx = new Map();
     for (const item of childSummaries) {
       if (item.text && Object.keys(item).length === 1) {
-        if (dedupedChildren.length < 16) dedupedChildren.push(item);
+        dedupedChildren.push(item);
         continue;
       }
       const shapeSig = JSON.stringify({
         name: item.name || "",
         kind: item.kind || "",
         props: item.variant_props || null,
-        textCount: (item.sample_texts || []).length,
+        texts: item.sample_texts || [],
+        slots: item.empty_or_hidden_slots || [],
         subs: item.sub_components || [],
-        childNames: (item.children || []).map((c) => c.name || (c.text ? "TEXT" : "")),
+        childNames: (item.children || []).map((c) => c.name || (c.text ? c.text : "")),
       });
       if (seenShapeIdx.has(shapeSig)) {
         const target = dedupedChildren[seenShapeIdx.get(shapeSig)];
         target.repeat_count = (target.repeat_count || 1) + 1;
-      } else if (dedupedChildren.length < 16) {
+      } else {
         seenShapeIdx.set(shapeSig, dedupedChildren.length);
         dedupedChildren.push(item);
       }
     }
 
-    if (dedupedChildren.length === 0) return null;
+    if (dedupedChildren.length === 0 && directEmptyOrHiddenSlots.length === 0) return null;
     // Collapse pure text-only leaf blocks into compact sample_texts
     if (dedupedChildren.every((c) => c.text && Object.keys(c).length === 1)) {
-      return {
+      const block = {
         name: String(n.name || "block").trim(),
-        sample_texts: dedupedChildren.map((c) => c.text).slice(0, 6),
       };
+      if (dedupedChildren.length > 0) block.sample_texts = dedupedChildren.map((c) => c.text);
+      if (directEmptyOrHiddenSlots.length > 0) block.empty_or_hidden_slots = directEmptyOrHiddenSlots;
+      return block;
     }
-    return {
+    const section = {
       name: String(n.name || "section").trim(),
       children: dedupedChildren,
     };
+    if (directEmptyOrHiddenSlots.length > 0) section.empty_or_hidden_slots = directEmptyOrHiddenSlots;
+    return section;
   }
 
   const rootSummary = summarizeNode(root, 0);
@@ -778,7 +833,7 @@ function buildProbeSummary(root, { matchedComponents = [], figmaComponentCandida
 
   return {
     screen_name: root.name,
-    note: "Denoised semantic outline for Step 1/2 codebase probing & architecture (0 coordinates/styles). Read framelink.json & math_hints.json only in Step 3 UI implementation.",
+    note: "Complete zero-coordinate semantic text & slot outline for Step 1/2 codebase probing & architecture (0 coordinates/styles). Read framelink.json, math_hints.json, and assets_manifest.json in Step 4 UI implementation.",
     component_registry_exists: registryExists,
     ...(workspaceRegistryPath ? { workspace_registry_path: workspaceRegistryPath } : {}),
     component_registry_path: registryPath,

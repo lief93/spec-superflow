@@ -2227,6 +2227,27 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
                   type: "FRAME",
                   fills: [{ type: "SOLID", color: { r: 0.1, g: 0.5, b: 0.9 } }],
                   absoluteBoundingBox: { x: 316, y: 80, width: 168, height: 90 },
+                  children: [
+                    {
+                      id: "200:4a",
+                      name: "Reminder Subtitle",
+                      type: "TEXT",
+                      characters: "Receive daily summary alerts before market open and close",
+                    },
+                    {
+                      id: "200:4b",
+                      name: "Stock code",
+                      type: "TEXT",
+                      characters: "",
+                    },
+                    {
+                      id: "200:4c",
+                      name: "Badge",
+                      type: "TEXT",
+                      visible: false,
+                      characters: "NEW",
+                    },
+                  ],
                 },
                 {
                   id: "200:5",
@@ -2346,6 +2367,19 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
     assert.equal(coldProbe.component_registry_exists, false);
     assert.ok(coldProbe.unmatched_figma_candidates.some((c) => c.figma_name === "Common Header"));
     assert.ok(coldProbe.unmatched_figma_candidates.some((c) => c.figma_name === "Primary CTA"));
+    const cardOutline = (coldProbe.structure_outline || []).find((n) => n.name === "Custom Reminder Card");
+    assert.ok(cardOutline, "Custom Reminder Card must appear in probe_summary structure_outline");
+    assert.ok(
+      (cardOutline.sample_texts || []).some((t) =>
+        t.includes("Receive daily summary alerts before market open and close")
+      ),
+      "probe_summary.json must preserve >42-char semantic text without truncation"
+    );
+    assert.ok(
+      (cardOutline.empty_or_hidden_slots || []).includes("Stock code (empty)") &&
+        (cardOutline.empty_or_hidden_slots || []).includes("Badge (hidden)"),
+      "probe_summary.json must surface empty and hidden child slots"
+    );
 
     // Write external `component_registry.json` using strict DEFAULT 80% / 0.72 micro-diff thresholds (NO custom relaxation!)
     fs.mkdirSync(path.dirname(coldJson.component_registry_path), { recursive: true });
