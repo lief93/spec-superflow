@@ -430,7 +430,7 @@ function evaluateComponentRegistry(root, rb, figmaCompMeta, figmaCompSets, regis
         hit = registry.components.find((rc) => {
           if (isFullScreenFrame && rc.tier !== "page_shell") return false;
           if ((rc.figma_name_fallback || []).some((kw) => lname === String(kw).toLowerCase())) return true;
-          if ((rc.figma_name_contains || []).some((kw) => lname.includes(String(kw).toLowerCase()))) return true;
+          if (rc.tier !== "business_composite" && (rc.figma_name_contains || []).some((kw) => lname.includes(String(kw).toLowerCase()))) return true;
           if (!isFullScreenFrame && rc.figma_box_region === "top_bar" && isTopBarRegion(n, box, depth) && !isStatusBarLike(n, box, depth)) {
             return true;
           }

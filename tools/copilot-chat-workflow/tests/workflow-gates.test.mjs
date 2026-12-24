@@ -2403,6 +2403,13 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
               signature: "AppPrimaryButton(text, onClick)",
               figma_component_ids: ["comp:btn"],
             },
+            {
+              name: "UnrelatedDomainCard",
+              tier: "business_composite",
+              import: "com.acme.ui.UnrelatedDomainCard",
+              signature: "UnrelatedDomainCard(model)",
+              figma_name_contains: ["Reminder Card"],
+            },
           ],
         },
         null,
@@ -2422,6 +2429,11 @@ test("15. External Component Registry auto-resolution, sibling Figma precedent c
     const warmProbe = JSON.parse(fs.readFileSync(probeSummaryPath, "utf8"));
     assert.equal(warmProbe.component_registry_exists, true);
     assert.equal(warmProbe.matched_repo_components.length, 2);
+    assert.equal(
+      warmProbe.matched_repo_components.some((m) => m.use_code_component === "UnrelatedDomainCard"),
+      false,
+      "business_composite entries must never match by loose figma_name_contains substring"
+    );
     assert.ok(
       warmProbe.matched_repo_components.some(
         (m) => m.use_code_component === "StatefulPageScaffold" && /StatefulPageScaffold\(/.test(m.signature)
