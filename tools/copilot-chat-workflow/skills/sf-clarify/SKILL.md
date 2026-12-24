@@ -5,11 +5,9 @@ description: "Clarify ambiguous requirements, missing acceptance criteria, unsta
 
 # Clarify (`sf-clarify`)
 
-Resolve genuine external or product ambiguity before writing code, while **never blocking the user on codebase facts or reversible internal choices**:
+If a *fact* can be found by exploring the environment (filesystem, tools, etc.), look it up rather than asking me. The *decisions*, though, are mine — put each one to me and wait for my answer. Do not act on it until I confirm we have reached a shared understanding.
 
-1. **Separate codebase facts & reversible internal choices from genuine external decisions:**
-   - **Codebase facts & reversible internal choices (`Never Block on the Human`):** If a fact can be found in the codebase, git history, existing mock/config pipelines, sibling screens, or build scripts—or if an internal implementation/test-seam choice is reversible and guided by repository precedent—look it up and decide yourself rather than pausing to ask the user (state what you chose and why in your report).
-   - **External, one-way, or product/UI decisions (`Stop & Ask`):** Product direction comes from the human. Pause with `0` edits and ask the user whenever requirements, product/environment scope, target UI / Figma screen (e.g. an uncertain screen or multi-screen canvas), target merge branch, or external API/schema contracts are uncertain—never guess what to build or fabricate unverified contracts.
-2. **Focused decision-tree questions with recommendations:**
-   - When invoked **standalone** for interactive design grilling (e.g. *"clarify this plan"*, *"grill me"*), walk down each branch of the decision tree, resolving dependencies between decisions one-by-one, providing your `(Recommended)` answer and waiting for feedback on each question before continuing. Do not act on or edit code until the user confirms you have reached a shared understanding.
-   - When gating an automated ticket run at Step 1, ask only the concrete blocking external decision(s) concisely with a `(Recommended)` option and wait for confirmation before editing code.
+Do not park reversible work for the human. Surface only irreversible actions, genuine product or preference calls no experiment can settle, or a real dead end.
+
+- **Standalone interactive design grilling:** Interview me relentlessly about every aspect of this until we reach a shared understanding. Walk down each branch of the decision tree, resolving dependencies between decisions one-by-one. For each question, provide your `(Recommended)` answer. Ask the questions one at a time, waiting for feedback on each question before continuing. Asking multiple questions at once is bewildering.
+- **During an automated workflow run (at any stage):** Pause and ask only the blocking question(s) concisely with a `(Recommended)` option, and wait for confirmation before acting on them.

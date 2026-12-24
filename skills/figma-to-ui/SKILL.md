@@ -10,6 +10,7 @@ Convert a Figma frame into clean, responsive, data-driven UI code that reuses th
 ## Core Engineering Rules
 1. **ZERO VISION**: Never read or inspect PNG/JPG screenshots. Work strictly from `framelink.json`, `math_hints.json`, `assets_manifest.json`, `raw_v1.json`, and `verify_dual_gate.mjs` text diagnostics.
 2. **REPOSITORY CONVENTIONS OVER RAW FIGMA LITERALS**:
+   - **The baseline is the spec. You do not touch it.** If the baseline looks wrong, stop and ask, don't edit it.
    - Figma defines **what** the screen shows (hierarchy, layout intent, visual semantics); the host repository's existing sibling screens define **how** code expresses it (shared components, theme/design-system tokens, resource/localization access, and state wiring).
    - Map Figma values onto the repository's established conventions and design system whenever the codebase already defines them; use raw Figma numeric/style literals only in greenfield repos or dimensions where the repository has no established convention. Never bypass or wrap-override repository conventions just to chase raw Figma numbers.
 3. **AUTO-BOOTSTRAPPED EXTERNAL COMPONENT REGISTRY + SIBLING PRECEDENT**:
