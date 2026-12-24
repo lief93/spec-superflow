@@ -392,7 +392,7 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       const steps = text.slice(text.indexOf("### 4."), text.indexOf("### 6."));
       assert.ok(steps.includes("Read .audit/.runtime/skills/sf-sequence/SKILL.md"), rel);
       assert.ok(steps.includes('Verify on the matching surface. "Inconclusive" or wrong-surface is not a pass. Flag it.'), rel);
-      assert.ok(steps.includes("verify every existing consumer on its real path"), rel);
+      assert.ok(steps.includes("prove behavior is unchanged on the real artifact across every consumer"), rel);
       const integrated = steps.indexOf("verify the integrated result");
       assert.ok(steps.indexOf("Verify on the matching surface.") < integrated, rel);
       assert.ok(integrated < steps.indexOf("run `git commit`"), rel);
@@ -440,7 +440,7 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(reviewSkill, /materially lowers reader load or reduces intrusion/);
     assert.doesNotMatch(reviewSkill, /Tier B smells are labelled heuristics \(`Judgment Notes`\)/);
     assert.match(reviewSkill, /beforeUiTexts/);
-    assert.match(reviewSkill, /Diff-touched interactive wiring/);
+    assert.match(reviewSkill, /Verify every output by checking the real thing directly: run the feature, read the actual value, inspect the diff/i);
     assert.doesNotMatch(reviewSkill, /class\/ViewModel\/function/);
     assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
     assert.doesNotMatch(reviewSkill, /Boundary & Type System Discipline:/);
@@ -460,6 +460,7 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(sequence, /The subtraction before the reshape\./);
     assert.match(sequence, /suspect the observation method before the system/i);
     assert.match(sequence, /proxies do not count/i);
+    assert.match(sequence, /Verify every output by checking the real thing directly: run the feature, read the actual value, inspect the diff/i);
     assert.match(sequence, /capture the action and the resulting state, not just the final screen/i);
     assert.match(sequence, /type check and lint are not a pin/i);
     assert.match(debugSkill, /Fix Root Causes/);
