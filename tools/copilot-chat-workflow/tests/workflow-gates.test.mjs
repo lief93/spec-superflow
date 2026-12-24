@@ -392,7 +392,7 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       const steps = text.slice(text.indexOf("### 4."), text.indexOf("### 6."));
       assert.ok(steps.includes("Read .audit/.runtime/skills/sf-sequence/SKILL.md"), rel);
       assert.ok(steps.includes('Verify on the matching surface. "Inconclusive" or wrong-surface is not a pass. Flag it.'), rel);
-      assert.ok(steps.includes("Port shared-primitive improvements to all consumers and verify each."), rel);
+      assert.ok(steps.includes("verify every existing consumer on its real path"), rel);
       const integrated = steps.indexOf("verify the integrated result");
       assert.ok(steps.indexOf("Verify on the matching surface.") < integrated, rel);
       assert.ok(integrated < steps.indexOf("run `git commit`"), rel);
@@ -439,6 +439,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(reviewSkill, /Shallow Module & Middle Man/);
     assert.match(reviewSkill, /materially lowers reader load or reduces intrusion/);
     assert.doesNotMatch(reviewSkill, /Tier B smells are labelled heuristics \(`Judgment Notes`\)/);
+    assert.match(reviewSkill, /beforeUiTexts/);
+    assert.match(reviewSkill, /Diff-touched interactive wiring/);
     assert.doesNotMatch(reviewSkill, /class\/ViewModel\/function/);
     assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
     assert.doesNotMatch(reviewSkill, /Boundary & Type System Discipline:/);
@@ -457,6 +459,9 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.doesNotMatch(sequence, /git checkout-index --all --prefix=<absolute-temp-dir>/);
     assert.match(sequence, /The subtraction before the reshape\./);
     assert.match(sequence, /suspect the observation method before the system/i);
+    assert.match(sequence, /proxies do not count/i);
+    assert.match(sequence, /capture the action and the resulting state, not just the final screen/i);
+    assert.match(sequence, /type check and lint are not a pin/i);
     assert.match(debugSkill, /Fix Root Causes/);
     assert.match(debugSkill, /Binary-Search the Cause/i);
     assert.match(designSkill, /30 seconds/);
@@ -510,6 +515,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       assert.doesNotMatch(superflow, /test sensitivity checks/, rel);
       assert.doesNotMatch(superflow, /Do not park reversible work for the human/, rel);
       assert.match(superflow, /Where to put the seam is its own design decision/i, rel);
+      assert.match(superflow, /capture the action and the resulting state, not just the final screen/i, rel);
+      assert.match(superflow, /not merely "it compiles"/i, rel);
       assert.match(superflow, /reaches and exercises the delivered behavior without depending on any uncommitted code or runtime\/feature configuration edits/, rel);
     }
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
@@ -6372,6 +6379,8 @@ test("30. Anti-Gaming Mechanism Locks: Component-only Figma waiver + aspect-rati
     });
 
     const fakeAdbPath = path.join(fakeBinDir, "adb");
+    const adbStateFile = path.join(fakeBinDir, "adb-ui-state.xml");
+    fs.writeFileSync(adbStateFile, '<hierarchy><node text="Overview Tab" content-desc="Initial tab" /></hierarchy>', "utf8");
     fs.writeFileSync(
       fakeAdbPath,
       `#!/bin/sh
@@ -6392,7 +6401,11 @@ if [ "$1" = "shell" ] && [ "$2" = "uiautomator" ]; then
   exit 0
 fi
 if [ "$1" = "shell" ] && [ "$2" = "cat" ]; then
-  echo '<hierarchy><node text="Summary Tab" content-desc="Active tab" /></hierarchy>'
+  if [ -f "${adbStateFile}" ]; then
+    cat "${adbStateFile}"
+  else
+    echo '<hierarchy><node text="Summary Tab" content-desc="Active tab" /></hierarchy>'
+  fi
   exit 0
 fi
 exit 0
@@ -6448,7 +6461,7 @@ exit 0
     assert.equal(spoofAttempt.status, 1);
     assert.match(spoofAttempt.stdout, /\[TARGET_SCREEN_TEXT_NOT_FOUND\]/);
 
-    // Valid --index 3 runtime-e2e records ONLY verifiedItems["3"] with observedUiTexts from uiautomator
+    // Valid --index 3 runtime-e2e transitions adbStateFile from Overview Tab -> Summary Tab and records both beforeUiTexts and observedUiTexts
     const e2eItem3 = spawnSync(
       process.execPath,
       [
@@ -6466,13 +6479,14 @@ exit 0
         "--",
         process.execPath,
         "-e",
-        'console.log(\'<hierarchy><node text="Spoofed"/></hierarchy>\')',
+        `require("node:fs").writeFileSync(${JSON.stringify(adbStateFile)}, '<hierarchy><node text="Summary Tab" content-desc="Active tab" /></hierarchy>', "utf8"); console.log('<hierarchy><node text="Spoofed"/></hierarchy>');`,
       ],
       { encoding: "utf8", env: adbEnv }
     );
     assert.equal(e2eItem3.status, 0, e2eItem3.stderr || e2eItem3.stdout);
     const e2eEv = JSON.parse(fs.readFileSync(path.join(repo, ".audit", "LOCK-30", "runtime_e2e_evidence.json"), "utf8"));
     assert.deepEqual(Object.keys(e2eEv.verifiedItems), ["3"]);
+    assert.ok(e2eEv.verifiedItems["3"].beforeUiTexts.includes("Overview Tab"));
     assert.ok(e2eEv.verifiedItems["3"].observedUiTexts.includes("Summary Tab"));
     assert.ok(!e2eEv.verifiedItems["3"].observedUiTexts.includes("Spoofed"));
 

@@ -524,6 +524,31 @@ export function runVerifyGate(args) {
     }
   }
 
+  const collectUniqueUiTexts = (rawDump) => {
+    const { decoded, strings } = extractUiStrings(rawDump);
+    const seen = new Set();
+    const texts = [];
+    for (const s of strings) {
+      const trimmed = String(s || "").trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        texts.push(trimmed);
+        if (texts.length >= 200) break;
+      }
+    }
+    return { decoded, strings, texts };
+  };
+
+  let beforeUiTexts = [];
+  if (
+    command.length > 0 &&
+    (expectTexts.length > 0 || forbidTexts.length > 0) &&
+    (platform === "android" || platform === "harmony")
+  ) {
+    const preDump = dumpLiveUiHierarchy(platform, effectiveDevice, gitTop, "");
+    beforeUiTexts = collectUniqueUiTexts(preDump).texts;
+  }
+
   let cmdOutput = "";
   if (command.length > 0) {
     const res = runSubcommand(command, gitTop);
@@ -560,16 +585,8 @@ export function runVerifyGate(args) {
     }
 
     const rawDump = dumpLiveUiHierarchy(platform, effectiveDevice, gitTop, cmdOutput);
-    const { decoded, strings } = extractUiStrings(rawDump);
-    const seenUi = new Set();
-    for (const s of strings) {
-      const trimmed = String(s || "").trim();
-      if (trimmed && !seenUi.has(trimmed)) {
-        seenUi.add(trimmed);
-        observedUiTexts.push(trimmed);
-        if (observedUiTexts.length >= 200) break;
-      }
-    }
+    const { decoded, strings, texts } = collectUniqueUiTexts(rawDump);
+    observedUiTexts = texts;
 
     for (const forbidden of forbidTexts) {
       const trimmedForbidden = String(forbidden).trim();
@@ -617,6 +634,7 @@ export function runVerifyGate(args) {
       command: cmdString,
       expectTexts,
       forbidTexts,
+      ...(command.length > 0 ? { beforeUiTexts } : {}),
       observedUiTexts,
       ...fps,
       verifiedAt: nowIso,
@@ -630,6 +648,7 @@ export function runVerifyGate(args) {
     commands,
     expectTexts: mergedExpect,
     forbidTexts: mergedForbid,
+    beforeUiTexts,
     observedUiTexts,
     verifiedItems,
     ...fps,
