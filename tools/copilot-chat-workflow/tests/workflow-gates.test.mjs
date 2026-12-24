@@ -426,12 +426,19 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       designSkill.indexOf("## 1. Redesign from First Principles") >= 0 &&
         designSkill.indexOf("## 2. Laziness Protocol") > designSkill.indexOf("## 1. Redesign from First Principles")
     );
+    assert.match(designSkill, /Where to put the seam is its own design decision, distinct from what goes behind it/);
+    assert.match(designSkill, /Contrast candidate shapes by `depth`[\s\S]*`locality`[\s\S]*`seam placement`/);
+    assert.match(designSkill, /Shallow module = large interface/);
+    assert.match(designSkill, /Experience First/);
     const reviewSkill = readInstalled("skills/sf-review/SKILL.md");
     assert.match(reviewSkill, /The repo overrides:/);
     assert.match(reviewSkill, /user-confirmed clarifications/);
     assert.match(reviewSkill, /worse than base/);
     assert.match(reviewSkill, /report a problem the base already has in one line/i);
     assert.doesNotMatch(reviewSkill, /shared base infrastructure/);
+    assert.match(reviewSkill, /Shallow Module & Middle Man/);
+    assert.match(reviewSkill, /materially lowers reader load or reduces intrusion/);
+    assert.doesNotMatch(reviewSkill, /Tier B smells are labelled heuristics \(`Judgment Notes`\)/);
     assert.doesNotMatch(reviewSkill, /class\/ViewModel\/function/);
     assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
     assert.doesNotMatch(reviewSkill, /Boundary & Type System Discipline:/);
@@ -457,7 +464,14 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(testSkill, /Do not change tests merely to match a wrong implementation/);
     assert.match(readInstalled("skills/sf-test/tests.md"), /Verifying through external means instead of interface/);
     assert.doesNotMatch(readInstalled("skills/sf-how/SKILL.md"), /dialog or popup/i);
-    assert.match(readInstalled("skills/sf-clarify/SKILL.md"), /shared understanding/i);
+    const clarifySkill = readInstalled("skills/sf-clarify/SKILL.md");
+    assert.match(clarifySkill, /shared understanding/i);
+    assert.match(clarifySkill, /Product direction comes from the human\. Execution should not block/);
+    assert.doesNotMatch(clarifySkill, /Do not park reversible work for the human/);
+    const figmaSkill = readInstalled("skills/sf-figma/SKILL.md");
+    assert.match(figmaSkill, /--discover <fileKey>/);
+    assert.match(figmaSkill, /States confirmed to have no separate Figma Frame/);
+    assert.doesNotMatch(figmaSkill, /e\.g\., Figma only provides `Loaded`, while the screen also implements/);
     assert.match(readInstalled("skills/sf-babysit/references/bugbot-triage.md"), /Do not skip when/i);
     assert.match(readInstalled("skills/sf-create-verify/SKILL.md"), /Never kill by process name/i);
     assert.match(readInstalled("skills/sf-hillclimb/references/benchmark-checklist.md"), /inconclusive/i);
@@ -494,6 +508,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       assert.doesNotMatch(superflow, /refactoring unrelated shared infrastructure/, rel);
       assert.match(superflow, /modules, build\/configuration\/resource files/, rel);
       assert.doesNotMatch(superflow, /test sensitivity checks/, rel);
+      assert.doesNotMatch(superflow, /Do not park reversible work for the human/, rel);
+      assert.match(superflow, /Where to put the seam is its own design decision/i, rel);
       assert.match(superflow, /reaches and exercises the delivered behavior without depending on any uncommitted code or runtime\/feature configuration edits/, rel);
     }
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));

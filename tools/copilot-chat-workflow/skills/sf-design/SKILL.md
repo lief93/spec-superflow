@@ -5,12 +5,14 @@ description: "Sketch types, signatures, and deep module structure before coding 
 
 # Architect & Codebase Design (`sf-design`)
 
-Before writing code, trace every system the change touches, then **sketch two different shapes** for it (**types, signatures, module boundaries**) and pick the one where:
-1. **`each piece of state has one owner`** — never duplicate state or error ownership in an inner function/module when an outer collaborator or shared container already owns it;
-2. **`each task has one way to do it`** — align types and signatures directly with existing repository mechanisms rather than introducing a parallel path;
-3. **`callers need to know least`** — hide complexity inside a **deep module** behind a small interface at a clean seam.
+Before writing code, trace every system the change touches, then **sketch two (or more) different shapes** for it (**types, signatures, module boundaries, and seam placement**).
+- **`Seam` _(Michael Feathers)_** — a place where you can alter behavior without editing in that place; the *location* at which a module's interface lives. **Where to put the seam is its own design decision, distinct from what goes behind it** (vary where the seam sits across layers rather than comparing only "duplicate the entire stack" vs. "branch inside an inner function").
+- **Contrast candidate shapes by `depth` (leverage at the interface), `locality` (where change concentrates), and `seam placement`**, and pick the one where:
+  1. **`each piece of state has one owner`** — never duplicate state or error ownership in an inner function/module when an outer collaborator or shared container already owns it;
+  2. **`each task has one way to do it`** — align types and signatures directly with existing repository mechanisms rather than introducing a parallel path;
+  3. **`callers need to know least`** — hide complexity inside a **deep module** behind a small interface at a clean seam, and **pick the base a future maintainer can extend most easily without breaking invariants** (when two feel tied, prefer the cleaner boundary or smaller API, per the `Laziness Protocol`; if a genuine architectural trade-off remains that design principles alone cannot settle, present the comparison and your `(Recommended)` pick to the user via `sf-clarify`).
 
-Redesign instead of patching if workarounds repeat. For a large or contested design admitting multiple valid shapes, run parallel candidates per [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md).
+Redesign instead of patching if workarounds repeat. **Experience First:** when implementation convenience conflicts with user delight, choose delight—the user is whoever consumes the work (for a UI the end user, for a library or internal API the colleague who imports it, and the engineer who maintains the code next). For a large or contested design admitting multiple valid shapes, run parallel candidates per [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md).
 
 ## 1. Redesign from First Principles
 
@@ -40,7 +42,7 @@ Do not force indirection: keep boring code when the shape is single-variant, cle
 ## 4. Minimize Reader Load & Deep Modules
 
 Reader load has two axes: **layers to trace between question and answer**, and **hidden/mutable state to hold in your head**. Guard both:
-- **Deep modules over shallow wrappers.** A **Module** has one **Interface** (type signatures plus invariants, ordering constraints, error modes, required configuration, and performance characteristics—every fact a caller or test must know) at a **Seam**, satisfied by an **Adapter**. Aim for **Depth** (a lot of behavior behind a small interface -> **Leverage** for callers, **Locality** for maintainers).
+- **Deep modules over shallow wrappers.** A **Module** has one **Interface** (type signatures plus invariants, ordering constraints, error modes, required configuration, and performance characteristics—every fact a caller or test must know) at a **Seam**, satisfied by an **Adapter**. Aim for **Depth** (a lot of behavior behind a small interface -> **Leverage** for callers, **Locality** for maintainers). **Shallow module = large interface (many methods, complex params) + little implementation (just passes through) — avoid.** When designing an interface, ask: *Can I reduce the number of methods? Can I simplify the parameters? Can I hide more complexity inside?*
 - **Collapse pass-through layers & The Deletion Test.** Inline one-caller wrappers and hypothetical single-implementation interfaces (*one adapter means a hypothetical seam; two adapters means a real one*—introduce a seam only where production vs local/test stand-in genuinely varies or repo DI conventions require it). Apply **The Deletion Test**: imagine deleting the module—if complexity vanishes, it was a pass-through wrapper; if complexity scatters across N callers, it earns its keep.
 - **Shrink mutable state & apply the 30-second test.** Shrink state scope: returns over mutations, locals over fields, fields over module state, module state over globals. Derive instead of sync. Name an invariant once at the boundary, not in every consumer. **The 30-second test:** can a new reader answer *"where does X come from?"* and *"what can change X?"* in under 30 seconds? If not, cut layers or cut state.
 - **Zero constructor pollution for tests.** The module's public interface is its test surface. Never expose internal helpers, clocks, mappers, or flags on existing production constructors just for unit tests.
