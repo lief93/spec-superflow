@@ -441,6 +441,7 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.doesNotMatch(reviewSkill, /Tier B smells are labelled heuristics \(`Judgment Notes`\)/);
     assert.match(reviewSkill, /beforeUiTexts/);
     assert.match(reviewSkill, /Verify every output by checking the real thing directly: run the feature, read the actual value, inspect the diff/i);
+    assert.match(reviewSkill, /editable in-repo component was registered for `80%` component tolerance/i);
     assert.doesNotMatch(reviewSkill, /class\/ViewModel\/function/);
     assert.doesNotMatch(reviewSkill, /Even on PASS, cite the example paths and what matched or differed/);
     assert.doesNotMatch(reviewSkill, /Boundary & Type System Discipline:/);
@@ -478,6 +479,8 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
     assert.match(figmaSkill, /--discover <fileKey>/);
     assert.match(figmaSkill, /States confirmed to have no separate Figma Frame/);
     assert.doesNotMatch(figmaSkill, /e\.g\., Figma only provides `Loaded`, while the screen also implements/);
+    assert.match(figmaSkill, /Code reuse never excuses lower visual fidelity on the current screen/i);
+    assert.match(figmaSkill, /Read-only external library \/ binary Design-System SDK components/i);
     assert.match(readInstalled("skills/sf-babysit/references/bugbot-triage.md"), /Do not skip when/i);
     assert.match(readInstalled("skills/sf-create-verify/SKILL.md"), /Never kill by process name/i);
     assert.match(readInstalled("skills/sf-hillclimb/references/benchmark-checklist.md"), /inconclusive/i);
@@ -518,6 +521,7 @@ test("5. install.mjs installs single master Spec Superflow agent, all 12 composa
       assert.match(superflow, /Where to put the seam is its own design decision/i, rel);
       assert.match(superflow, /capture the action and the resulting state, not just the final screen/i, rel);
       assert.match(superflow, /not merely "it compiles"/i, rel);
+      assert.match(superflow, /never editable in-repo components left unparameterized/i, rel);
       assert.match(superflow, /reaches and exercises the delivered behavior without depending on any uncommitted code or runtime\/feature configuration edits/, rel);
     }
     assert.ok(!fs.existsSync(path.join(tempHomeCopilot, "skills/spec-superflow/worker.md")));
