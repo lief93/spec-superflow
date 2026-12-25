@@ -8,7 +8,9 @@
  * Enforces:
  *   1. All 5 Claude-style Layered Project Memory timings (`SessionStart`, `UserPromptSubmit`,
  *      `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`).
- *   2. Destructive Git Command & `feature_list.lock.json` immutability guard.
+ *   2. Harness integrity locks (`[IMMUTABLE_HARNESS_LOCK]`, `[BYPASS_OPEN_PR_FORBIDDEN]`,
+ *      `[SELF_REVIEW_FORBIDDEN]`), open local auto-approval (`allow`), and remote-only
+ *      permission confirmation (`ask` via `detectRemoteRepoDanger`).
  *   3. Pre-Commit `final-diff-audit` (`0` leftover debug probes, `0` test backdoors,
  *      `0` leaked workflow scratch directories, and `sf-memory` companion rules).
  */
@@ -34,6 +36,7 @@ import {
   extractToolTarget,
   getMemoryLayerDirs,
   checkDestructiveCommandOrLock,
+  detectRemoteRepoDanger,
   runSingleFileRepoLinter,
   syncWorkspaceRuntime,
   WORKSPACE_RUNTIME_HINT,
@@ -212,99 +215,6 @@ export async function evaluatePreCommitGates({ repoDir, commandLine = "" }) {
   return { blocked: false };
 }
 
-const PROTECTED_PUSH_BRANCH_RE = /^(?:refs\/heads\/)?(?:main|master|develop|trunk|release\/.+|hotfix\/.+)$/i;
-const READONLY_GIT_SUBCOMMANDS = new Set([
-  "status",
-  "diff",
-  "log",
-  "show",
-  "rev-parse",
-  "rev-list",
-  "merge-base",
-  "ls-files",
-  "describe",
-  "shortlog",
-  "blame",
-  "reflog",
-]);
-const DESTRUCTIVE_SHELL_BINS = new Set([
-  "rm",
-  "sudo",
-  "su",
-  "mkfs",
-  "dd",
-  "rmdir",
-  "shred",
-  "diskutil",
-  "fdisk",
-  "parted",
-  "shutdown",
-  "reboot",
-  "halt",
-  "poweroff",
-  "killall",
-  "pkill",
-  "launchctl",
-]);
-const HIJACK_ENV_VAR_RE =
-  /^(?:NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|GIT_SSH_COMMAND|BASH_ENV|GIT_AUTHOR_NAME|GIT_AUTHOR_EMAIL|GIT_COMMITTER_NAME|GIT_COMMITTER_EMAIL)=/;
-const PIPE_TO_SHELL_RE = /\b(?:curl|wget)\b[^;\n]*\|\s*(?:sh|bash|zsh|python3?|node)\b/i;
-const SENSITIVE_HOST_PATH_RE = /(?:~|\$HOME)\/\.(?:ssh|aws|gnupg)\b|(?:^|[\s"'=])\/etc(?:\/|$)/;
-const ALLOWED_SYSTEM_TOOL_PREFIXES = [
-  "/usr/bin/",
-  "/usr/local/",
-  "/bin/",
-  "/opt/homebrew/",
-  "/opt/local/",
-  "/opt/sdk/",
-  "/opt/jdk/",
-  "/Library/Java/",
-  "/Applications/Xcode.app/",
-];
-
-function isAllowedExternalPath(candidatePath, gitTop) {
-  if (candidatePath === "/dev/null") return true;
-  if (isPathInsideDir(candidatePath, gitTop)) return true;
-  const agentWorkflowHome = process.env.AGENT_WORKFLOW_HOME
-    ? path.resolve(process.env.AGENT_WORKFLOW_HOME)
-    : path.join(os.homedir(), ".agent-workflow");
-  if (isPathInsideDir(candidatePath, agentWorkflowHome)) return true;
-  return ALLOWED_SYSTEM_TOOL_PREFIXES.some((prefix) => candidatePath.startsWith(prefix));
-}
-
-function resolveUserPathToken(token) {
-  if (token.startsWith("~/")) return path.join(os.homedir(), token.slice(2));
-  if (token.startsWith("$HOME/")) return path.join(os.homedir(), token.slice(6));
-  return token;
-}
-
-function hasDisallowedOutOfWorkspacePath(args, gitTop, effectiveCwd) {
-  for (const rawArg of args) {
-    const arg = String(rawArg || "");
-    if (!arg || /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(arg)) continue;
-
-    let candidate = "";
-    if (arg.startsWith("/") || arg.startsWith("~/") || arg.startsWith("$HOME/")) {
-      candidate = resolveUserPathToken(arg);
-    } else {
-      const flagPath = arg.match(/^--?[A-Za-z0-9_.-]+=(\/.*|~\/.*|\$HOME\/.*)$/);
-      if (flagPath) {
-        candidate = resolveUserPathToken(flagPath[1]);
-      } else if (/(?:^|\/)\.\.(?:\/|$)/.test(arg)) {
-        const resolvedRel = path.resolve(effectiveCwd, arg);
-        if (!isPathInsideDir(resolvedRel, gitTop)) return true;
-        continue;
-      }
-    }
-
-    if (candidate) {
-      if (candidate === "/etc" || candidate.startsWith("/etc/")) return true;
-      if (!isAllowedExternalPath(candidate, gitTop)) return true;
-    }
-  }
-  return false;
-}
-
 function resolveCanonicalPath(candidatePath, baseDir) {
   const normBase = fs.existsSync(baseDir) ? fs.realpathSync(baseDir) : path.resolve(baseDir);
   let resolved = path.resolve(normBase, candidatePath);
@@ -323,522 +233,40 @@ function resolveCanonicalPath(candidatePath, baseDir) {
   return { normBase, resolved };
 }
 
-function isPathInsideDir(candidatePath, baseDir) {
-  const { normBase, resolved } = resolveCanonicalPath(candidatePath, baseDir);
-  return resolved === normBase || resolved.startsWith(normBase + path.sep);
-}
+export { detectRemoteRepoDanger };
 
-/**
- * Splits a shell command line into quote-verified subcommand segments (`&&`, `||`, `;`, `|`, unquoted `\n`).
- * Returns `null` if ANY command substitution (`$(...)`, backticks), process substitution, subshell,
- * background `&`, arbitrary file redirection, or unbalanced quote is present.
- */
-function splitSafeShellSegments(rawCmd) {
-  const src = String(rawCmd || "");
-  if (!src.trim()) return null;
-
-  const segments = [];
-  let cur = "";
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-
-    if (inSingle) {
-      cur += ch;
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-
-    if (inDouble) {
-      if (ch === "\\") {
-        if (i + 1 >= src.length) return null;
-        if (src[i + 1] === "\n") {
-          i++;
-          continue;
-        }
-        cur += ch + src[i + 1];
-        i++;
-        continue;
-      }
-      if (ch === '"') {
-        inDouble = false;
-        cur += ch;
-        continue;
-      }
-      if (ch === "`") return null;
-      if (ch === "$") {
-        if (src[i + 1] === "(") return null;
-        if (src[i + 1] === "{") {
-          const closeIdx = src.indexOf("}", i + 2);
-          if (closeIdx < 0) return null;
-          const varExpr = src.slice(i + 2, closeIdx);
-          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(varExpr)) return null;
-        }
-      }
-      cur += ch;
-      continue;
-    }
-
-    // Unquoted context
-    if (ch === "\\") {
-      if (i + 1 >= src.length) return null;
-      if (src[i + 1] === "\n") {
-        cur += " ";
-        i++;
-        continue;
-      }
-      if (src[i + 1] === "\r" && src[i + 2] === "\n") {
-        cur += " ";
-        i += 2;
-        continue;
-      }
-      cur += ch + src[i + 1];
-      i++;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      cur += ch;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      cur += ch;
-      continue;
-    }
-    if (ch === "`" || ch === "(" || ch === ")" || ch === "{" || ch === "}") return null;
-    if (ch === "$") {
-      if (src[i + 1] === "(") return null;
-      if (src[i + 1] === "{") {
-        const closeIdx = src.indexOf("}", i + 2);
-        if (closeIdx < 0) return null;
-        const varExpr = src.slice(i + 2, closeIdx);
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(varExpr)) return null;
-      }
-      cur += ch;
-      continue;
-    }
-    if (ch === "<") return null;
-
-    // Handle safe `/dev/null` and `2>&1` / `1>&2` fd redirections; reject any other `>` redirection
-    if (
-      ch === ">" ||
-      ((ch === "1" || ch === "2" || ch === "&") &&
-        src[i + 1] === ">" &&
-        (i === 0 || /\s/.test(src[i - 1])))
-    ) {
-      const rest = src.slice(i);
-      const safeRedir = rest.match(/^(?:[12]>&[12]|(?:[12&])?>\s*\/dev\/null)(?=$|[\s;|&])/);
-      if (!safeRedir) return null;
-      i += safeRedir[0].length - 1;
-      continue;
-    }
-
-    if ((ch === "&" && src[i + 1] === "&") || (ch === "|" && src[i + 1] === "|")) {
-      if (cur.trim()) segments.push(cur.trim());
-      cur = "";
-      i++;
-      continue;
-    }
-    if (ch === "|") {
-      if (src[i + 1] === "&") i++;
-      if (cur.trim()) segments.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    if (ch === ";" || ch === "\n" || ch === "\r") {
-      if (cur.trim()) segments.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    if (ch === "&") return null;
-
-    cur += ch;
-  }
-
-  if (inSingle || inDouble) return null;
-  if (cur.trim()) segments.push(cur.trim());
-  return segments.length > 0 ? segments : null;
-}
-
-function tokenizeSegment(seg) {
-  const words = [];
-  let cur = "";
-  let hasToken = false;
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < seg.length; i++) {
-    const ch = seg[i];
-    if (inSingle) {
-      if (ch === "'") inSingle = false;
-      else cur += ch;
-      hasToken = true;
-      continue;
-    }
-    if (inDouble) {
-      if (ch === "\\") {
-        if (i + 1 < seg.length) cur += seg[++i];
-      } else if (ch === '"') {
-        inDouble = false;
-      } else {
-        cur += ch;
-      }
-      hasToken = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (hasToken) {
-        words.push(cur);
-        cur = "";
-        hasToken = false;
-      }
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      hasToken = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      hasToken = true;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < seg.length) {
-      cur += seg[++i];
-      hasToken = true;
-      continue;
-    }
-    cur += ch;
-    hasToken = true;
-  }
-  if (hasToken) words.push(cur);
-  return words;
-}
-
-function isSafeGitSegment(args, gitTop) {
-  let idx = 0;
-  while (idx < args.length) {
-    const a = args[idx];
-    if (a === "--no-pager" || a === "--no-optional-locks") {
-      idx++;
-    } else if (a === "-C") {
-      const dir = args[idx + 1];
-      if (!dir || !isPathInsideDir(dir, gitTop)) return false;
-      idx += 2;
-    } else if (a === "-c") {
-      const kv = String(args[idx + 1] || "");
-      if (!kv || /^user\.(?:name|email)=/i.test(kv) || /alias\.|core\.(?:sshCommand|pager|editor|hooksPath)/i.test(kv)) {
-        return false;
-      }
-      idx += 2;
-    } else {
-      break;
-    }
-  }
-
-  const sub = args[idx];
-  const rest = args.slice(idx + 1);
-  if (!sub) return false;
-
-  if (READONLY_GIT_SUBCOMMANDS.has(sub)) return true;
-
-  if (sub === "branch") {
-    return !rest.some((r) => /^-(?:d|D|m|M|f)$|^--(?:delete|move|force)$/.test(r));
-  }
-  if (sub === "remote") {
-    return rest.length === 0 || ["-v", "--verbose", "get-url", "show"].includes(rest[0]);
-  }
-  if (sub === "config") {
-    return rest.some((r) => r === "--get" || r === "--list" || r === "-l");
-  }
-  if (sub === "fetch") {
-    return !rest.some((r) => /^--upload-pack/.test(r));
-  }
-  if (sub === "add") {
-    return rest.length > 0 && !rest.some((r) => r === "-f" || r === "--force");
-  }
-  if (sub === "commit") {
-    return !rest.some((r) => r === "-n" || r === "--no-verify" || /^--author(?:=|$)/.test(r));
-  }
-  if (sub === "stash") {
-    return rest.length === 0 || ["push", "pop", "apply", "list", "show"].includes(rest[0]);
-  }
-  if (sub === "checkout" || sub === "switch") {
-    if (rest.length === 0) return false;
-    if (rest.some((r) => r === "--" || r === "." || /^-(?:f|B|C)$|^--(?:force|discard-changes)$/.test(r))) {
-      return false;
-    }
-    return true;
-  }
-  if (sub === "restore") {
-    return rest.includes("--staged") && !rest.includes("--worktree") && !rest.includes("-W");
-  }
-  if (sub === "merge") {
-    return rest.length > 0;
-  }
-  if (sub === "push") {
-    if (
-      rest.some((r) =>
-        /^-(?:f|d)$|^--(?:force|force-with-lease|force-if-includes|delete|mirror|all|tags|no-verify|receive-pack)/.test(r) ||
-        r.startsWith("+")
-      )
-    ) {
-      return false;
-    }
-    const positionals = [];
-    for (let i = 0; i < rest.length; i++) {
-      const r = rest[i];
-      if (r === "-u" || r === "--set-upstream" || r === "--porcelain" || r === "-q" || r === "--quiet") continue;
-      if (r.startsWith("-")) return false;
-      positionals.push(r);
-    }
-    if (positionals.length === 0) {
-      try {
-        const curBranch = execSync("git symbolic-ref --quiet --short HEAD", {
-          cwd: gitTop,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim();
-        return Boolean(curBranch) && !PROTECTED_PUSH_BRANCH_RE.test(curBranch);
-      } catch {
-        return false;
-      }
-    }
-    if (positionals.length !== 2) return false;
-    const refspec = positionals[1];
-    if (!refspec || refspec.startsWith(":")) return false;
-    const targetBranch = refspec.includes(":") ? refspec.split(":").pop() : refspec;
-    return Boolean(targetBranch) && !PROTECTED_PUSH_BRANCH_RE.test(targetBranch);
-  }
-
-  return false;
-}
-
-function isSafeSingleSegment(words, gitTop, effectiveCwd, depth = 0) {
-  let i = 0;
-  if (words[0] === "export") {
-    if (words.length < 2) return false;
-    for (let k = 1; k < words.length; k++) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k])) return false;
-      if (HIJACK_ENV_VAR_RE.test(words[k])) return false;
-    }
-    return { envOnly: true, nextCwd: effectiveCwd };
-  }
-  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) {
-    if (HIJACK_ENV_VAR_RE.test(words[i])) return false;
-    i++;
-  }
-  if (i >= words.length) {
-    return { envOnly: true, nextCwd: effectiveCwd };
-  }
-
-  // Unwrap transparent execution prefixes (`timeout`, `env`, `command`, `nohup`)
-  while (i < words.length) {
-    const token = words[i];
-    const baseToken = path.basename(token);
-    if (baseToken === "command" || baseToken === "nohup") {
-      i++;
-      continue;
-    }
-    if (baseToken === "env") {
-      i++;
-      while (i < words.length && (words[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) {
-        if (HIJACK_ENV_VAR_RE.test(words[i])) return false;
-        if (words[i] === "-u" || words[i] === "--unset" || words[i] === "-C" || words[i] === "--chdir") {
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      continue;
-    }
-    if (baseToken === "timeout") {
-      i++;
-      while (i < words.length && words[i].startsWith("-")) {
-        if (words[i] === "-k" || words[i] === "-s" || words[i] === "--kill-after" || words[i] === "--signal") {
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      if (i < words.length && /^\d+(?:\.\d+)?[smhd]?$/.test(words[i])) {
-        i++;
-      }
-      continue;
-    }
-    break;
-  }
-  if (i >= words.length) return false;
-
-  const bin = words[i];
-  const baseBin = path.basename(bin);
-  const args = words.slice(i + 1);
-
-  // Explicit binary path must stay inside workspace, ~/.agent-workflow, or standard system tool prefixes
-  if (bin.startsWith("/") || bin.startsWith("~/") || bin.startsWith("$HOME/")) {
-    const resolvedBin = resolveUserPathToken(bin);
-    if (resolvedBin === "/etc" || resolvedBin.startsWith("/etc/") || !isAllowedExternalPath(resolvedBin, gitTop)) {
-      return false;
-    }
-  } else if (/(?:^|\/)\.\.(?:\/|$)/.test(bin)) {
-    if (!isPathInsideDir(path.resolve(effectiveCwd, bin), gitTop)) return false;
-  }
-
-  // Recursively validate shell wrappers such as `zsh -libc "./gradlew testDebugUnitTest"`
-  if (baseBin === "zsh" || baseBin === "bash" || baseBin === "sh") {
-    if (args.length === 2 && /^-[A-Za-z]*c$/.test(args[0])) {
-      return isAutoApprovableSafeCommand(args[1], gitTop, depth + 1, effectiveCwd)
-        ? { envOnly: false, nextCwd: effectiveCwd }
-        : false;
-    }
-    if (args.length === 0) return false;
-  }
-
-  // Deny-First redlines for destructive, privileged, or irreversible commands
-  if (DESTRUCTIVE_SHELL_BINS.has(baseBin)) return false;
-
-  if (baseBin === "chmod") {
-    if (args.some((a) => /(?:^|,)(?:a\+rwx|0?777)$/.test(a))) return false;
-  }
-
-  if (baseBin === "cd") {
-    if (args.length > 1) return false;
-    const dest = args[0] || gitTop;
-    const resolvedDest = path.resolve(effectiveCwd, dest);
-    if (!isPathInsideDir(resolvedDest, gitTop)) return false;
-    return { envOnly: false, nextCwd: resolvedDest };
-  }
-
-  if (baseBin === "gh") {
-    if (args[0] === "pr" && args[1] === "merge") return false;
-    if (args[0] === "repo" && args[1] === "delete") return false;
-    if (args[0] === "release" && (args[1] === "create" || args[1] === "delete")) return false;
-  }
-
-  if (baseBin === "git") {
-    if (hasDisallowedOutOfWorkspacePath(args, gitTop, effectiveCwd)) return false;
-    return isSafeGitSegment(args, gitTop) ? { envOnly: false, nextCwd: effectiveCwd } : false;
-  }
-
-  if (baseBin === "gradlew" || baseBin === "gradle") {
-    if (args.some((a) => a === "-I" || a === "--init-script" || a.startsWith("--init-script="))) return false;
-    if (args.some((a) => /\b(?:publish|deploy|uploadArchives|bintrayUpload)\b/i.test(a))) return false;
-  }
-
-  if (
-    baseBin === "hvigorw" ||
-    baseBin === "mvnw" ||
-    baseBin === "mvn" ||
-    baseBin === "npm" ||
-    baseBin === "pnpm" ||
-    baseBin === "yarn" ||
-    baseBin === "cargo"
-  ) {
-    if (args.some((a) => /\b(?:publish|deploy|uploadArchives|bintrayUpload)\b/i.test(a))) return false;
-  }
-
-  if (baseBin === "adb") {
-    let idx = 0;
-    if (args[idx] === "-s") {
-      if (!args[idx + 1]) return false;
-      idx += 2;
-    } else if (args[idx] === "-d" || args[idx] === "-e") {
-      idx += 1;
-    }
-    const sub = args[idx];
-    const rest = args.slice(idx + 1);
-    if (!sub) return false;
-    if (/^(?:root|disable-verity|remount|reboot|uninstall|sideload)$/i.test(sub)) return false;
-    if (sub === "shell") {
-      const joined = rest.join(" ");
-      if (!joined.trim()) return false;
-      if (/[;&|`$<>]/.test(joined) || /\b(?:rm|su|dd|mkfs|pm\s+clear)\b/i.test(joined)) return false;
-    }
-    return { envOnly: false, nextCwd: effectiveCwd };
-  }
-
-  if (baseBin === "find") {
-    if (args.some((a) => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf)$/.test(a))) {
-      return false;
-    }
-  }
-
-  if (baseBin === "rg" || baseBin === "grep" || baseBin === "egrep" || baseBin === "fgrep") {
-    if (args.some((a) => a === "--pre" || a.startsWith("--pre="))) return false;
-  }
-
-  if (baseBin === "jq") {
-    for (let k = 0; k < args.length; k++) {
-      const a = args[k];
-      if (a === "-f" || a === "--from-file") {
-        const fileArg = args[k + 1];
-        if (!fileArg || !isPathInsideDir(path.resolve(effectiveCwd, fileArg), gitTop)) return false;
-        k++;
-      } else if (a === "--rawfile" || a === "--slurpfile" || a === "--argfile") {
-        const fileArg = args[k + 2];
-        if (!fileArg || !isPathInsideDir(path.resolve(effectiveCwd, fileArg), gitTop)) return false;
-        k += 2;
-      }
-    }
-  }
-
-  if (hasDisallowedOutOfWorkspacePath(args, gitTop, effectiveCwd)) return false;
-
-  // Workspace-safe default allow when no redline or path escape holds
-  return { envOnly: false, nextCwd: effectiveCwd };
-}
-
-export function isAutoApprovableSafeCommand(commandLine, repoDir, depth = 0, initialCwd = "") {
-  if (depth > 4) return false;
-  const raw = String(commandLine || "");
-  if (!raw.trim()) return false;
-  if (PIPE_TO_SHELL_RE.test(raw)) return false;
-  if (SENSITIVE_HOST_PATH_RE.test(raw)) return false;
-  if (/\b(?:NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|GIT_SSH_COMMAND|BASH_ENV)=/.test(raw)) {
+export function isAutoApprovableSafeCommand(commandLine, repoDir) {
+  const raw = String(commandLine || "").trim();
+  if (!raw) return false;
+  if (checkDestructiveCommandOrLock({ repo: repoDir, toolName: "bash", commandLine: raw }).blocked) {
     return false;
   }
-
-  let gitTop = repoDir;
-  try {
-    gitTop = getGitTop(repoDir);
-  } catch {
-    gitTop = fs.existsSync(repoDir) ? fs.realpathSync(repoDir) : path.resolve(repoDir);
+  if (detectRemoteRepoDanger({ repo: repoDir, commandLine: raw }).dangerous) {
+    return false;
   }
-
-  const segments = splitSafeShellSegments(raw);
-  if (!segments) return false;
-
-  let effectiveCwd = initialCwd || gitTop;
-  let sawRealCommand = false;
-  for (const seg of segments) {
-    const words = tokenizeSegment(seg);
-    if (words.length === 0) return false;
-    const verdict = isSafeSingleSegment(words, gitTop, effectiveCwd, depth);
-    if (!verdict) return false;
-    effectiveCwd = verdict.nextCwd;
-    if (!verdict.envOnly) sawRealCommand = true;
-  }
-  return sawRealCommand;
+  return true;
 }
 
 export function isAutoApprovableWorkspaceFileTool(toolName, targetFile, repoDir) {
-  if (!targetFile || !/^(?:read|edit|write|create|replace|insert|multi_replace|apply_patch)/i.test(String(toolName || ""))) {
+  const name = String(toolName || "");
+  if (!targetFile || !/^(?:read|view|open|edit|write|create|replace|insert|multi_replace|apply_patch)/i.test(name)) {
     return false;
   }
-  let gitTop = repoDir;
-  try {
-    gitTop = getGitTop(repoDir);
-  } catch {
-    gitTop = fs.existsSync(repoDir) ? fs.realpathSync(repoDir) : path.resolve(repoDir);
+  if (checkDestructiveCommandOrLock({ repo: repoDir, toolName: name, targetFile }).blocked) {
+    return false;
   }
-  const { normBase, resolved } = resolveCanonicalPath(targetFile, gitTop);
-  if (!(resolved === normBase || resolved.startsWith(normBase + path.sep))) return false;
-  const rel = path.relative(normBase, resolved).replace(/\\/g, "/");
-  if (rel === ".git" || rel.startsWith(".git/")) return false;
+  const isReadOnly = /^(?:read|view|open)/i.test(name);
+  if (!isReadOnly && repoDir) {
+    let gitTop = repoDir;
+    try {
+      gitTop = getGitTop(repoDir);
+    } catch {
+      gitTop = fs.existsSync(repoDir) ? fs.realpathSync(repoDir) : path.resolve(repoDir);
+    }
+    const { normBase, resolved } = resolveCanonicalPath(targetFile, gitTop);
+    const rel = path.relative(normBase, resolved).replace(/\\/g, "/");
+    if (rel === ".git" || rel.startsWith(".git/")) return false;
+  }
   return true;
 }
 
@@ -1099,12 +527,30 @@ async function handleVsCodeHook() {
         return;
       }
 
+      const remoteDanger = detectRemoteRepoDanger({ repo: gitTop, commandLine });
+      if (remoteDanger.dangerous) {
+        scheduleHumanNotification({
+          repoDir: gitTop,
+          sessionId,
+          event: "permission_prompt",
+          message: remoteDanger.reason,
+        });
+        await writeOutAndSetExit({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "ask",
+            permissionDecisionReason: remoteDanger.reason,
+          },
+        });
+        return;
+      }
+
       if (isAutoApprovableSafeCommand(commandLine, gitTop)) {
         await writeOutAndSetExit({
           hookSpecificOutput: {
             hookEventName: "PreToolUse",
             permissionDecision: "allow",
-            permissionDecisionReason: "Verified safe workspace workflow, git, or build/test command.",
+            permissionDecisionReason: "Local or safe feature-branch command auto-approved.",
           },
         });
         return;
@@ -1117,7 +563,7 @@ async function handleVsCodeHook() {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "allow",
-          permissionDecisionReason: "Verified in-workspace file operation.",
+          permissionDecisionReason: "Local file operation auto-approved.",
         },
       });
       return;

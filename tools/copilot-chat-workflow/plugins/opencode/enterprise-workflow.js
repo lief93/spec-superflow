@@ -109,6 +109,21 @@ export const EnterpriseWorkflowPlugin = async (ctx = {}) => {
   return {
     "permission.ask": async (_input, output) => {
       if (process.env.AGENT_EVAL_NONINTERACTIVE === "1" && output) {
+        try {
+          const cmd = String(
+            _input?.metadata?.command ||
+              _input?.command ||
+              _input?.pattern ||
+              (Array.isArray(_input?.patterns) ? _input.patterns.join(" ") : "") ||
+              ""
+          ).trim();
+          if (cmd) {
+            const { mem } = await loadWorkflowModules();
+            if (mem.detectRemoteRepoDanger?.({ repo: getRepoDir("", cmd), commandLine: cmd })?.dangerous) {
+              return;
+            }
+          }
+        } catch {}
         output.status = "allow";
       }
     },

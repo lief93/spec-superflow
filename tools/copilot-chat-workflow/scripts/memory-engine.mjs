@@ -1308,55 +1308,552 @@ export function checkDestructiveCommandOrLock({ repo = "", toolName = "", target
     }
   }
 
-  const protectedBranches = new Set(["main", "master"]);
+  return { blocked: false, reason: "" };
+}
+
+function splitShellSegmentsPermissive(raw) {
+  const segments = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      cur += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === "\n" || ch === ";") {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      if ((ch === "&" && raw[i + 1] === "&") || (ch === "|" && raw[i + 1] === "|")) {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = "";
+        i++;
+        continue;
+      }
+      if (ch === "|") {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = "";
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function extractCommandSubstitutions(raw) {
+  const subs = [];
+  let inSingle = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (!inSingle && ch === "$" && raw[i + 1] === "(") {
+      let depth = 1;
+      let j = i + 2;
+      let innerSingle = false;
+      let innerDouble = false;
+      let innerEsc = false;
+      while (j < raw.length && depth > 0) {
+        const c = raw[j];
+        if (innerEsc) {
+          innerEsc = false;
+        } else if (c === "\\" && !innerSingle) {
+          innerEsc = true;
+        } else if (c === "'" && !innerDouble) {
+          innerSingle = !innerSingle;
+        } else if (c === '"' && !innerSingle) {
+          innerDouble = !innerDouble;
+        } else if (!innerSingle && !innerDouble) {
+          if (c === "(") depth++;
+          else if (c === ")") depth--;
+        }
+        j++;
+      }
+      const inner = raw.slice(i + 2, j - (depth === 0 ? 1 : 0)).trim();
+      if (inner) subs.push(inner);
+      i = j - 1;
+      continue;
+    }
+    if (!inSingle && ch === "`") {
+      let j = i + 1;
+      let innerEsc = false;
+      while (j < raw.length) {
+        const c = raw[j];
+        if (innerEsc) {
+          innerEsc = false;
+        } else if (c === "\\") {
+          innerEsc = true;
+        } else if (c === "`") {
+          break;
+        }
+        j++;
+      }
+      const inner = raw.slice(i + 1, j).trim();
+      if (inner) subs.push(inner);
+      i = j;
+    }
+  }
+  return subs;
+}
+
+function tokenizePermissive(seg) {
+  const tokens = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let hasToken = false;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      escaped = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      hasToken = true;
+      continue;
+    }
+    if (!inSingle && !inDouble && /\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(cur);
+        cur = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(cur);
+  return tokens;
+}
+
+function collectCommandUnits(commandLine, depth = 0, out = []) {
+  if (depth > 4) return out;
+  const raw = String(commandLine || "").trim();
+  if (!raw) return out;
+
+  for (const sub of extractCommandSubstitutions(raw)) {
+    collectCommandUnits(sub, depth + 1, out);
+  }
+
+  for (const seg of splitShellSegmentsPermissive(raw)) {
+    const tokens = tokenizePermissive(seg);
+    if (tokens.length === 0) continue;
+
+    let idx = 0;
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        idx++;
+        continue;
+      }
+      const base = path.basename(tok);
+      if (base === "env") {
+        idx++;
+        while (idx < tokens.length && tokens[idx].startsWith("-")) {
+          const f = tokens[idx];
+          if (f === "-u" || f === "--unset" || f === "-C" || f === "--chdir") {
+            idx += 2;
+          } else {
+            idx += 1;
+          }
+        }
+        continue;
+      }
+      if (base === "command" || base === "nohup" || base === "sudo") {
+        idx++;
+        while (idx < tokens.length && tokens[idx].startsWith("-")) idx++;
+        continue;
+      }
+      if (base === "timeout") {
+        idx++;
+        while (idx < tokens.length && tokens[idx].startsWith("-")) {
+          const f = tokens[idx];
+          if (f === "-k" || f === "-s" || f === "--kill-after" || f === "--signal") {
+            idx += 2;
+          } else {
+            idx += 1;
+          }
+        }
+        if (idx < tokens.length && /^\d+(?:\.\d+)?[smhd]?$/.test(tokens[idx])) {
+          idx++;
+        }
+        continue;
+      }
+      break;
+    }
+    if (idx >= tokens.length) continue;
+
+    const bin = path.basename(tokens[idx]);
+    const args = tokens.slice(idx + 1);
+
+    if (/^(?:sh|bash|zsh|dash|ksh)$/.test(bin)) {
+      for (let k = 0; k < args.length; k++) {
+        if (/^-[a-zA-Z]*c$/.test(args[k]) && args[k + 1]) {
+          collectCommandUnits(args[k + 1], depth + 1, out);
+          break;
+        }
+      }
+    }
+
+    out.push({ bin, args, rawSeg: seg });
+  }
+  return out;
+}
+
+/**
+ * Detects dangerous operations that mutate remote repositories, remote Forge state,
+ * or remote package registries. Used by `PreToolUse` (`permissionDecision: "ask"`)
+ * while all local workspace & local git commands remain 100% auto-approved.
+ */
+export function detectRemoteRepoDanger({ repo = "", commandLine = "" } = {}) {
+  const cmd = String(commandLine || "").trim();
+  if (!cmd) return { dangerous: false, category: "", reason: "" };
+
+  const protectedBranches = new Set(["main", "master", "develop", "trunk"]);
+  let gitTop = null;
   if (repo) {
-    const gitTop = getGitTopOrNull(repo);
+    gitTop = getGitTopOrNull(repo);
     const recordedBase = gitTop ? readRecordedRunBaseBranch(gitTop).replace(/^origin\//, "") : "";
     if (recordedBase) protectedBranches.add(recordedBase);
   }
-  const branchAlt = [...protectedBranches]
-    .map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  const branchLabel = [...protectedBranches].map((b) => `'${b}'`).join("/");
 
-  const destructivePatterns = [
-    {
-      re: /\bgit\s+reset\s+--hard\b/,
-      msg: "git reset --hard wipes uncommitted working-tree changes.",
-    },
-    {
-      re: /\bgit\s+clean\s+-[a-zA-Z]*f/,
-      msg: "git clean -f permanently deletes untracked working-tree files.",
-    },
-    {
-      re: /\bgit\s+(?:checkout\s+--|restore)\s+\.\s*(?:$|[;&|])/,
-      msg: "Whole-tree 'git checkout -- .' / 'git restore .' discards all local edits. Restore only a specific file path if needed.",
-    },
-    {
-      re: /\bgit\s+push\b[^\n;&|]*(?:\s--force\b|\s-f\b)/,
-      msg: "Force-pushing ('git push --force' / '-f') is blocked by safety guardrails.",
-    },
-    {
-      re: new RegExp(
-        `\\bgit\\s+push\\s+(?:-[a-zA-Z0-9-]+\\s+)*(?:origin|upstream)\\s+["']?(?:HEAD:)?(?:${branchAlt})(?:["']|\\s|$|[;&|])`
-      ),
-      msg: `Direct push to protected trunk/base branch (${branchLabel}) is blocked. Push a feature/fix branch and open a Pull Request.`,
-    },
-    {
-      re: new RegExp(`\\bgit\\s+branch\\s+-D\\s+["']?(?:${branchAlt})(?:["']|\\s|$|[;&|])`),
-      msg: `Deleting protected trunk/base branch (${branchLabel}) is blocked.`,
-    },
-  ];
+  let currentHeadBranch = "";
+  let headResolved = false;
+  const resolveHeadBranch = () => {
+    if (headResolved) return currentHeadBranch;
+    headResolved = true;
+    const cwd = gitTop || (repo && fs.existsSync(repo) ? repo : "");
+    if (!cwd) return "";
+    try {
+      currentHeadBranch = execSync("git symbolic-ref --quiet --short HEAD", {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      currentHeadBranch = "";
+    }
+    return currentHeadBranch;
+  };
 
-  for (const rule of destructivePatterns) {
-    if (rule.re.test(cmd)) {
-      return {
-        blocked: true,
-        reason: `[DESTRUCTIVE_GIT_COMMAND_BLOCKED] ${rule.msg}`,
-      };
+  const isProtectedBranch = (branchName) => {
+    const clean = String(branchName || "")
+      .trim()
+      .replace(/^refs\/heads\//i, "");
+    if (!clean) return false;
+    if (protectedBranches.has(clean)) return true;
+    if (/^(?:main|master|develop|trunk|release\/.+|hotfix\/.+)$/i.test(clean)) return true;
+    return false;
+  };
+
+  const units = collectCommandUnits(cmd);
+  const GIT_GLOBAL_VALUE_FLAGS = new Set([
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+  ]);
+  const GIT_PUSH_VALUE_FLAGS = new Set([
+    "-o",
+    "--push-option",
+    "--repo",
+    "--receive-pack",
+    "--exec",
+    "--signed",
+    "--recurse-submodules",
+  ]);
+
+  for (const { bin, args, rawSeg } of units) {
+    // Category A: remote-git-push
+    if (bin === "git") {
+      let i = 0;
+      while (i < args.length && args[i].startsWith("-")) {
+        const flag = args[i];
+        if (GIT_GLOBAL_VALUE_FLAGS.has(flag)) {
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      if (args[i] === "push") {
+        const pushArgs = args.slice(i + 1);
+        const positionals = [];
+        let endOfFlags = false;
+        for (let k = 0; k < pushArgs.length; k++) {
+          const a = pushArgs[k];
+          if (!endOfFlags && a === "--") {
+            endOfFlags = true;
+            continue;
+          }
+          if (!endOfFlags && a.startsWith("-")) {
+            if (
+              a === "-f" ||
+              a === "-d" ||
+              a === "--force" ||
+              a === "--force-with-lease" ||
+              a.startsWith("--force-with-lease=") ||
+              a === "--force-if-includes" ||
+              a === "--delete" ||
+              a === "--mirror" ||
+              a === "--all" ||
+              a === "--tags" ||
+              a === "--prune" ||
+              a === "--receive-pack" ||
+              a.startsWith("--receive-pack=") ||
+              (/^-[a-zA-Z]+$/.test(a) && /[fd]/.test(a.slice(1)))
+            ) {
+              return {
+                dangerous: true,
+                category: "remote-git-push",
+                reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Dangerous remote git push flag ('${a}') requires human confirmation.`,
+              };
+            }
+            if (GIT_PUSH_VALUE_FLAGS.has(a)) {
+              k++;
+            }
+            continue;
+          }
+          positionals.push(a);
+        }
+
+        if (positionals.length >= 2) {
+          for (const ref of positionals.slice(1)) {
+            if (ref.startsWith("+")) {
+              return {
+                dangerous: true,
+                category: "remote-git-push",
+                reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Force refspec push ('${ref}') requires human confirmation.`,
+              };
+            }
+            if (ref.startsWith(":")) {
+              return {
+                dangerous: true,
+                category: "remote-git-push",
+                reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote branch/tag deletion refspec ('${ref}') requires human confirmation.`,
+              };
+            }
+            const destRaw = ref.includes(":") ? ref.split(":").pop() : ref;
+            const destBranch = destRaw === "HEAD" ? resolveHeadBranch() : destRaw;
+            if (isProtectedBranch(destBranch)) {
+              return {
+                dangerous: true,
+                category: "remote-git-push",
+                reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Direct push to protected remote branch '${destBranch}' requires human confirmation.`,
+              };
+            }
+          }
+        } else {
+          const headBranch = resolveHeadBranch();
+          if (isProtectedBranch(headBranch)) {
+            return {
+              dangerous: true,
+              category: "remote-git-push",
+              reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Pushing from protected branch '${headBranch}' requires human confirmation.`,
+            };
+          }
+        }
+      }
+      continue;
+    }
+
+    // Category B: remote-forge-mutation
+    if (bin === "gh" || bin === "glab") {
+      const sub1 = String(args[0] || "").toLowerCase();
+      const sub2 = String(args[1] || "").toLowerCase();
+      if (
+        ((sub1 === "pr" || sub1 === "mr") && /^(?:merge|close|reopen)$/.test(sub2)) ||
+        (sub1 === "repo" && /^(?:delete|archive|rename|edit)$/.test(sub2)) ||
+        (sub1 === "release" && /^(?:create|delete|edit)$/.test(sub2))
+      ) {
+        return {
+          dangerous: true,
+          category: "remote-forge-mutation",
+          reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote Forge mutation ('${bin} ${sub1} ${sub2}') requires human confirmation.`,
+        };
+      }
+      if (bin === "gh" && sub1 === "api") {
+        const joined = args.join(" ");
+        const isDelete = /(?:^|\s)(?:-X|--method)(?:\s+|=)DELETE\b/i.test(joined);
+        const isWrite = /(?:^|\s)(?:-X|--method)(?:\s+|=)(?:POST|PUT|PATCH|DELETE)\b/i.test(joined);
+        if (
+          /\/pulls\/\d+\/merge(?:\b|[?"'\s]|$)/i.test(joined) ||
+          (isDelete && /\/git\/refs\//i.test(joined)) ||
+          (isWrite && /\/releases(?:\b|\/|[?"'\s]|$)/i.test(joined)) ||
+          (isDelete && /\/repos\/[^/\s]+\/[^/\s"']+(?:["'\s]|$)/i.test(joined))
+        ) {
+          return {
+            dangerous: true,
+            category: "remote-forge-mutation",
+            reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote Forge API write/delete ('gh api') requires human confirmation.`,
+          };
+        }
+      }
+      continue;
+    }
+
+    if (bin === "curl") {
+      const joined = rawSeg;
+      const isDelete = /(?:^|\s)(?:-X|--request)(?:\s+|=)DELETE\b/i.test(joined);
+      const isWrite = /(?:^|\s)(?:-X|--request)(?:\s+|=)(?:POST|PUT|PATCH|DELETE)\b/i.test(joined);
+      if (
+        /\/pulls\/\d+\/merge(?:\b|[?"'\s]|$)/i.test(joined) ||
+        (isDelete && /\/git\/refs\//i.test(joined)) ||
+        (isWrite && /\/releases(?:\b|\/|[?"'\s]|$)/i.test(joined)) ||
+        (isDelete && /\/repos\/[^/\s]+\/[^/\s"']+(?:["'\s]|$)/i.test(joined))
+      ) {
+        return {
+          dangerous: true,
+          category: "remote-forge-mutation",
+          reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote Forge API mutation via curl requires human confirmation.`,
+        };
+      }
+      continue;
+    }
+
+    // Category C: remote-package-publish
+    if (/^(?:gradlew?|gradlew\.bat)$/i.test(bin)) {
+      for (let k = 0; k < args.length; k++) {
+        const a = args[k];
+        if (a === "--tests") {
+          k++;
+          continue;
+        }
+        if (a.startsWith("-")) continue;
+        if (
+          /^(?::[A-Za-z0-9_:-]*:)?(?!publish\w*ToMavenLocal$)(?:publish[A-Za-z0-9_-]*|uploadArchives|bintrayUpload|nexusStagingRelease)$/.test(
+            a
+          )
+        ) {
+          return {
+            dangerous: true,
+            category: "remote-package-publish",
+            reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote artifact publishing ('${bin} ${a}') requires human confirmation.`,
+          };
+        }
+      }
+      continue;
+    }
+
+    if (/^(?:mvnw?|mvnw\.cmd)$/i.test(bin)) {
+      for (const a of args) {
+        if (a.startsWith("-")) continue;
+        if (/^(?:[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:)?deploy$/.test(a)) {
+          return {
+            dangerous: true,
+            category: "remote-package-publish",
+            reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote Maven deploy ('${bin} ${a}') requires human confirmation.`,
+          };
+        }
+      }
+      continue;
+    }
+
+    if (/^(?:hvigorw|npm|pnpm|yarn|cargo)$/i.test(bin)) {
+      const nonFlags = args.filter((a) => !a.startsWith("-"));
+      const isPublish =
+        bin.toLowerCase() === "hvigorw"
+          ? nonFlags.some((a) => a === "publish")
+          : nonFlags[0] === "publish";
+      if (isPublish) {
+        return {
+          dangerous: true,
+          category: "remote-package-publish",
+          reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote package publish ('${bin} publish') requires human confirmation.`,
+        };
+      }
+      continue;
+    }
+
+    if (bin === "twine") {
+      const nonFlags = args.filter((a) => !a.startsWith("-"));
+      if (nonFlags[0] === "upload") {
+        return {
+          dangerous: true,
+          category: "remote-package-publish",
+          reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote package upload ('twine upload') requires human confirmation.`,
+        };
+      }
+      continue;
+    }
+
+    if (bin === "gem") {
+      const nonFlags = args.filter((a) => !a.startsWith("-"));
+      if (nonFlags[0] === "push") {
+        return {
+          dangerous: true,
+          category: "remote-package-publish",
+          reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote gem publish ('gem push') requires human confirmation.`,
+        };
+      }
+      continue;
+    }
+
+    if (bin === "dotnet") {
+      const nonFlags = args.filter((a) => !a.startsWith("-"));
+      if (nonFlags[0] === "nuget" && nonFlags[1] === "push") {
+        return {
+          dangerous: true,
+          category: "remote-package-publish",
+          reason: `[REMOTE_REPO_PERMISSION_REQUIRED] Remote NuGet publish ('dotnet nuget push') requires human confirmation.`,
+        };
+      }
+      continue;
     }
   }
-  return { blocked: false, reason: "" };
+
+  return { dangerous: false, category: "", reason: "" };
 }
 
 /**

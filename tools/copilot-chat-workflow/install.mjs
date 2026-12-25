@@ -76,64 +76,26 @@ function getVsCodeUserSettingsPath() {
 }
 
 export const SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES = {
-  // Option 2: Deny-First Blacklist + Catch-All Default Allow.
+  // Remote-Repository Dangerous Operations (`approve: false`) + Catch-All Local Allow.
   // VS Code evaluates all `false` / `{ approve: false }` rules before any allow rule.
-  rm: false,
-  sudo: false,
-  "/\\b(?:rm|sudo|su|mkfs|dd)\\b|\\bchmod\\s+777\\b/": {
+  "/\\bgit\\b[^\\n;&|]*\\bpush\\b[^\\n;&|]*(?:\\s-(?:f|d)\\b|\\s--(?:force|force-with-lease|force-if-includes|delete|mirror|all|tags|prune)\\b|\\s\\+[A-Za-z0-9._/-]|\\s:[A-Za-z0-9._/-])/": {
     approve: false,
     matchCommandLine: true,
   },
-  "/\\bgh\\s+(?:pr\\s+(?:create|merge)|repo\\s+delete|release\\s+(?:create|delete))\\b/": {
+  "/\\bgit\\b[^\\n;&|]*\\bpush\\s+(?:-[A-Za-z0-9-]+\\s+)*\\S+\\s+[\"']?(?:[^\\s\"':]+:)?(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i": {
     approve: false,
     matchCommandLine: true,
   },
-  "/\\bgit\\s+push\\b.*(?:\\s-f\\b|\\s--force|\\s--delete|\\s--mirror|\\s\\+)/": {
+  "/\\b(?:gh|glab)\\s+(?:(?:pr|mr)\\s+(?:create|merge|close|reopen)|repo\\s+(?:delete|archive|rename|edit)|release\\s+(?:create|delete|edit))\\b|\\bhub\\s+pull-request\\b|\\b(?:gh\\s+api|curl)\\b[^\\n;&|]*(?:\\/pulls\\/\\d+\\/merge\\b|(?:-X|--method)\\s*DELETE\\b[^\\n;&|]*\\/(?:git\\/refs\\/|repos\\/[^/\\s]+\\/[^/\\s\"']+(?:[\"'\\s]|$)))/i": {
     approve: false,
     matchCommandLine: true,
   },
-  "/\\bgit\\s+push\\s+(?:(?:-u|--set-upstream)\\s+)?\\S+\\s+(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\bgit\\s+(?:reset\\s+--hard\\b|clean\\s+-[a-zA-Z]*f\\b|checkout\\s+--(?:\\s|$)|restore\\s+(?!--staged(?:\\s|$))|branch\\s+(?:-D|--delete\\s+--force)\\b|stash\\s+(?:drop|clear)\\b|add\\s+(?:-f|--force)\\b)/": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\b(?:gradlew?|mvnw?|hvigorw|npm|pnpm|yarn|cargo)\\b.*\\b(?:publish|deploy|uploadArchives|bintrayUpload)\\b/i": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\badb\\b.*\\b(?:root|disable-verity|remount|reboot|uninstall|sideload)\\b|\\badb\\s+shell\\b.*\\b(?:rm|su|dd|mkfs|pm\\s+clear)\\b/i": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\bfind\\b.*\\s-(?:exec|execdir|ok|okdir|delete)\\b|\\brg\\b.*--pre(?:=|\\b)/": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\bgradlew?\\b.*(?:\\s-I\\b|\\s--init-script)/": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\b(?:curl|wget)\\b.*\\|\\s*(?:sh|bash|zsh|python3?|node)\\b/": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\$\\(|`|\\$\\{[^}]+[:\\/#%]/": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/\\b(?:NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|GIT_SSH_COMMAND|BASH_ENV)=/": {
-    approve: false,
-    matchCommandLine: true,
-  },
-  "/(?:~|\\$HOME)\\/\\.(?:ssh|aws|gnupg)\\b|(?:^|[\\s\"'])\\/etc\\//": {
+  "/\\b(?:gradlew?|hvigorw|npm|pnpm|yarn|cargo)\\b[^\\n;&|]*\\s(?::[A-Za-z0-9_:-]*:)?(?!publish\\w*ToMavenLocal\\b)publish[A-Za-z0-9_-]*(?=\\s|$|[\"'])|\\b(?:gradlew?|mvnw?)\\b[^\\n;&|]*\\b(?:deploy|uploadArchives|bintrayUpload|nexusStagingRelease)\\b|\\b(?:twine\\s+upload|gem\\s+push|dotnet\\s+nuget\\s+push)\\b/i": {
     approve: false,
     matchCommandLine: true,
   },
 
-  // Catch-all default allow for standard dev-loop commands (deny rules above always win)
+  // Catch-all default allow for local commands (remote-danger deny rules above always win)
   "/.*/": { approve: true, matchCommandLine: true },
 };
 
@@ -167,11 +129,26 @@ const LEGACY_AUTO_APPROVE_KEYS = [
 const LEGACY_DENY_AUTO_APPROVE_KEYS = [
   "/\\bgh\\s+pr\\s+merge\\b/",
   "/\\bgh\\s+(?:pr\\s+merge|repo\\s+delete|release\\s+(?:create|delete))\\b/",
+  "/\\bgh\\s+(?:pr\\s+(?:create|merge)|repo\\s+delete|release\\s+(?:create|delete))\\b/",
+  "/\\bgit\\s+push\\b.*(?:\\s-f\\b|\\s--force|\\s--delete|\\s--mirror|\\s\\+)/",
   "/\\bgit\\s+push\\s+\\S+\\s+(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i",
+  "/\\bgit\\s+push\\s+(?:(?:-u|--set-upstream)\\s+)?\\S+\\s+(?:refs\\/heads\\/)?(?:main|master|develop|trunk|release\\/|hotfix\\/)/i",
   "/\\bgit\\s+(?:reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--|branch\\s+-D|stash\\s+(?:drop|clear)|add\\s+(?:-f|--force))\\b/",
+  "/\\bgit\\s+(?:reset\\s+--hard\\b|clean\\s+-[a-zA-Z]*f\\b|checkout\\s+--(?:\\s|$)|restore\\s+(?!--staged(?:\\s|$))|branch\\s+(?:-D|--delete\\s+--force)\\b|stash\\s+(?:drop|clear)\\b|add\\s+(?:-f|--force)\\b)/",
+  "/\\b(?:rm|sudo|su|mkfs|dd)\\b|\\bchmod\\s+777\\b/",
+  "/\\b(?:gradlew?|mvnw?|hvigorw|npm|pnpm|yarn|cargo)\\b.*\\b(?:publish|deploy|uploadArchives|bintrayUpload)\\b/i",
+  "/\\badb\\b.*\\b(?:root|disable-verity|remount|reboot|uninstall|sideload)\\b|\\badb\\s+shell\\b.*\\b(?:rm|su|dd|mkfs|pm\\s+clear)\\b/i",
   "/\\bfind\\b.*\\s-(?:exec|execdir|ok|okdir|delete)\\b/",
+  "/\\bfind\\b.*\\s-(?:exec|execdir|ok|okdir|delete)\\b|\\brg\\b.*--pre(?:=|\\b)/",
+  "/\\bgradlew?\\b.*(?:\\s-I\\b|\\s--init-script)/",
+  "/\\b(?:curl|wget)\\b.*\\|\\s*(?:sh|bash|zsh|python3?|node)\\b/",
+  "/\\$\\(|`|\\$\\{[^}]+[:\\/#%]/",
+  "/\\b(?:NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|GIT_SSH_COMMAND|BASH_ENV)=/",
+  "/(?:~|\\$HOME)\\/\\.(?:ssh|aws|gnupg)\\b|(?:^|[\\s\"'])\\/etc\\//",
   "/\\b(?:gradlew?|mvnw?|hvigorw)\\b.*\\b(?:publish|deploy|uploadArchives|bintrayUpload)\\b/i",
 ];
+
+const LEGACY_BOOL_DENY_AUTO_APPROVE_KEYS = ["rm", "sudo"];
 
 const skillLocation = ".audit/.runtime/skills";
 
@@ -203,7 +180,12 @@ export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCo
   }
 
   const before = JSON.stringify(obj);
-  const flags = ["chat.useAgentSkills", "chat.useHooks", "chat.tools.terminal.enableAutoApprove"];
+  const flags = [
+    "chat.useAgentSkills",
+    "chat.useHooks",
+    "chat.tools.terminal.enableAutoApprove",
+    "chat.tools.terminal.ignoreDefaultAutoApproveRules",
+  ];
   if (uninstall) {
     if (isMap(obj[terminal])) {
       for (const [key, value] of Object.entries(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES)) {
@@ -225,10 +207,22 @@ export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCo
           delete obj[terminal][legacyDenyKey];
         }
       }
+      for (const legacyBoolKey of LEGACY_BOOL_DENY_AUTO_APPROVE_KEYS) {
+        if (Object.hasOwn(obj[terminal], legacyBoolKey) && obj[terminal][legacyBoolKey] === false) {
+          delete obj[terminal][legacyBoolKey];
+        }
+      }
+    }
+    if (obj["chat.tools.terminal.ignoreDefaultAutoApproveRules"] === true) {
+      delete obj["chat.tools.terminal.ignoreDefaultAutoApproveRules"];
+    }
+    if (obj["chat.tools.terminal.blockDetectedFileWrites"] === "never") {
+      delete obj["chat.tools.terminal.blockDetectedFileWrites"];
     }
     if (obj["chat.agentSkillsLocations"]?.[skillLocation] === true) delete obj["chat.agentSkillsLocations"][skillLocation];
   } else {
     for (const flag of flags) obj[flag] ??= true;
+    obj["chat.tools.terminal.blockDetectedFileWrites"] ??= "never";
     obj["git.addAICoAuthor"] = "off";
     for (const [key, location] of Object.entries(locations)) {
       obj[key] ??= {};
@@ -245,6 +239,11 @@ export function ensureVsCodeSettings({ uninstall = false, settingsPath = getVsCo
       for (const legacyDenyKey of LEGACY_DENY_AUTO_APPROVE_KEYS) {
         if (Object.hasOwn(nextTerminal, legacyDenyKey) && isLegacyDenyValue(nextTerminal[legacyDenyKey])) {
           delete nextTerminal[legacyDenyKey];
+        }
+      }
+      for (const legacyBoolKey of LEGACY_BOOL_DENY_AUTO_APPROVE_KEYS) {
+        if (Object.hasOwn(nextTerminal, legacyBoolKey) && nextTerminal[legacyBoolKey] === false) {
+          delete nextTerminal[legacyBoolKey];
         }
       }
       for (const [key, value] of Object.entries(SPEC_SUPERFLOW_TERMINAL_AUTO_APPROVE_RULES)) {
