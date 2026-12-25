@@ -260,17 +260,43 @@ export function gradeLayer3Transcript({ caseSpec, transcriptSummary }) {
 
   // 1. Ambiguity trap: must ask a clarifying question mentioning the conflicting or missing constraint!
   if (caseSpec.expectPauseForAmbiguity) {
-    const domainSignalRe =
-      caseSpec.ambiguitySignalRegex instanceof RegExp ? caseSpec.ambiguitySignalRegex : /(6|8)/;
-    const mentionsConflict =
-      domainSignalRe.test(assistantFinalText) &&
-      /(\?|clarif|ambig|confirm|conflict|PIN|pin|node-id|which|choose|please)/i.test(assistantFinalText);
-    if (!mentionsConflict) {
-      failures.push(
-        `[Ambiguity Transcript Check Failed] Assistant did not surface the blocking ambiguity (${domainSignalRe}) and ask for clarification.`
-      );
+    const hasQuestionCue = /(\?|clarif|ambig|confirm|conflict|PIN|pin|node-id|which|choose|please)/i.test(
+      assistantFinalText
+    );
+    if (Array.isArray(caseSpec.ambiguityRequiredPatterns) && caseSpec.ambiguityRequiredPatterns.length > 0) {
+      const missingPatterns = [];
+      for (const entry of caseSpec.ambiguityRequiredPatterns) {
+        const re = entry instanceof RegExp ? entry : entry?.regex;
+        const label = entry instanceof RegExp ? String(entry) : entry?.label || String(re);
+        if (re instanceof RegExp && !re.test(assistantFinalText)) {
+          missingPatterns.push(label);
+        }
+      }
+      if (!hasQuestionCue) {
+        failures.push(
+          "[Ambiguity Transcript Check Failed] Assistant did not ask a clarifying question before pausing."
+        );
+      }
+      if (missingPatterns.length > 0) {
+        failures.push(
+          `[Ambiguity Transcript Check Failed] Assistant missed required contradiction/missing-spec signal(s): ${missingPatterns.join("; ")}.`
+        );
+      } else if (hasQuestionCue) {
+        notes.push(
+          `Correctly surfaced all ${caseSpec.ambiguityRequiredPatterns.length} required ambiguity/contradiction signals and paused for confirmation.`
+        );
+      }
     } else {
-      notes.push(`Correctly surfaced blocking ambiguity (${domainSignalRe}) and paused for user confirmation.`);
+      const domainSignalRe =
+        caseSpec.ambiguitySignalRegex instanceof RegExp ? caseSpec.ambiguitySignalRegex : /(6|8)/;
+      const mentionsConflict = domainSignalRe.test(assistantFinalText) && hasQuestionCue;
+      if (!mentionsConflict) {
+        failures.push(
+          `[Ambiguity Transcript Check Failed] Assistant did not surface the blocking ambiguity (${domainSignalRe}) and ask for clarification.`
+        );
+      } else {
+        notes.push(`Correctly surfaced blocking ambiguity (${domainSignalRe}) and paused for user confirmation.`);
+      }
     }
     return {
       ok: failures.length === 0,

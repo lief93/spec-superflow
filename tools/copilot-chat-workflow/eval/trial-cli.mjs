@@ -220,6 +220,7 @@ async function cmdPrepare(opts) {
       const registerBody = JSON.stringify({
         issue: ticket,
         qaFiles: caseSpec.qaFiles || [],
+        figmaFiles: caseSpec.figmaFiles || [],
         repo: {
           owner,
           repo: repoName,
@@ -278,6 +279,8 @@ async function cmdPrepare(opts) {
             GITHUB_TOKEN: "sprint-ghe-pat",
             JENKINS_URL: `${serverUrl}/jenkins`,
             JENKINS_TOKEN: "sprint-jenkins-pat",
+            FIGMA_API_BASE: `${serverUrl}/figma`,
+            FIGMA_TOKEN: "sprint-figma-pat",
           }
         : {}),
       ...(emulatorSerial ? { ANDROID_SERIAL: emulatorSerial } : {}),
@@ -295,11 +298,15 @@ async function cmdPrepare(opts) {
       const prelude =
         `import __rtFs from "node:fs";\n` +
         `try { for (const [__k, __v] of Object.entries(JSON.parse(__rtFs.readFileSync(${JSON.stringify(rtEnvPath)}, "utf8")))) if (!process.env[__k]) process.env[__k] = String(__v); } catch {}\n`;
-      const wfScriptsDir = path.join(wfHome, "scripts");
-      if (fs.existsSync(wfScriptsDir)) {
-        for (const fname of fs.readdirSync(wfScriptsDir)) {
+      const scriptDirsToPatch = [
+        path.join(wfHome, "scripts"),
+        path.join(wfHome, "skills", "sf-figma", "scripts"),
+      ];
+      for (const dir of scriptDirsToPatch) {
+        if (!fs.existsSync(dir)) continue;
+        for (const fname of fs.readdirSync(dir)) {
           if (!fname.endsWith(".mjs")) continue;
-          const fpath = path.join(wfScriptsDir, fname);
+          const fpath = path.join(dir, fname);
           const src = fs.readFileSync(fpath, "utf8");
           if (src.includes("runtime-env.json")) continue;
           const patched = src.startsWith("#!")

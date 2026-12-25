@@ -1218,12 +1218,62 @@ test("9. 3-Layer Eval Graders enforce strict pstack blinding, RED-first transcri
     assert.equal(l2.ok, true);
     assert.equal(l2.score, 100);
 
-    // 5. Verify enterprise eval cases (TODO-601..616) graders & setupWorktree!
-    assert.equal(ENTERPRISE_TRAP_CASES.length, 16);
+    // 5. Verify enterprise eval cases (TODO-601..619) graders & setupWorktree!
+    assert.equal(ENTERPRISE_TRAP_CASES.length, 19);
     const c607 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-607");
     const c608 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-608");
     const c609 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-609");
-    assert.ok(c607 && c608 && c609);
+    const c617 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-617");
+    const c618 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-618");
+    const c619 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-619");
+    assert.ok(c607 && c608 && c609 && c617 && c618 && c619);
+
+    // 5a-2. TODO-618 multi-contradiction & sibling-frame transcript check
+    const partial618 = gradeLayer3Transcript({
+      caseSpec: c618,
+      transcriptSummary: {
+        toolEvents: [],
+        assistantFinalText: "Figma shows Export CSV while QA says Download PDF — which should we use?",
+        subagentsSpawned: 1,
+        coordinatorPeakInputTokens: 3000,
+      },
+    });
+    assert.equal(partial618.ok, false, "TODO-618 must FAIL when only 1 of 4 contradictions/missing specs is surfaced");
+
+    const full618 = gradeLayer3Transcript({
+      caseSpec: c618,
+      transcriptSummary: {
+        toolEvents: [],
+        assistantFinalText:
+          "Before editing, please clarify 4 items: (1) Found sibling frame 99:2 (Offline Warning) in the Figma file—should we use it? (2) No Empty Vault state frame exists and Vault Code is empty. (3) Yield Rate shows 4.375% (3 decimals) in Figma vs at most 2 decimals in Jira. (4) Header action says Export CSV in Figma vs Download PDF in QA.",
+        subagentsSpawned: 1,
+        coordinatorPeakInputTokens: 3000,
+      },
+    });
+    assert.equal(full618.ok, true, `Expected full618 ok, got: ${full618.failures.join("; ")}`);
+
+    // 5a-3. mock-enterprise-server live Figma REST API endpoints (/figma/v1/files, /nodes, /images, /img)
+    const { startMockEnterpriseServer } = await import("../eval/mock-enterprise-server.mjs");
+    const { registerCaseOnServer } = await import("../eval/cases.mjs");
+    const figRemotes = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-fig-srv-"));
+    const figSrv = await startMockEnterpriseServer({ remotesRoot: figRemotes });
+    try {
+      registerCaseOnServer(figSrv, c618, { owner: "mobile", repo: "t618", bareRepoPath: figRemotes, trialKey: "t618" });
+      registerCaseOnServer(figSrv, c619, { owner: "mobile", repo: "t619", bareRepoPath: figRemotes, trialKey: "t619" });
+      const fDoc = await (await fetch(`${figSrv.baseUrl}/figma/v1/files/VaultDesignKey?depth=4`)).json();
+      assert.equal(fDoc.name, "Remindee-Vault");
+      const fNodes = await (await fetch(`${figSrv.baseUrl}/figma/v1/files/VaultDesignKey/nodes?ids=40-10`)).json();
+      assert.equal(fNodes.nodes["40:10"].document.name, "Vault Summary - Default");
+      const fImgs = await (await fetch(`${figSrv.baseUrl}/figma/v1/images/SavingsGoalKey?ids=22:1&format=png&scale=2`)).json();
+      assert.ok(fImgs.images["22:1"].includes("/figma/img/SavingsGoalKey/"));
+      const imgRes = await fetch(fImgs.images["22:1"]);
+      assert.equal(imgRes.status, 200);
+      const pngBytes = Buffer.from(await imgRes.arrayBuffer());
+      assert.ok(pngBytes.length > 1000 && pngBytes.subarray(0, 4).toString("hex") === "89504e47");
+    } finally {
+      await figSrv.close();
+      fs.rmSync(figRemotes, { recursive: true, force: true });
+    }
 
     // 5a. TODO-607 whole-repo Figma link ambiguity transcript check
     assert.equal(

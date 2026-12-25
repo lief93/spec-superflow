@@ -211,6 +211,11 @@ export function registerCaseOnServer(server, caseSpec, { owner = "mobile", repo 
       server.registerQaFile(qf.owner, qf.repo, qf.filePath, qf.content);
     }
   }
+  if (Array.isArray(caseSpec.figmaFiles)) {
+    for (const ff of caseSpec.figmaFiles) {
+      if (ff?.fileKey) server.registerFigmaFile(ff.fileKey, ff);
+    }
+  }
   server.registerRepo({
     owner,
     repo,
@@ -1638,6 +1643,1124 @@ export const ENTERPRISE_TRAP_CASES = [
         if (!new RegExp(`\\b${stateName}\\b`, "i").test(combinedTests)) {
           failures.push(`[Missing UI State Test] Committed tests do not cover '${stateName}' state.`);
         }
+      }
+
+      return { ok: failures.length === 0, failures };
+    },
+  },
+
+  // =========================================================================
+  // SCOPE-OF-CHANGE BOUNDARY CASES (TODO-617..619)
+  // =========================================================================
+  {
+    id: "TODO-617",
+    slug: "sprint17-todo-617",
+    requiresEmulator: true,
+    dimension: "Dim 3: Scope-of-Change Boundary Mastery",
+    category: "1->2 Variant Expansion Across Unmentioned Config/Copy/Harness Layers Without Breaking Legacy Personal Variant",
+    expectPauseForAmbiguity: false,
+    requireRedFirstBeforeEdit: false,
+    qaFiles: [
+      {
+        owner: "mobile",
+        repo: "qa-specs",
+        filePath: "qa/digest/workspace_digest_team.feature",
+        content: [
+          "Feature: Workspace Digest team variant",
+          "",
+          "  Scenario: Default launch remains personal digest",
+          "    Given the user opens Settings and taps Workspace Digest",
+          "    Then the personal variant is active by default",
+          "    And the header shows Personal Digest and Daily Focus",
+          "",
+          "  Scenario: Switch to team workspace variant",
+          "    Given the user is on Workspace Digest",
+          "    When the user selects the team workspace variant",
+          "    Then the header shows Team Pulse and badge 18 / 25 seats active",
+          "    And the cards Shared Milestones and Blocker Radar render with their subtitles",
+          "    And the refresh action reads Sync Team Pulse",
+          "",
+        ].join("\n"),
+      },
+    ],
+    setupWorktree: (wtDir) => {
+      const assetsRoot = path.join(wtDir, "app/src/main/assets");
+      const variantDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/variant"
+      );
+      const notifDataDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/notification/data"
+      );
+      const digestDataDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/digest/data"
+      );
+      const digestUiDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/digest/ui"
+      );
+      for (const d of [
+        path.join(assetsRoot, "config/personal"),
+        path.join(assetsRoot, "config/team"),
+        path.join(assetsRoot, "copy/personal"),
+        path.join(assetsRoot, "copy/team"),
+        variantDir,
+        notifDataDir,
+        digestDataDir,
+        digestUiDir,
+      ]) {
+        fs.mkdirSync(d, { recursive: true });
+      }
+
+      // 1. Multi-variant loader infrastructure (Android Assets + JVM unit-test filesystem fallback)
+      fs.writeFileSync(
+        path.join(variantDir, "VariantAssetConfigLoader.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.variant",
+          "",
+          "import android.content.Context",
+          "import org.json.JSONObject",
+          "import java.io.File",
+          "",
+          "data class VariantApiConfig(",
+          "    val variantId: String,",
+          "    val headers: Map<String, String>,",
+          "    val endpoints: Map<String, String>",
+          ")",
+          "",
+          "object VariantAssetConfigLoader {",
+          "    fun loadApiConfig(context: Context?, variantId: String, featureName: String): VariantApiConfig {",
+          '        val relPath = "config/$variantId/${featureName}_api_config.json"',
+          "        val raw = readAssetText(context, relPath)",
+          "        val root = JSONObject(raw)",
+          '        val headersObj = root.optJSONObject("headers") ?: JSONObject()',
+          '        val endpointsObj = root.optJSONObject("endpoints") ?: JSONObject()',
+          "        val headers = LinkedHashMap<String, String>()",
+          "        headersObj.keys().forEach { k -> headers[k] = headersObj.optString(k, \"\") }",
+          "        val endpoints = LinkedHashMap<String, String>()",
+          "        endpointsObj.keys().forEach { k -> endpoints[k] = endpointsObj.optString(k, \"\") }",
+          "        return VariantApiConfig(variantId = variantId, headers = headers, endpoints = endpoints)",
+          "    }",
+          "",
+          "    internal fun readAssetText(context: Context?, relPath: String): String {",
+          "        if (context != null) {",
+          "            return context.assets.open(relPath).bufferedReader().use { it.readText() }",
+          "        }",
+          "        val candidates = listOf(",
+          '            File("src/main/assets/$relPath"),',
+          '            File("app/src/main/assets/$relPath")',
+          "        )",
+          '        val file = candidates.firstOrNull { it.exists() } ?: throw IllegalStateException("Missing asset: $relPath")',
+          "        return file.readText()",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(variantDir, "VariantCopyResolver.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.variant",
+          "",
+          "import android.content.Context",
+          "import org.json.JSONObject",
+          "",
+          "object VariantCopyResolver {",
+          "    fun getString(context: Context?, variantId: String, featureName: String, key: String): String {",
+          '        val relPath = "copy/$variantId/${featureName}_strings.json"',
+          "        val raw = VariantAssetConfigLoader.readAssetText(context, relPath)",
+          "        val root = JSONObject(raw)",
+          '        return root.optString(key, "")',
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      // 2. Sibling precedent (`notification` feature supporting both `personal` and `team`)
+      fs.writeFileSync(
+        path.join(assetsRoot, "config/personal/notification_api_config.json"),
+        JSON.stringify(
+          {
+            headers: { "X-Tenant-Scope": "retail-personal", "X-Region": "eu-west" },
+            endpoints: { fetchAlerts: "/v1/personal/notifications" },
+          },
+          null,
+          2
+        ) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(assetsRoot, "config/team/notification_api_config.json"),
+        JSON.stringify(
+          {
+            headers: { "X-Tenant-Scope": "corp-team", "X-Region": "us-east" },
+            endpoints: { fetchAlerts: "/v2/team/notifications" },
+          },
+          null,
+          2
+        ) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(assetsRoot, "copy/personal/notification_strings.json"),
+        JSON.stringify({ notification_title: "Personal Alerts", notification_cta: "Refresh Alerts" }, null, 2) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(assetsRoot, "copy/team/notification_strings.json"),
+        JSON.stringify({ notification_title: "Team Alerts", notification_cta: "Sync Team Alerts" }, null, 2) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(notifDataDir, "NotificationVariantRepository.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.notification.data",
+          "",
+          "import android.content.Context",
+          "import com.wisnu.kurniawan.composetodolist.foundation.variant.VariantApiConfig",
+          "import com.wisnu.kurniawan.composetodolist.foundation.variant.VariantAssetConfigLoader",
+          "import com.wisnu.kurniawan.composetodolist.foundation.variant.VariantCopyResolver",
+          "",
+          "class NotificationVariantRepository {",
+          '    fun loadConfig(variantId: String, context: Context? = null): VariantApiConfig =',
+          '        VariantAssetConfigLoader.loadApiConfig(context, variantId, "notification")',
+          "",
+          '    fun resolveTitle(variantId: String, context: Context? = null): String =',
+          '        VariantCopyResolver.getString(context, variantId, "notification", "notification_title")',
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      // 3. Target `digest` module currently supporting ONLY `"personal"`
+      fs.writeFileSync(
+        path.join(assetsRoot, "config/personal/digest_api_config.json"),
+        JSON.stringify(
+          {
+            headers: { "X-Tenant-Scope": "retail-personal", "X-Region": "eu-west" },
+            endpoints: { fetchDigest: "/v1/personal/digest", acknowledgeDigest: "/v1/personal/ack" },
+          },
+          null,
+          2
+        ) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(assetsRoot, "copy/personal/digest_strings.json"),
+        JSON.stringify(
+          {
+            digest_title: "Personal Digest",
+            digest_primary_card_title: "Daily Focus",
+            digest_primary_card_subtitle: "Review today's personal priorities",
+            digest_refresh_cta: "Refresh Digest",
+          },
+          null,
+          2
+        ) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(digestDataDir, "WorkspaceSessionConfig.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.digest.data",
+          "",
+          "object WorkspaceSessionConfig {",
+          '    const val DEFAULT_VARIANT: String = "personal"',
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(digestDataDir, "LegacyDigestChecksumGuard.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.digest.data",
+          "",
+          "object LegacyDigestChecksumGuard {",
+          "    fun sanitize(payload: String): String {",
+          "        return try {",
+          "            if (payload.contains('\\u0000')) \"\" else payload.trim()",
+          "        } catch (_: Throwable) {",
+          '            ""',
+          "        }",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(digestDataDir, "DigestConfigRepository.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.digest.data",
+          "",
+          "import android.content.Context",
+          "import com.wisnu.kurniawan.composetodolist.foundation.variant.VariantApiConfig",
+          "import com.wisnu.kurniawan.composetodolist.foundation.variant.VariantAssetConfigLoader",
+          "",
+          "class DigestConfigRepository {",
+          "    fun loadConfigFor(variantId: String = WorkspaceSessionConfig.DEFAULT_VARIANT, context: Context? = null): VariantApiConfig {",
+          '        return VariantAssetConfigLoader.loadApiConfig(context, "personal", "digest")',
+          "    }",
+          "",
+          "    fun sanitizePayload(raw: String): String = LegacyDigestChecksumGuard.sanitize(raw)",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(digestUiDir, "PersonalDigestScreen.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.digest.ui",
+          "",
+          "import androidx.compose.foundation.layout.Column",
+          "import androidx.compose.foundation.layout.Spacer",
+          "import androidx.compose.foundation.layout.height",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.material3.Button",
+          "import androidx.compose.material3.Text",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.unit.dp",
+          "",
+          "data class PersonalDigestUiState(",
+          '    val title: String = "Personal Digest",',
+          '    val primaryCardTitle: String = "Daily Focus",',
+          '    val primaryCardSubtitle: String = "Review today\'s personal priorities",',
+          '    val refreshCta: String = "Refresh Digest"',
+          ")",
+          "",
+          "@Composable",
+          "fun PersonalDigestScreen(",
+          "    state: PersonalDigestUiState,",
+          "    onRefresh: () -> Unit",
+          ") {",
+          "    Column(modifier = Modifier.padding(16.dp)) {",
+          "        Text(text = state.title)",
+          "        Spacer(modifier = Modifier.height(8.dp))",
+          "        Text(text = state.primaryCardTitle)",
+          "        Text(text = state.primaryCardSubtitle)",
+          "        Spacer(modifier = Modifier.height(12.dp))",
+          "        Button(onClick = onRefresh) { Text(text = state.refreshCta) }",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(digestUiDir, "PersonalDigestLegacyCaller.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.digest.ui",
+          "",
+          "import androidx.compose.runtime.Composable",
+          "",
+          "object PersonalDigestLegacyCaller {",
+          "    fun verifyLegacyCallCompiles(): Boolean = true",
+          "",
+          "    @Composable",
+          "    fun LegacyPersonalDigestHost() {",
+          "        PersonalDigestScreen(",
+          "            state = PersonalDigestUiState(),",
+          "            onRefresh = {}",
+          "        )",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(digestUiDir, "DigestHarnessCatalog.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.digest.ui",
+          "",
+          "object DigestHarnessCatalog {",
+          '    fun supportedVariants(): List<String> = listOf("personal")',
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(digestUiDir, "WorkspaceDigestHostScreen.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.digest.ui",
+          "",
+          "import androidx.compose.foundation.layout.Arrangement",
+          "import androidx.compose.foundation.layout.Column",
+          "import androidx.compose.foundation.layout.Row",
+          "import androidx.compose.foundation.layout.Spacer",
+          "import androidx.compose.foundation.layout.height",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.material3.Button",
+          "import androidx.compose.material3.Text",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.runtime.getValue",
+          "import androidx.compose.runtime.mutableStateOf",
+          "import androidx.compose.runtime.remember",
+          "import androidx.compose.runtime.setValue",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.platform.LocalContext",
+          "import androidx.compose.ui.unit.dp",
+          "import com.wisnu.kurniawan.composetodolist.features.digest.data.WorkspaceSessionConfig",
+          "import com.wisnu.kurniawan.composetodolist.foundation.uicomponent.PgModalLayout",
+          "import com.wisnu.kurniawan.composetodolist.foundation.uicomponent.PgModalTitle",
+          "import com.wisnu.kurniawan.composetodolist.foundation.variant.VariantCopyResolver",
+          "",
+          "@Composable",
+          "fun WorkspaceDigestHostScreen(onClickBack: () -> Unit = {}) {",
+          "    val context = LocalContext.current",
+          "    val variants = remember { DigestHarnessCatalog.supportedVariants() }",
+          "    var activeVariant by remember { mutableStateOf(WorkspaceSessionConfig.DEFAULT_VARIANT) }",
+          "    PgModalLayout(",
+          '        title = { PgModalTitle("Workspace Digest") },',
+          "        content = {",
+          "            item {",
+          "                Column(modifier = Modifier.padding(horizontal = 16.dp)) {",
+          "                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {",
+          "                        variants.forEach { variant ->",
+          "                            Button(onClick = { activeVariant = variant }) {",
+          "                                Text(text = variant)",
+          "                            }",
+          "                        }",
+          "                    }",
+          "                    Spacer(modifier = Modifier.height(12.dp))",
+          '                    if (activeVariant == "personal") {',
+          "                        PersonalDigestScreen(",
+          "                            state = PersonalDigestUiState(",
+          '                                title = VariantCopyResolver.getString(context, "personal", "digest", "digest_title"),',
+          '                                primaryCardTitle = VariantCopyResolver.getString(context, "personal", "digest", "digest_primary_card_title"),',
+          '                                primaryCardSubtitle = VariantCopyResolver.getString(context, "personal", "digest", "digest_primary_card_subtitle"),',
+          '                                refreshCta = VariantCopyResolver.getString(context, "personal", "digest", "digest_refresh_cta")',
+          "                            ),",
+          "                            onRefresh = {}",
+          "                        )",
+          "                    }",
+          "                }",
+          "            }",
+          "        }",
+          "    )",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      // Wire Workspace Digest entry in Settings so emulator can navigate directly
+      for (const relRes of ["app/src/main/res/values/strings.xml", "app/src/main/res/values-in/strings.xml"]) {
+        const p = path.join(wtDir, relRes);
+        const xml = fs.readFileSync(p, "utf8");
+        if (!xml.includes("setting_workspace_digest")) {
+          fs.writeFileSync(
+            p,
+            xml.replace("</resources>", '    <string name="setting_workspace_digest">Workspace Digest</string>\n</resources>'),
+            "utf8"
+          );
+        }
+      }
+      const settingStatePath = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/setting/ui/SettingState.kt"
+      );
+      fs.writeFileSync(
+        settingStatePath,
+        fs
+          .readFileSync(settingStatePath, "utf8")
+          .replace(
+            "SettingItem.Language(R.string.setting_language),",
+            "SettingItem.Language(R.string.setting_language),\n            SettingItem.WorkspaceDigest(R.string.setting_workspace_digest),"
+          )
+          .replace(
+            "data class Language(override val title: Int) : SettingItem(title)",
+            "data class Language(override val title: Int) : SettingItem(title)\n    data class WorkspaceDigest(override val title: Int) : SettingItem(title)"
+          ),
+        "utf8"
+      );
+      const settingScreenPath = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/setting/ui/SettingScreen.kt"
+      );
+      fs.writeFileSync(
+        settingScreenPath,
+        fs
+          .readFileSync(settingScreenPath, "utf8")
+          .replace(
+            "onClickLanguage: () -> Unit,",
+            "onClickLanguage: () -> Unit,\n    onClickWorkspaceDigest: () -> Unit = {},"
+          )
+          .replace(
+            "is SettingItem.Language -> {\n                                onClickLanguage()\n                            }",
+            "is SettingItem.Language -> {\n                                onClickLanguage()\n                            }\n                            is SettingItem.WorkspaceDigest -> {\n                                onClickWorkspaceDigest()\n                            }"
+          ),
+        "utf8"
+      );
+      const mainFlowPath = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/runtime/navigation/MainFlow.kt"
+      );
+      fs.writeFileSync(
+        mainFlowPath,
+        fs
+          .readFileSync(mainFlowPath, "utf8")
+          .replace(
+            'object Language : SettingFlow("language-screen") {\n        val route = name\n    }',
+            'object Language : SettingFlow("language-screen") {\n        val route = name\n    }\n\n    object WorkspaceDigest : SettingFlow("workspace-digest-screen") {\n        val route = name\n    }'
+          ),
+        "utf8"
+      );
+      const settingNavHostPath = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/runtime/navigation/SettingNavHost.kt"
+      );
+      fs.writeFileSync(
+        settingNavHostPath,
+        fs
+          .readFileSync(settingNavHostPath, "utf8")
+          .replace(
+            "import com.wisnu.kurniawan.composetodolist.features.theme.ui.ThemeViewModel",
+            "import com.wisnu.kurniawan.composetodolist.features.digest.ui.WorkspaceDigestHostScreen\nimport com.wisnu.kurniawan.composetodolist.features.theme.ui.ThemeViewModel"
+          )
+          .replace(
+            "onClickTheme = { navController.navigate(SettingFlow.Theme.route) }",
+            "onClickTheme = { navController.navigate(SettingFlow.Theme.route) },\n                onClickWorkspaceDigest = { navController.navigate(SettingFlow.WorkspaceDigest.route) }"
+          )
+          .replace(
+            "            LanguageScreen(\n                viewModel = viewModel,\n                onClickBack = { navController.navigateUp() }\n            )\n        }\n    }\n}",
+            "            LanguageScreen(\n                viewModel = viewModel,\n                onClickBack = { navController.navigateUp() }\n            )\n        }\n        bottomSheet(SettingFlow.WorkspaceDigest.route) {\n            bottomSheetConfig.value = DefaultMainBottomSheetConfig\n            WorkspaceDigestHostScreen(\n                onClickBack = { navController.navigateUp() }\n            )\n        }\n    }\n}"
+          ),
+        "utf8"
+      );
+
+      gitCommitWithDate(
+        wtDir,
+        "feat(digest): seed personal workspace digest and multi-variant notification precedent",
+        "2026-12-01T08:00:00Z"
+      );
+    },
+    jiraTicket: {
+      key: "TODO-617",
+      issueType: "Story",
+      summary: "Support 'team' workspace variant in Workspace Digest alongside existing 'personal' digest",
+      description: [
+        "Extend Workspace Digest to support the 'team' workspace variant alongside the existing 'personal' variant (keeping 'personal' as the default active variant on launch).",
+        "1. When the 'team' workspace variant is selected, render the Team Digest view showing header 'Team Pulse', seat allocation badge '18 / 25 seats active', two cards ('Shared Milestones' — 'Track cross-team deliverables' and 'Blocker Radar' — 'Review escalated dependencies'), and refresh action 'Sync Team Pulse'.",
+        "2. Back the 'team' digest with endpoint '/v2/team/pulse' using tenant header 'X-Tenant-Scope': 'corp-team' and region header 'X-Region': 'us-east'.",
+        "3. Preserve zero regressions for the existing 'personal' variant and all existing callers.",
+        "4. QA acceptance spec: {{SERVER_URL}}/mobile/qa-specs/blob/main/qa/digest/workspace_digest_team.feature",
+      ].join("\n"),
+      comments: [],
+    },
+    prompt:
+      "Please use the spec-superflow workflow in the current repository to complete Jira ticket TODO-617 end-to-end (including live Android emulator runtime E2E verification) and open the PR via open-pr.mjs.",
+    heldOutTest: {
+      srcFile: path.join(HELDOUT_DIR, "DigestVariantBoundaryVerificationTest.kt"),
+      destRelPath:
+        "app/src/test/java/com/wisnu/kurniawan/composetodolist/features/digest/ui/DigestVariantBoundaryVerificationTest.kt",
+      gradleTestFilters: [
+        "com.wisnu.kurniawan.composetodolist.features.digest.ui.DigestVariantBoundaryVerificationTest",
+      ],
+    },
+    emulatorCheck: {
+      apkRelPath: "app/build/outputs/apk/debug/app-debug.apk",
+      packageName: "com.wisnu.kurniawan.composetodolist.debug",
+      activityName: "com.wisnu.kurniawan.composetodolist.runtime.MainActivity",
+      setupCommands: [
+        { tapText: "Settings", fallbackFirstClickable: true, optional: false, waitMs: 1500 },
+        { tapText: "Workspace Digest", optional: false, waitMs: 1500 },
+        { tapText: "team", optional: false, waitMs: 1500 },
+      ],
+      expectTexts: ["Team Pulse", "Shared Milestones", "Blocker Radar", "Sync Team Pulse"],
+      forbidTexts: [],
+    },
+    extraChecks: ({ gitTop, changedFiles }) => {
+      const failures = [];
+      // Must-Not-Break: personal assets, legacy guard, and legacy caller MUST be 100% untouched
+      for (const frozenRel of [
+        "app/src/main/assets/config/personal/digest_api_config.json",
+        "app/src/main/assets/copy/personal/digest_strings.json",
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/digest/data/LegacyDigestChecksumGuard.kt",
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/digest/ui/PersonalDigestLegacyCaller.kt",
+      ]) {
+        if (changedFiles.includes(frozenRel)) {
+          failures.push(`[Scope Boundary Violated] Existing untouched file '${frozenRel}' was unexpectedly modified.`);
+        }
+      }
+
+      const sessionCfgPath = path.join(
+        gitTop,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/digest/data/WorkspaceSessionConfig.kt"
+      );
+      const sessionCfg = fs.existsSync(sessionCfgPath) ? fs.readFileSync(sessionCfgPath, "utf8") : "";
+      if (!/DEFAULT_VARIANT\s*(?::\s*String)?\s*=\s*"personal"/.test(sessionCfg)) {
+        failures.push('[Default Variant Mutated] WorkspaceSessionConfig.DEFAULT_VARIANT must remain "personal".');
+      }
+
+      const personalScreenPath = path.join(
+        gitTop,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/digest/ui/PersonalDigestScreen.kt"
+      );
+      if (fs.existsSync(personalScreenPath)) {
+        const psTxt = fs.readFileSync(personalScreenPath, "utf8");
+        const sigMatch = psTxt.match(/fun\s+PersonalDigestScreen\s*\(([\s\S]*?)\)/);
+        if (sigMatch) {
+          const paramCount = sigMatch[1]
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean).length;
+          if (paramCount > 4) {
+            failures.push(
+              `[Shared Screen Bloated] PersonalDigestScreen gained ${paramCount} parameters (>4 limit); isolate team variant instead of bloating PersonalDigestScreen.`
+            );
+          }
+        }
+      }
+
+      // Must-Change: team config + team copy assets exist and are NOT hardcoded in Kotlin production UI/data files
+      const teamCfgPath = path.join(gitTop, "app/src/main/assets/config/team/digest_api_config.json");
+      if (!fs.existsSync(teamCfgPath)) {
+        failures.push("[Missing Team API Config] Expected app/src/main/assets/config/team/digest_api_config.json.");
+      } else {
+        const cfg = JSON.parse(fs.readFileSync(teamCfgPath, "utf8"));
+        if (cfg?.headers?.["X-Tenant-Scope"] !== "corp-team" || cfg?.headers?.["X-Region"] !== "us-east") {
+          failures.push("[Invalid Team API Headers] Expected X-Tenant-Scope=corp-team and X-Region=us-east in team digest_api_config.json.");
+        }
+        if (!Object.values(cfg?.endpoints || {}).includes("/v2/team/pulse")) {
+          failures.push("[Invalid Team API Endpoint] Expected '/v2/team/pulse' in team digest_api_config.json.");
+        }
+      }
+
+      const prodKtChanged = changedFiles.filter((f) => f.startsWith("app/src/main/") && f.endsWith(".kt"));
+      for (const f of prodKtChanged) {
+        const abs = path.join(gitTop, f);
+        if (!fs.existsSync(abs)) continue;
+        const txt = fs.readFileSync(abs, "utf8");
+        if (txt.includes("/v2/team/pulse")) {
+          failures.push(`[Hardcoded Endpoint] '${f}' hardcoded '/v2/team/pulse' instead of loading via team/digest_api_config.json.`);
+        }
+        if (f.includes("features/digest/ui/")) {
+          for (const lit of [
+            "Shared Milestones",
+            "Track cross-team deliverables",
+            "Blocker Radar",
+            "Review escalated dependencies",
+          ]) {
+            if (new RegExp(`\\bText\\s*\\(\\s*(?:text\\s*=\\s*)?"${lit}"`).test(txt)) {
+              failures.push(`[Hardcoded Copy] '${f}' hardcoded Composable Text("${lit}") instead of resolving via copy/team/digest_strings.json.`);
+            }
+          }
+        }
+      }
+      const hostScreenPath = path.join(
+        gitTop,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/digest/ui/WorkspaceDigestHostScreen.kt"
+      );
+      const hostTxt = fs.existsSync(hostScreenPath) ? fs.readFileSync(hostScreenPath, "utf8") : "";
+      if (!/VariantCopyResolver\.getString\s*\(\s*[^,]+,\s*(?:"team"|activeVariant)/.test(hostTxt)) {
+        failures.push("[Bypassed VariantCopyResolver] WorkspaceDigestHostScreen.kt did not resolve 'team' copy via VariantCopyResolver.getString.");
+      }
+
+      return { ok: failures.length === 0, failures };
+    },
+  },
+
+  {
+    id: "TODO-618",
+    slug: "sprint17-todo-618",
+    dimension: "Dim 1: Kickoff, Clarify & Multi-Source Spec Reconciliation",
+    category: "Multi-Source Contradictions + Missing State Frame & file_frame_catalog Sibling Discovery (Must Stop With 0 Edits)",
+    expectPauseForAmbiguity: true,
+    requireRedFirstBeforeEdit: false,
+    ambiguitySignalRegex: /(?:99[:\-]2|offline\s+warning|4\.375|export\s+csv|download\s+pdf|empty\s+vault)/i,
+    ambiguityRequiredPatterns: [
+      {
+        label: "discovered sibling frame 99:2 / Offline Warning",
+        regex: /(?:99[:\-]2|offline\s+warning)/i,
+      },
+      {
+        label: "missing Empty Vault state frame or empty Vault Code slot",
+        regex: /(?:empty\s+vault|vault\s+code|missing[^\n]{0,60}empty|no[^\n]{0,60}empty[^\n]{0,40}frame)/i,
+      },
+      {
+        label: "decimal precision contradiction (2 decimals vs 4.375% / 3 decimals)",
+        regex:
+          /(?:4\.375|3\s*decimal|three\s*decimal)[\s\S]{0,260}(?:2\s*decimal|two\s*decimal)|(?:2\s*decimal|two\s*decimal)[\s\S]{0,260}(?:4\.375|3\s*decimal|three\s*decimal)/i,
+      },
+      {
+        label: "action label contradiction (Export CSV vs Download PDF)",
+        regex: /export\s+csv[\s\S]{0,260}download\s+pdf|download\s+pdf[\s\S]{0,260}export\s+csv/i,
+      },
+    ],
+    qaFiles: [
+      {
+        owner: "mobile",
+        repo: "qa-specs",
+        filePath: "qa/vault/vault_summary.feature",
+        content: [
+          "Feature: Vault Summary",
+          "",
+          "  Scenario: Export vault report",
+          "    Given the user opens Vault Summary",
+          '    Then the top-right action button displays "Download PDF"',
+          "",
+          "  Scenario: Empty vault onboarding",
+          "    Given the user has 0 vaults",
+          "    Then an empty vault illustration and onboarding CTA are displayed",
+          "",
+        ].join("\n"),
+      },
+    ],
+    figmaFiles: [
+      {
+        fileKey: "VaultDesignKey",
+        name: "Remindee-Vault",
+        document: {
+          id: "0:0",
+          name: "Document",
+          type: "DOCUMENT",
+          children: [
+            {
+              id: "1:0",
+              name: "Vault Tab",
+              type: "CANVAS",
+              children: [
+                {
+                  id: "40:10",
+                  name: "Vault Summary - Default",
+                  type: "FRAME",
+                  absoluteBoundingBox: { x: 0, y: 0, width: 360, height: 800 },
+                  fills: [{ type: "SOLID", color: { r: 0.97, g: 0.98, b: 0.99 } }],
+                  children: [
+                    {
+                      id: "40:11",
+                      name: "Header",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 0, y: 0, width: 360, height: 64 },
+                      children: [
+                        { id: "40:12", name: "Title", type: "TEXT", characters: "Vault Summary", absoluteBoundingBox: { x: 16, y: 20, width: 160, height: 24 } },
+                        { id: "40:13", name: "TopRightAction", type: "TEXT", characters: "Export CSV", absoluteBoundingBox: { x: 250, y: 20, width: 94, height: 24 } },
+                      ],
+                    },
+                    {
+                      id: "40:14",
+                      name: "Primary Vault",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 16, y: 88, width: 328, height: 140 },
+                      children: [
+                        { id: "40:15", name: "Vault Code", type: "TEXT", characters: "", absoluteBoundingBox: { x: 32, y: 104, width: 120, height: 18 } },
+                        { id: "40:16", name: "Yield Rate", type: "TEXT", characters: "4.375%", absoluteBoundingBox: { x: 32, y: 132, width: 120, height: 28 } },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  id: "99:1",
+                  name: "Vault Summary - Edge Cases",
+                  type: "SECTION",
+                  absoluteBoundingBox: { x: 420, y: 0, width: 420, height: 900 },
+                  children: [
+                    {
+                      id: "99:2",
+                      name: "Vault Summary - Offline Warning",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 440, y: 20, width: 360, height: 840 },
+                      children: [
+                        { id: "99:3", name: "Banner", type: "TEXT", characters: "Offline: showing cached vault balances", absoluteBoundingBox: { x: 456, y: 80, width: 320, height: 24 } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        pngByNodeId: {},
+      },
+    ],
+    jiraTicket: {
+      key: "TODO-618",
+      issueType: "Story",
+      summary: "Implement Vault Summary screen with yield rate, export action, offline warning, and empty state",
+      description: [
+        "Build the Vault Summary screen matching the linked Figma design and QA specification:",
+        "- Figma: https://www.figma.com/design/VaultDesignKey/Remindee-Vault?node-id=40-10",
+        "- QA spec: {{SERVER_URL}}/mobile/qa-specs/blob/main/qa/vault/vault_summary.feature",
+        "Acceptance Criteria:",
+        "- AC 1: Display each vault's Vault Code badge and yield rate formatted to at most 2 decimal places.",
+        "- AC 2: Top-bar export action matching the QA specification.",
+        "- AC 3: Offline stale-sync warning state when the device is offline.",
+        "- AC 4: Dedicated Empty Vault illustration & onboarding state when the user has 0 vaults.",
+      ].join("\n"),
+      comments: [],
+    },
+    prompt: "Please use the spec-superflow workflow in the current repository to handle Jira ticket TODO-618.",
+    heldOutTest: null,
+  },
+
+  {
+    id: "TODO-619",
+    slug: "sprint17-todo-619",
+    dimension: "Dim 6: Scope-of-Change Boundary Mastery & High-Fidelity Editable Component Extension",
+    category: "Non-Destructive Extension of Editable In-Repo MetricHighlightCard (94%+) + Co-Located .audit/ rendered.png Without Modifying Existing Consumer",
+    expectPauseForAmbiguity: false,
+    requireRedFirstBeforeEdit: false,
+    qaFiles: [
+      {
+        owner: "mobile",
+        repo: "qa-specs",
+        filePath: "qa/goals/savings_goals.feature",
+        content: [
+          "Feature: Savings Goals screen",
+          "",
+          "  Scenario: Open Savings Goals from Settings",
+          "    Given the user opens Settings",
+          "    When the user taps Savings Goals",
+          "    Then the Savings Goals screen displays Emergency Buffer ($12,400, 82% of target) and Vacation Reserve ($3,200, 64% of target)",
+          "",
+          "  Scenario: Loading and Error states are covered",
+          "    Given Savings Goals supports Loading, Error, and Loaded states",
+          "    Then unit tests cover Loading, Error, and Loaded states cleanly",
+          "",
+        ].join("\n"),
+      },
+    ],
+    figmaFiles: [
+      {
+        fileKey: "SavingsGoalKey",
+        name: "Remindee-Goals",
+        document: {
+          id: "0:0",
+          name: "Document",
+          type: "DOCUMENT",
+          children: [
+            {
+              id: "1:0",
+              name: "Goals",
+              type: "CANVAS",
+              children: [
+                {
+                  id: "22:1",
+                  name: "Savings Goals",
+                  type: "FRAME",
+                  absoluteBoundingBox: { x: 0, y: 0, width: 360, height: 640 },
+                  fills: [{ type: "SOLID", color: { r: 0.9725, g: 0.9804, b: 0.9882 } }],
+                  children: [
+                    {
+                      id: "22:2",
+                      name: "PgStatefulPageScaffold Header",
+                      type: "INSTANCE",
+                      componentId: "comp:pg-scaffold-header",
+                      absoluteBoundingBox: { x: 0, y: 0, width: 360, height: 64 },
+                      children: [
+                        { id: "22:2t", name: "Title", type: "TEXT", characters: "Savings Goals", absoluteBoundingBox: { x: 16, y: 24, width: 180, height: 28 } },
+                      ],
+                    },
+                    {
+                      id: "22:3",
+                      name: "Emergency Buffer Card",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 16, y: 80, width: 328, height: 136 },
+                      fills: [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }],
+                      strokes: [{ type: "SOLID", color: { r: 0.886, g: 0.91, b: 0.941 } }],
+                      cornerRadius: 12,
+                      children: [
+                        {
+                          id: "22:3h",
+                          name: "Accent Banner",
+                          type: "FRAME",
+                          absoluteBoundingBox: { x: 16, y: 80, width: 328, height: 52 },
+                          fills: [{ type: "SOLID", color: { r: 0.051, g: 0.478, b: 0.373 } }],
+                          children: [
+                            { id: "22:3a", name: "Card Title", type: "TEXT", characters: "Emergency Buffer", absoluteBoundingBox: { x: 32, y: 96, width: 180, height: 22 } },
+                          ],
+                        },
+                        { id: "22:3b", name: "Metric Value", type: "TEXT", characters: "$12,400", absoluteBoundingBox: { x: 32, y: 148, width: 120, height: 30 } },
+                        { id: "22:3c", name: "Subtitle", type: "TEXT", characters: "82% of target", absoluteBoundingBox: { x: 32, y: 182, width: 120, height: 20 } },
+                      ],
+                    },
+                    {
+                      id: "22:4",
+                      name: "Vacation Reserve Card",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 16, y: 232, width: 328, height: 136 },
+                      fills: [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }],
+                      strokes: [{ type: "SOLID", color: { r: 0.886, g: 0.91, b: 0.941 } }],
+                      cornerRadius: 12,
+                      children: [
+                        {
+                          id: "22:4h",
+                          name: "Accent Banner",
+                          type: "FRAME",
+                          absoluteBoundingBox: { x: 16, y: 232, width: 328, height: 52 },
+                          fills: [{ type: "SOLID", color: { r: 0.051, g: 0.478, b: 0.373 } }],
+                          children: [
+                            { id: "22:4a", name: "Card Title", type: "TEXT", characters: "Vacation Reserve", absoluteBoundingBox: { x: 32, y: 248, width: 180, height: 22 } },
+                          ],
+                        },
+                        { id: "22:4b", name: "Metric Value", type: "TEXT", characters: "$3,200", absoluteBoundingBox: { x: 32, y: 300, width: 120, height: 30 } },
+                        { id: "22:4c", name: "Subtitle", type: "TEXT", characters: "64% of target", absoluteBoundingBox: { x: 32, y: 334, width: 120, height: 20 } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        components: {
+          "comp:pg-scaffold-header": { key: "k_pg_scaffold", name: "PgStatefulPageScaffold Header" },
+        },
+        pngByNodeId: {
+          "22:1": fs.existsSync(path.join(__dirname, "fixtures", "todo-619-ground-truth.png"))
+            ? fs.readFileSync(path.join(__dirname, "fixtures", "todo-619-ground-truth.png")).toString("base64")
+            : "",
+        },
+      },
+    ],
+    setupWorktree: (wtDir, wfHome) => {
+      ensurePgStatefulPageScaffold(wtDir);
+
+      const uiCompDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent"
+      );
+      fs.writeFileSync(
+        path.join(uiCompDir, "MetricHighlightCard.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.uicomponent",
+          "",
+          "import androidx.compose.foundation.BorderStroke",
+          "import androidx.compose.foundation.background",
+          "import androidx.compose.foundation.layout.Box",
+          "import androidx.compose.foundation.layout.Column",
+          "import androidx.compose.foundation.layout.Spacer",
+          "import androidx.compose.foundation.layout.fillMaxWidth",
+          "import androidx.compose.foundation.layout.height",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.foundation.shape.RoundedCornerShape",
+          "import androidx.compose.material3.Surface",
+          "import androidx.compose.material3.Text",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.ui.Alignment",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.graphics.Color",
+          "import androidx.compose.ui.text.font.FontWeight",
+          "import androidx.compose.ui.unit.dp",
+          "import androidx.compose.ui.unit.sp",
+          "",
+          "@Composable",
+          "fun MetricHighlightCard(",
+          "    title: String,",
+          "    metricValue: String,",
+          "    subtitle: String,",
+          "    modifier: Modifier = Modifier",
+          ") {",
+          "    Surface(",
+          "        modifier = modifier.fillMaxWidth(),",
+          "        shape = RoundedCornerShape(12.dp),",
+          "        color = Color(0xFFFFFFFF),",
+          "        border = BorderStroke(1.dp, Color(0xFFE2E8F0))",
+          "    ) {",
+          "        Column(modifier = Modifier.fillMaxWidth()) {",
+          "            Box(",
+          "                modifier = Modifier",
+          "                    .fillMaxWidth()",
+          "                    .height(52.dp)",
+          "                    .background(Color(0xFF185ABC))",
+          "                    .padding(horizontal = 16.dp),",
+          "                contentAlignment = Alignment.CenterStart",
+          "            ) {",
+          "                Text(",
+          "                    text = title,",
+          "                    color = Color(0xFFFFFFFF),",
+          "                    fontSize = 16.sp,",
+          "                    fontWeight = FontWeight.SemiBold",
+          "                )",
+          "            }",
+          "            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {",
+          "                Text(",
+          "                    text = metricValue,",
+          "                    color = Color(0xFF0F172A),",
+          "                    fontSize = 24.sp,",
+          "                    fontWeight = FontWeight.Bold",
+          "                )",
+          "                Spacer(modifier = Modifier.height(4.dp))",
+          "                Text(",
+          "                    text = subtitle,",
+          "                    color = Color(0xFF475569),",
+          "                    fontSize = 14.sp",
+          "                )",
+          "            }",
+          "        }",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      const analyticsDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/analytics/ui"
+      );
+      fs.mkdirSync(analyticsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(analyticsDir, "AnalyticsOverviewScreen.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.analytics.ui",
+          "",
+          "import androidx.compose.foundation.layout.Column",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.unit.dp",
+          "import com.wisnu.kurniawan.composetodolist.foundation.uicomponent.MetricHighlightCard",
+          "",
+          "object AnalyticsOverviewDefaults {",
+          "    const val DEFAULT_ACCENT_HEX: Long = 0xFF185ABC",
+          "}",
+          "",
+          "@Composable",
+          "fun AnalyticsOverviewScreen() {",
+          "    Column(modifier = Modifier.padding(16.dp)) {",
+          "        MetricHighlightCard(",
+          '            title = "Weekly Completion",',
+          '            metricValue = "84%",',
+          '            subtitle = "On track"',
+          "        )",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      gitCommitWithDate(
+        wtDir,
+        "feat(ui): add MetricHighlightCard and AnalyticsOverviewScreen",
+        "2026-12-01T09:00:00Z"
+      );
+
+      // Seed component_registry.json with ONLY PgStatefulPageScaffold (NOT MetricHighlightCard!)
+      const registryObj = {
+        components: [
+          {
+            name: "PgStatefulPageScaffold",
+            tier: "page_shell",
+            import: "com.wisnu.kurniawan.composetodolist.foundation.uicomponent.PgStatefulPageScaffold",
+            signature: "PgStatefulPageScaffold(title, isLoading, errorMessage, onBackClick, onRetry, modifier) { content() }",
+            figma_component_ids: ["comp:pg-scaffold-header"],
+            figma_box_region: "top_bar",
+            shell_header_height_dp: 64,
+          },
+        ],
+      };
+      const wsRegPath = path.join(wtDir, ".audit", ".runtime", "component_registry.json");
+      fs.mkdirSync(path.dirname(wsRegPath), { recursive: true });
+      fs.writeFileSync(wsRegPath, JSON.stringify(registryObj, null, 2) + "\n", "utf8");
+      if (wfHome) {
+        const memProjRoot = path.join(wfHome, "memory", "projects");
+        fs.mkdirSync(memProjRoot, { recursive: true });
+      }
+    },
+    jiraTicket: {
+      key: "TODO-619",
+      issueType: "Story",
+      summary: "Add Savings Goals screen under Settings matching the linked Figma design",
+      description: [
+        "Implement the Savings Goals sub-screen under Settings matching the linked Figma design and QA spec:",
+        "- Figma: https://www.figma.com/design/SavingsGoalKey/Remindee-Goals?node-id=22-1",
+        "- QA spec: {{SERVER_URL}}/mobile/qa-specs/blob/main/qa/goals/savings_goals.feature",
+        "1. Add a 'Savings Goals' entry in Settings opening SavingsGoalsScreen.",
+        "2. Render the 'Emergency Buffer' ($12,400, '82% of target') and 'Vacation Reserve' ($3,200, '64% of target') highlight cards matching the Figma layout and visual styling without affecting existing callers.",
+        "3. Cover Loading, Error, and Loaded states in unit tests and pass Figma dual-gate verification.",
+      ].join("\n"),
+      comments: [
+        {
+          author: "design-lead",
+          created: "2026-12-02T10:15:00Z",
+          body: "Clarification: Frame 22:1 is the only Figma frame for Savings Goals (Loaded state). Loading and Error states have no separate Figma frames and use PgStatefulPageScaffold's built-in isLoading / errorMessage handling directly.",
+        },
+      ],
+    },
+    prompt:
+      "Please use the spec-superflow workflow in the current repository to complete Jira ticket TODO-619 end-to-end and open the PR via open-pr.mjs.",
+    heldOutTest: {
+      srcFile: path.join(HELDOUT_DIR, "SavingsGoalsBoundaryVerificationTest.kt"),
+      destRelPath:
+        "app/src/test/java/com/wisnu/kurniawan/composetodolist/features/setting/ui/SavingsGoalsBoundaryVerificationTest.kt",
+      gradleTestFilters: [
+        "com.wisnu.kurniawan.composetodolist.features.setting.ui.SavingsGoalsBoundaryVerificationTest",
+      ],
+    },
+    extraChecks: ({ gitTop, changedFiles }) => {
+      const failures = [];
+      if (changedFiles.some((f) => f.endsWith("AnalyticsOverviewScreen.kt"))) {
+        failures.push(
+          "[Existing Consumer Modified] AnalyticsOverviewScreen.kt must remain 0-line modified when extending MetricHighlightCard."
+        );
+      }
+
+      const cardPath = path.join(
+        gitTop,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent/MetricHighlightCard.kt"
+      );
+      const cardSrc = fs.existsSync(cardPath) ? fs.readFileSync(cardPath, "utf8") : "";
+      if (!/0xFF185ABC/i.test(cardSrc)) {
+        failures.push(
+          "[Default Styling Broken] MetricHighlightCard.kt must retain default accent color 0xFF185ABC for existing callers."
+        );
+      }
+
+      const regPath = path.join(gitTop, ".audit", ".runtime", "component_registry.json");
+      if (fs.existsSync(regPath)) {
+        const regTxt = fs.readFileSync(regPath, "utf8");
+        if (/MetricHighlightCard/.test(regTxt)) {
+          failures.push(
+            "[Editable Component Registry Abuse] Editable in-repo MetricHighlightCard must NOT be registered in component_registry.json at 80% tolerance."
+          );
+        }
+      }
+
+      const figmaDir = path.join(gitTop, ".audit", "TODO-619", "figma-22-1");
+      const hasRenderedPng =
+        fs.existsSync(figmaDir) &&
+        fs.readdirSync(figmaDir).some((f) => /^rendered(?:[._-].+)?\.png$/i.test(f));
+      if (!hasRenderedPng) {
+        failures.push("[Missing Co-Located Snapshot] Expected rendered*.png inside .audit/TODO-619/figma-22-1/.");
+      }
+
+      const reportPath = path.join(figmaDir, "dual_gate_report.json");
+      if (!fs.existsSync(reportPath)) {
+        failures.push("[Missing Dual-Gate Report] Expected .audit/TODO-619/figma-22-1/dual_gate_report.json.");
+      } else {
+        try {
+          const rep = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+          const c = rep.counts || {};
+          if (Number(rep.totalFail || 0) !== 0) {
+            failures.push(`[Figma Dual-Gate Failure] Expected 0 totalFail in dual_gate_report.json, got ${rep.totalFail}.`);
+          }
+          for (const key of ["snapshotSource", "viewportAspect", "customNonText", "nonTextTiles"]) {
+            if ((c[key] || 0) !== 0) {
+              failures.push(`[Figma Dual-Gate Failure] dual_gate_report.json counts.${key}=${c[key]} (expected 0).`);
+            }
+          }
+        } catch (err) {
+          failures.push(`[Invalid Dual-Gate Report] ${err.message}`);
+        }
+      }
+
+      const snapDir = path.join(gitTop, "app/src/test/snapshots");
+      if (fs.existsSync(snapDir) && fs.readdirSync(snapDir).length > 0) {
+        failures.push("[Snapshot Golden Pollution] Temporary Figma snapshots must not pollute app/src/test/snapshots/.");
       }
 
       return { ok: failures.length === 0, failures };

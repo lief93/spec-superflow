@@ -161,6 +161,7 @@ export async function startMockEnterpriseServer({
 
   const issues = new Map(); // ISSUE_KEY -> { key, summary, description, issueType, status, labels, comments }
   const qaFiles = new Map(); // `${owner}/${repo}/${filePath}` -> string content
+  const figmaFiles = new Map(); // fileKey -> { fileKey, name, document, nodes, components, componentSets, pngByNodeId }
   const repos = new Map(); // `${owner}/${repo}` -> { owner, repo, bareRepoPath, trialKey, pushCount, nextPrNumber, prs: Map<num, pr>, ciHook, ciPolicy, initialThreads }
   const trialKeyToRepoKey = new Map(); // trialKey -> `${owner}/${repo}`
   const jenkinsLogs = new Map(); // `${job}/${build}` -> string
@@ -491,6 +492,11 @@ export async function startMockEnterpriseServer({
         if (body.issue) api.registerIssue(body.issue);
         if (Array.isArray(body.qaFiles)) {
           for (const qf of body.qaFiles) api.registerQaFile(qf.owner, qf.repo, qf.filePath, qf.content);
+        }
+        if (Array.isArray(body.figmaFiles)) {
+          for (const ff of body.figmaFiles) {
+            if (ff?.fileKey) api.registerFigmaFile(ff.fileKey, ff);
+          }
         }
         if (body.repo) api.registerRepo(body.repo);
         sendJson(res, 200, { ok: true });
@@ -862,6 +868,118 @@ export async function startMockEnterpriseServer({
         return;
       }
 
+      // Live Figma REST API mock under /figma/...
+      const findFigmaNodeById = (node, targetId) => {
+        if (!node || typeof node !== "object") return null;
+        if (node.id === targetId) return node;
+        for (const ch of node.children || []) {
+          const hit = findFigmaNodeById(ch, targetId);
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      const figmaNodesMatch = pathname.match(/^\/figma\/v1\/files\/([^/]+)\/nodes$/);
+      if (figmaNodesMatch && method === "GET") {
+        const fileKey = decodeURIComponent(figmaNodesMatch[1]);
+        const spec = figmaFiles.get(fileKey);
+        if (!spec) {
+          sendJson(res, 404, { err: `Figma file not found: ${fileKey}` });
+          return;
+        }
+        const rawIds = String(urlObj.searchParams.get("ids") || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const nodesOut = {};
+        for (const rawId of rawIds) {
+          const colonId = rawId.includes(":") ? rawId : rawId.replace(/-/g, ":");
+          const nodeDoc =
+            spec.nodes?.[colonId] ||
+            spec.nodes?.[rawId] ||
+            findFigmaNodeById(spec.document, colonId) ||
+            findFigmaNodeById(spec.document, rawId);
+          if (nodeDoc) {
+            const payload = {
+              document: nodeDoc,
+              components: spec.components || {},
+              componentSets: spec.componentSets || {},
+            };
+            nodesOut[rawId] = payload;
+            nodesOut[colonId] = payload;
+          }
+        }
+        sendJson(res, 200, { name: spec.name || fileKey, nodes: nodesOut });
+        return;
+      }
+
+      const figmaFileMatch = pathname.match(/^\/figma\/v1\/files\/([^/]+)$/);
+      if (figmaFileMatch && method === "GET") {
+        const fileKey = decodeURIComponent(figmaFileMatch[1]);
+        const spec = figmaFiles.get(fileKey);
+        if (!spec) {
+          sendJson(res, 404, { err: `Figma file not found: ${fileKey}` });
+          return;
+        }
+        sendJson(res, 200, {
+          name: spec.name || fileKey,
+          document: spec.document,
+          components: spec.components || {},
+          componentSets: spec.componentSets || {},
+        });
+        return;
+      }
+
+      const figmaImagesMatch = pathname.match(/^\/figma\/v1\/images\/([^/]+)$/);
+      if (figmaImagesMatch && method === "GET") {
+        const fileKey = decodeURIComponent(figmaImagesMatch[1]);
+        const spec = figmaFiles.get(fileKey);
+        if (!spec) {
+          sendJson(res, 404, { err: `Figma file not found: ${fileKey}` });
+          return;
+        }
+        const rawIds = String(urlObj.searchParams.get("ids") || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const images = {};
+        for (const rawId of rawIds) {
+          const colonId = rawId.includes(":") ? rawId : rawId.replace(/-/g, ":");
+          const imgUrl = `${getBaseUrl()}/figma/img/${encodeURIComponent(fileKey)}/${encodeURIComponent(colonId)}.png`;
+          images[rawId] = imgUrl;
+          images[colonId] = imgUrl;
+        }
+        sendJson(res, 200, { err: null, images });
+        return;
+      }
+
+      const figmaImgMatch = pathname.match(/^\/figma\/img\/([^/]+)\/(.+)\.png$/);
+      if (figmaImgMatch && method === "GET") {
+        const fileKey = decodeURIComponent(figmaImgMatch[1]);
+        const nodeId = decodeURIComponent(figmaImgMatch[2]);
+        const spec = figmaFiles.get(fileKey);
+        if (!spec) {
+          sendJson(res, 404, { err: `Figma file not found: ${fileKey}` });
+          return;
+        }
+        const colonId = nodeId.includes(":") ? nodeId : nodeId.replace(/-/g, ":");
+        const dashId = colonId.replace(/:/g, "-");
+        const pngMap = spec.pngByNodeId || {};
+        const b64 = pngMap[nodeId] || pngMap[colonId] || pngMap[dashId] || pngMap["*"] || "";
+        const buf = b64
+          ? Buffer.from(b64, "base64")
+          : Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+              "base64"
+            );
+        res.writeHead(200, {
+          "Content-Type": "image/png",
+          "Content-Length": buf.length,
+        });
+        res.end(buf);
+        return;
+      }
+
       sendJson(res, 404, { message: `Route not found: ${method} ${pathname}` });
     } catch (err) {
       sendJson(res, 500, { message: err?.message || String(err) });
@@ -895,6 +1013,19 @@ export async function startMockEnterpriseServer({
     registerQaFile(owner, repo, filePath, content) {
       const cleanPath = String(filePath || "").replace(/^\/+/, "");
       qaFiles.set(`${owner}/${repo}/${cleanPath}`, String(content || ""));
+    },
+    registerFigmaFile(fileKey, spec) {
+      const key = String(fileKey || spec?.fileKey || "").trim();
+      if (!key) throw new Error("registerFigmaFile requires fileKey");
+      figmaFiles.set(key, {
+        fileKey: key,
+        name: spec?.name || key,
+        document: spec?.document || null,
+        nodes: spec?.nodes || {},
+        components: spec?.components || {},
+        componentSets: spec?.componentSets || {},
+        pngByNodeId: spec?.pngByNodeId || {},
+      });
     },
     registerRepo({ owner, repo, bareRepoPath, trialKey, ciHook = null, ciPolicy = null, initialThreads = [] }) {
       const st = getOrCreateRepoState(owner, repo);
