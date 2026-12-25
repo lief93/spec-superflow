@@ -4061,6 +4061,204 @@ test("20. Standard Dev-Loop PreToolUse Auto-Approval Matrix (Zero Injection Bypa
       assert.equal(cacheOut.cached, true);
       assert.equal(apiHits, 2, "figma_fetch.mjs cache-hit must make 0 network requests");
 
+      // 3b. Live `figma_fetch.mjs` auto-populates zero-coordinate/zero-dimension `file_frame_catalog` in `probe_summary.json` and preserves it across `--reapply-registry` & cache-hit with 0 extra network calls
+      let catalogHits = 0;
+      let nodeHits = 0;
+      const catalogSrv = http.createServer((req, res) => {
+        const u = new URL(req.url, "http://127.0.0.1");
+        if (u.pathname === "/v1/files/KeyCatalog/nodes") {
+          nodeHits++;
+          res.setHeader("Content-Type", "application/json");
+          res.end(
+            JSON.stringify({
+              nodes: {
+                "300:10": {
+                  document: {
+                    id: "300:10",
+                    name: "Loaded State Screen",
+                    type: "FRAME",
+                    absoluteBoundingBox: { x: 0, y: 0, width: 375, height: 812 },
+                    children: [
+                      {
+                        id: "300:11",
+                        name: "Internal Card Frame",
+                        type: "FRAME",
+                        absoluteBoundingBox: { x: 16, y: 100, width: 343, height: 120 },
+                        children: [{ id: "300:12", name: "Title", type: "TEXT", characters: "Summary" }],
+                      },
+                    ],
+                  },
+                  components: {},
+                  componentSets: {},
+                },
+              },
+            })
+          );
+          return;
+        }
+        if (u.pathname === "/v1/files/KeyCatalog") {
+          catalogHits++;
+          res.setHeader("Content-Type", "application/json");
+          res.end(
+            JSON.stringify({
+              name: "Design File",
+              document: {
+                id: "0:0",
+                name: "Document",
+                type: "DOCUMENT",
+                children: [
+                  {
+                    id: "1:0",
+                    name: "Other Page",
+                    type: "CANVAS",
+                    children: [
+                      {
+                        id: "1:10",
+                        name: "Unrelated Frame",
+                        type: "FRAME",
+                        absoluteBoundingBox: { x: 0, y: 0, width: 375, height: 812 },
+                        children: [{ id: "1:11", name: "Nested Internal Frame", type: "FRAME" }],
+                      },
+                    ],
+                  },
+                  {
+                    id: "2:0",
+                    name: "Main Flow",
+                    type: "CANVAS",
+                    children: [
+                      {
+                        id: "300:10",
+                        name: "Loaded State Screen",
+                        type: "FRAME",
+                        absoluteBoundingBox: { x: 0, y: 0, width: 375, height: 812 },
+                        children: [{ id: "300:11", name: "Internal Card Frame", type: "FRAME" }],
+                      },
+                      {
+                        id: "300:20",
+                        name: "Edge cases",
+                        type: "SECTION",
+                        absoluteBoundingBox: { x: 400, y: 0, width: 800, height: 900 },
+                        children: [
+                          {
+                            id: "300:21",
+                            name: "Empty State Screen",
+                            type: "FRAME",
+                            absoluteBoundingBox: { x: 420, y: 20, width: 375, height: 812 },
+                            children: [{ id: "300:22", name: "Empty Body Frame", type: "FRAME" }],
+                          },
+                          {
+                            id: "300:23",
+                            name: "Error State Screen",
+                            type: "FRAME",
+                            absoluteBoundingBox: { x: 820, y: 20, width: 375, height: 812 },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            })
+          );
+          return;
+        }
+        if (u.pathname === "/v1/images/KeyCatalog") {
+          res.setHeader("Content-Type", "application/json");
+          res.end(
+            JSON.stringify({
+              images: {
+                "300:10": `http://127.0.0.1:${catalogSrv.address().port}/img/gt.png`,
+              },
+            })
+          );
+          return;
+        }
+        if (u.pathname === "/img/gt.png") {
+          res.setHeader("Content-Type", "image/png");
+          res.end(Buffer.from("89504e470d0a1a0a", "hex"));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+      await new Promise((resolve) => catalogSrv.listen(0, "127.0.0.1", resolve));
+      try {
+        const liveCatalogOut = path.join(repo, ".audit", "MIP-6927", "figma-300-10");
+        const liveFetch = await new Promise((resolve) => {
+          const child = spawn(
+            process.execPath,
+            [".audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs", "KeyCatalog", "300-10", liveCatalogOut, "--repo", repo],
+            {
+              cwd: repo,
+              env: {
+                ...process.env,
+                AGENT_WORKFLOW_HOME: wfHome,
+                FIGMA_TOKEN: "figd_catalog_test",
+                FIGMA_API_BASE: `http://127.0.0.1:${catalogSrv.address().port}`,
+              },
+              stdio: ["ignore", "pipe", "pipe"],
+            }
+          );
+          let stdout = "";
+          let stderr = "";
+          child.stdout.on("data", (d) => (stdout += d.toString()));
+          child.stderr.on("data", (d) => (stderr += d.toString()));
+          child.on("close", (status) => resolve({ status, stdout, stderr }));
+        });
+        assert.equal(liveFetch.status, 0, liveFetch.stderr || liveFetch.stdout);
+        assert.equal(catalogHits, 1);
+        assert.equal(nodeHits, 1);
+
+        const probePath = path.join(liveCatalogOut, "probe_summary.json");
+        const probeRaw = fs.readFileSync(probePath, "utf8");
+        assert.doesNotMatch(probeRaw, /"(?:dimensions|box_dp|x|y|width|height)"\s*:/);
+        const probeJson = JSON.parse(probeRaw);
+        assert.ok(Array.isArray(probeJson.file_frame_catalog) && probeJson.file_frame_catalog.length === 2);
+        // Page containing currentNodeId ("Main Flow") MUST be sorted first
+        assert.equal(probeJson.file_frame_catalog[0].name, "Main Flow");
+        const loadedEntry = probeJson.file_frame_catalog[0].children.find((c) => c.nodeId === "300:10");
+        assert.equal(loadedEntry?.current, true);
+        assert.equal(loadedEntry?.urlNodeId, "300-10");
+        // Must NOT recurse into internal UI children of a screen FRAME
+        assert.equal("children" in loadedEntry, false);
+        const edgeSection = probeJson.file_frame_catalog[0].children.find((c) => c.name === "Edge cases" && c.type === "SECTION");
+        assert.ok(edgeSection);
+        assert.ok(edgeSection.children.some((c) => c.nodeId === "300:21" && c.name === "Empty State Screen" && !("children" in c)));
+        assert.ok(edgeSection.children.some((c) => c.nodeId === "300:23" && c.name === "Error State Screen"));
+
+        // `--reapply-registry` preserves `file_frame_catalog` with 0 extra network calls
+        const reapplyCat = spawnSync(
+          process.execPath,
+          [".audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs", "--reapply-registry", liveCatalogOut, "--repo", repo],
+          {
+            cwd: repo,
+            env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome, FIGMA_API_BASE: "http://127.0.0.1:1" },
+            encoding: "utf8",
+          }
+        );
+        assert.equal(reapplyCat.status, 0, reapplyCat.stderr);
+        const afterReapplyProbe = JSON.parse(fs.readFileSync(probePath, "utf8"));
+        assert.deepEqual(afterReapplyProbe.file_frame_catalog, probeJson.file_frame_catalog);
+
+        // Repeat cache-hit run preserves `file_frame_catalog` with 0 extra network calls
+        const repeatCat = spawnSync(
+          process.execPath,
+          [".audit/.runtime/skills/sf-figma/scripts/figma_fetch.mjs", "KeyCatalog", "300-10", liveCatalogOut, "--repo", repo],
+          {
+            cwd: repo,
+            env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome, FIGMA_API_BASE: "http://127.0.0.1:1" },
+            encoding: "utf8",
+          }
+        );
+        assert.equal(repeatCat.status, 0, repeatCat.stderr);
+        const afterRepeatProbe = JSON.parse(fs.readFileSync(probePath, "utf8"));
+        assert.deepEqual(afterRepeatProbe.file_frame_catalog, probeJson.file_frame_catalog);
+        assert.equal(catalogHits, 1);
+        assert.equal(nodeHits, 1);
+      } finally {
+        catalogSrv.close();
+      }
+
       // 4. Multi-Layer Copilot Attribution Defense (`git -C ... commit --trailer`, PostToolUse/commit-tree strip preserving dirty local files, & pushed-commit audit)
       const preGateTrailer = await evaluatePreCommitGates({
         repoDir: repo,

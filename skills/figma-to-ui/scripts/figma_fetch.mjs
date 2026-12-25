@@ -639,12 +639,88 @@ function findSiblingScreensUsingPattern(docRoot, { compId = "", namePattern = ""
   return matches;
 }
 
+function buildFileFrameCatalog(docRoot, currentNodeId = "", maxPerLevel = 80) {
+  if (!docRoot || typeof docRoot !== "object") return [];
+  const targetId = String(currentNodeId || "").trim();
+
+  function containsTarget(node, depth = 0) {
+    if (!node || node.visible === false || depth > 4) return false;
+    if (targetId && node.id === targetId) return true;
+    if (node.type === "FRAME" || node.type === "COMPONENT" || node.type === "COMPONENT_SET") return false;
+    for (const ch of node.children || []) {
+      if (containsTarget(ch, depth + 1)) return true;
+    }
+    return false;
+  }
+
+  function summarizeContainer(node, depth = 0) {
+    if (!node || node.visible === false || depth > 4) return null;
+    if (node.type === "FRAME" || node.type === "COMPONENT" || node.type === "COMPONENT_SET") {
+      return {
+        nodeId: node.id,
+        urlNodeId: String(node.id || "").replace(/:/g, "-"),
+        name: String(node.name || "").trim(),
+        type: node.type,
+        ...(targetId && node.id === targetId ? { current: true } : {}),
+      };
+    }
+    if (node.type !== "DOCUMENT" && node.type !== "CANVAS" && node.type !== "SECTION") {
+      return null;
+    }
+    const items = [];
+    for (const ch of node.children || []) {
+      if (items.length >= maxPerLevel) break;
+      const s = summarizeContainer(ch, depth + 1);
+      if (s) items.push(s);
+    }
+    if (items.length === 0) return null;
+    return {
+      nodeId: node.id,
+      urlNodeId: String(node.id || "").replace(/:/g, "-"),
+      name: String(node.name || "").trim(),
+      type: node.type,
+      children: items,
+    };
+  }
+
+  const rawPages = docRoot.type === "DOCUMENT" ? docRoot.children || [] : [docRoot];
+  const pages = [];
+  for (const page of rawPages) {
+    if (pages.length >= maxPerLevel) break;
+    const summary = summarizeContainer(page, 1);
+    if (summary) pages.push({ summary, hasCurrent: containsTarget(page, 1) });
+  }
+  pages.sort((a, b) => Number(b.hasCurrent) - Number(a.hasCurrent));
+  return pages.map((p) => p.summary);
+}
+
+function markCurrentInCatalog(catalog, currentNodeId) {
+  const targetId = String(currentNodeId || "").trim();
+  if (!Array.isArray(catalog)) return [];
+  const walk = (nodes) =>
+    nodes.map((n) => {
+      if (!n || typeof n !== "object") return n;
+      const copy = { ...n };
+      delete copy.current;
+      if (targetId && copy.nodeId === targetId) copy.current = true;
+      if (Array.isArray(copy.children)) copy.children = walk(copy.children);
+      return copy;
+    });
+  const marked = walk(catalog);
+  const hasCurrent = (n) => Boolean(n?.current || (Array.isArray(n?.children) && n.children.some(hasCurrent)));
+  marked.sort((a, b) => Number(hasCurrent(b)) - Number(hasCurrent(a)));
+  return marked;
+}
+
 /**
  * Builds a zero-coordinate, zero-style semantic summary (`probe_summary.json`)
  * for Step 1 (`sf-how`) codebase probing and Step 2 (`sf-design` / `architect`) domain modeling.
  * Preserves full semantic text & empty/hidden slot names while collapsing identical repeated rows via `repeat_count`.
  */
-function buildProbeSummary(root, { matchedComponents = [], figmaComponentCandidates = [], registryExists = false, registryPath = "" } = {}) {
+function buildProbeSummary(
+  root,
+  { matchedComponents = [], figmaComponentCandidates = [], registryExists = false, registryPath = "", fileFrameCatalog = null } = {}
+) {
   const GENERIC_WRAPPER_RE = /^(frame|group|auto\s*layout|container|wrapper|content|body|list|column|row|section)(\s+\d+)?$/i;
   const SYSTEM_CHROME_RE = /^(status\s*bar|home\s*indicator)$/i;
 
@@ -834,6 +910,7 @@ function buildProbeSummary(root, { matchedComponents = [], figmaComponentCandida
   return {
     screen_name: root.name,
     note: "Complete zero-coordinate semantic text & slot outline for Step 1/2 codebase probing & architecture (0 coordinates/styles). Read framelink.json, math_hints.json, and assets_manifest.json in Step 4 UI implementation.",
+    ...(Array.isArray(fileFrameCatalog) && fileFrameCatalog.length > 0 ? { file_frame_catalog: fileFrameCatalog } : {}),
     component_registry_exists: registryExists,
     ...(workspaceRegistryPath ? { workspace_registry_path: workspaceRegistryPath } : {}),
     component_registry_path: registryPath,
@@ -882,14 +959,36 @@ async function main() {
       mf.matched_components = matchedComponents;
       fs.writeFileSync(manifestPath, JSON.stringify(mf, null, 2));
     }
+    let existingCatalog = null;
+    const existingProbePath = path.join(outDir, "probe_summary.json");
+    if (fs.existsSync(existingProbePath)) {
+      try {
+        const prevProbe = JSON.parse(fs.readFileSync(existingProbePath, "utf8"));
+        if (Array.isArray(prevProbe?.file_frame_catalog) && prevProbe.file_frame_catalog.length > 0) {
+          existingCatalog = prevProbe.file_frame_catalog;
+        }
+      } catch {}
+    }
+    if (!existingCatalog && fileKey) {
+      const catalogCachePath = path.join(path.dirname(path.resolve(outDir)), `.figma_file_catalog_${fileKey}.json`);
+      if (fs.existsSync(catalogCachePath)) {
+        try {
+          const cached = JSON.parse(fs.readFileSync(catalogCachePath, "utf8"));
+          if (Array.isArray(cached) && cached.length > 0) {
+            existingCatalog = markCurrentInCatalog(cached, root?.id || nodeId);
+          }
+        } catch {}
+      }
+    }
     fs.writeFileSync(
-      path.join(outDir, "probe_summary.json"),
+      existingProbePath,
       JSON.stringify(
         buildProbeSummary(root, {
           matchedComponents,
           figmaComponentCandidates,
           registryExists,
           registryPath,
+          fileFrameCatalog: existingCatalog,
         }),
         null,
         2
@@ -1206,6 +1305,27 @@ async function main() {
     )
   );
 
+  let fileFrameCatalog = null;
+  const catalogCachePath = path.join(path.dirname(path.resolve(outDir)), `.figma_file_catalog_${fileKey}.json`);
+  if (fs.existsSync(catalogCachePath)) {
+    try {
+      const cached = JSON.parse(fs.readFileSync(catalogCachePath, "utf8"));
+      if (Array.isArray(cached) && cached.length > 0) {
+        fileFrameCatalog = markCurrentInCatalog(cached, nodeId);
+      }
+    } catch {}
+  } else {
+    try {
+      const fileCatalogJson = await figmaGet(`${FIGMA_API_BASE}/v1/files/${fileKey}?depth=4`);
+      if (fileCatalogJson?.document) {
+        fileFrameCatalog = buildFileFrameCatalog(fileCatalogJson.document, nodeId);
+        if (fileFrameCatalog.length > 0) {
+          fs.writeFileSync(catalogCachePath, JSON.stringify(fileFrameCatalog, null, 2));
+        }
+      }
+    } catch {}
+  }
+
   fs.writeFileSync(
     path.join(outDir, "probe_summary.json"),
     JSON.stringify(
@@ -1214,6 +1334,7 @@ async function main() {
         figmaComponentCandidates,
         registryExists,
         registryPath,
+        fileFrameCatalog,
       }),
       null,
       2

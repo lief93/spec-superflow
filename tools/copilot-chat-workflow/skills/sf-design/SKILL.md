@@ -12,7 +12,7 @@ Before writing code, trace every system the change touches, then **sketch two (o
   2. **`each task has one way to do it`** — align types and signatures directly with existing repository mechanisms rather than introducing a parallel path;
   3. **`callers need to know least`** — hide complexity inside a **deep module** behind a small interface at a clean seam, and **pick the base a future maintainer can extend most easily without breaking invariants** (when two feel tied, prefer the cleaner boundary or smaller API, per the `Laziness Protocol`; if a genuine architectural trade-off remains that design principles alone cannot settle, present the comparison and your `(Recommended)` pick to the user via `sf-clarify`).
 
-Redesign instead of patching if workarounds repeat. **Experience First:** when implementation convenience conflicts with user delight, choose delight—the user is whoever consumes the work (for a UI the end user, for a library or internal API the colleague who imports it, and the engineer who maintains the code next). For a large or contested design admitting multiple valid shapes, run parallel candidates per [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md).
+Redesign instead of patching if workarounds repeat. **Experience First:** When implementation convenience conflicts with user delight, choose delight. The user is whoever consumes the work. For a UI that is the end user. For a library or an internal API it is the colleague who imports it. The engineer who maintains the code next is a user too. Weigh their experience the same way, and explain impact from their perspective. For a large or contested design admitting multiple valid shapes, run parallel candidates per [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md).
 
 ## 1. Redesign from First Principles
 
@@ -30,7 +30,7 @@ Apply when refactoring, evaluating diff size, or tempted to add abstractions, la
 
 ## 3. Foundational Thinking & Model the Domain (Choose Before Writing Logic)
 
-Get the data shape right before writing logic. Define core types early, trace every access pattern, and DRY the structure, not every line. Before sharing state between actors, ask what happens if another actor modifies it concurrently; if the answer is not "nothing", isolate. Scaffold first (shared types, tests, gates) after removing in-scope dead code.
+Get the data shape right before writing logic. Define core types early, trace every access pattern, and DRY the structure, not every line. Before sharing state between actors, ask what happens if another actor modifies it concurrently; if the answer is not "nothing", isolate. **Separate Before Serializing Shared State:** When concurrent actors might write the same file, branch, key, or object, first ask whether they need one shared object or are publishing independent facts. Default to giving each actor its own file, key, branch, or state directory, and merge only where the state is read (apply the same isolation check before sharing one configuration, fixture, or state object across distinct variants or consumers). Scaffold first (shared types, tests, gates) after removing in-scope dead code.
 
 Encode the domain in a data structure instead of scattering it across conditionals—the right structure makes invalid states unrepresentable and deletes branches:
 - **A state machine over scattered booleans** — never track mutually exclusive phases with loose boolean flags that must stay in sync.
