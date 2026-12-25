@@ -6293,7 +6293,10 @@ test("30. Anti-Gaming Mechanism Locks: Component-only Figma waiver + aspect-rati
       assert.equal(aspectRun.status, 1);
       const aspectReport = JSON.parse(fs.readFileSync(path.join(figmaDir, "dual_gate_report.json"), "utf8"));
       assert.equal(aspectReport.counts.viewportAspect, 1);
-      assert.match(JSON.stringify(aspectReport.failures), /\[Viewport:AspectMismatch\]/);
+      const aspectFailJson = JSON.stringify(aspectReport.failures);
+      assert.match(aspectFailJson, /\[Viewport:AspectMismatch\]/);
+      assert.ok(aspectFailJson.includes(path.join(figmaDir, "rendered.png")));
+      assert.match(aspectFailJson, /Do NOT report BLOCKED/);
 
       const waiveAspect = spawnSync(
         process.execPath,
@@ -6367,6 +6370,77 @@ test("30. Anti-Gaming Mechanism Locks: Component-only Figma waiver + aspect-rati
       );
       assert.equal(waiveScreencap.status, 1);
       assert.match(waiveScreencap.stderr, /\[FIGMA_UNWAIVABLE_DEFECT\]/);
+
+      // Repository golden screenshot outside figmaDir MUST fail with [Snapshot:MustColocateWithGroundTruth] and be unwaivable
+      const projectGoldenPath = path.join(repo, "src/test/snapshots/images/project_golden.png");
+      fs.mkdirSync(path.dirname(projectGoldenPath), { recursive: true });
+      const projectGoldenImg = new Jimp({ width: 200, height: 400, color: 0xffffffff });
+      await projectGoldenImg.write(projectGoldenPath);
+      const colocationRun = spawnSync(
+        process.execPath,
+        [verifyDualGateScript, gtPath, projectGoldenPath, manifestPath, "--repo", repo],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(colocationRun.status, 1);
+      const colocationReport = JSON.parse(fs.readFileSync(path.join(figmaDir, "dual_gate_report.json"), "utf8"));
+      assert.equal(colocationReport.counts.snapshotSource, 1);
+      const colocationFailJson = JSON.stringify(colocationReport.failures);
+      assert.match(colocationFailJson, /\[Snapshot:MustColocateWithGroundTruth\]/);
+      assert.ok(colocationFailJson.includes(path.join(figmaDir, "rendered.png")));
+      assert.match(colocationFailJson, /Do NOT report BLOCKED/);
+      assert.match(colocationFailJson, /Density\.XHIGH/);
+      assert.match(colocationFailJson, /RenderingMode\.NORMAL/);
+
+      const waiveColocation = spawnSync(
+        process.execPath,
+        [
+          featureListScript,
+          "--mode=figma-review",
+          "--repo",
+          repo,
+          "--issue",
+          "LOCK-30",
+          "--figma-dir",
+          figmaDir,
+          "--verdict",
+          "PASS_WITH_NOTES",
+          "--summary",
+          "Attempting to waive out-of-directory repository golden snapshot",
+          "--base",
+          "main",
+        ],
+        { env: { ...process.env, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(waiveColocation.status, 1);
+      assert.match(waiveColocation.stderr, /\[FIGMA_UNWAIVABLE_DEFECT\]/);
+      fs.rmSync(path.join(repo, "src/test/snapshots"), { recursive: true, force: true });
+
+      // Wrong filename prefix inside .audit/.../figma-30-1/ MUST fail with [Snapshot:MustUseRenderedPrefix]
+      const wrongPrefixPath = path.join(figmaDir, "foo_snapshot.png");
+      await projectGoldenImg.write(wrongPrefixPath);
+      const wrongPrefixRun = spawnSync(
+        process.execPath,
+        [verifyDualGateScript, gtPath, wrongPrefixPath, manifestPath, "--repo", repo],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(wrongPrefixRun.status, 1);
+      const wrongPrefixReport = JSON.parse(fs.readFileSync(path.join(figmaDir, "dual_gate_report.json"), "utf8"));
+      assert.equal(wrongPrefixReport.counts.snapshotSource, 1);
+      const wrongPrefixFailJson = JSON.stringify(wrongPrefixReport.failures);
+      assert.match(wrongPrefixFailJson, /\[Snapshot:MustUseRenderedPrefix\]/);
+      assert.match(wrongPrefixFailJson, /Do NOT report BLOCKED/);
+
+      // Multi-state prefixed file inside .audit/.../figma-30-1/ (rendered_loaded.png) MUST be accepted
+      const multiStatePath = path.join(figmaDir, "rendered_loaded.png");
+      await projectGoldenImg.write(multiStatePath);
+      const multiStateRun = spawnSync(
+        process.execPath,
+        [verifyDualGateScript, gtPath, multiStatePath, manifestPath, "--repo", repo],
+        { env: { ...process.env, NODE_PATH: nodePathCandidate, AGENT_WORKFLOW_HOME: wfHome }, encoding: "utf8" }
+      );
+      assert.equal(multiStateRun.status, 0, multiStateRun.stderr || multiStateRun.stdout);
+      const multiStateReport = JSON.parse(fs.readFileSync(path.join(figmaDir, "dual_gate_report.json"), "utf8"));
+      assert.equal(multiStateReport.counts.snapshotSource, 0);
 
       fs.rmSync(figmaDir, { recursive: true, force: true });
     }

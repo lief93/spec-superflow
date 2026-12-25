@@ -371,17 +371,20 @@ export function runLegacyComposeSnapshot(opts) {
     return { ok: false, stage: "SNAPSHOT_PNG_NOT_FOUND", syncedKotlinFiles };
   }
   const renderedPng = path.join(snapImagesDir, snapFiles[0]);
-  if (opts.outPng) {
-    fs.mkdirSync(path.dirname(opts.outPng), { recursive: true });
-    fs.copyFileSync(renderedPng, opts.outPng);
+  const targetOutPng = opts.outPng || (opts.figmaDir ? path.join(opts.figmaDir, "rendered.png") : "");
+  if (targetOutPng) {
+    fs.mkdirSync(path.dirname(targetOutPng), { recursive: true });
+    fs.copyFileSync(renderedPng, targetOutPng);
   }
+  const finalRenderedPng = targetOutPng || renderedPng;
 
   // 5. Run Dual-Layer Orthogonal Pixel/SSIM Gate if `--figma-dir` has `ground_truth.png`
   if (groundTruthPng && fs.existsSync(groundTruthPng)) {
     const gateScript = resolveVerifyDualGateScript(gitTop);
     const nodePath = resolveNodePathForGate();
-    const gateArgs = [gateScript, groundTruthPng, opts.outPng || renderedPng];
+    const gateArgs = [gateScript, groundTruthPng, finalRenderedPng];
     if (manifestPath && fs.existsSync(manifestPath)) gateArgs.push(manifestPath);
+    if (gitTop) gateArgs.push("--repo", gitTop);
 
     const gateProc = spawnSync(process.execPath, gateArgs, {
       cwd: hostRoot,
@@ -398,7 +401,7 @@ export function runLegacyComposeSnapshot(opts) {
       stage: gateProc.status === 0 ? "DUAL_GATE_PASS" : "DUAL_GATE_FAIL",
       namespace,
       syncedKotlinFiles,
-      renderedPng: opts.outPng || renderedPng,
+      renderedPng: finalRenderedPng,
       groundTruthPng,
       dualGateDiagnostics: `${gateProc.stdout || ""}\n${gateProc.stderr || ""}`.trim(),
     };
@@ -409,7 +412,7 @@ export function runLegacyComposeSnapshot(opts) {
     stage: "SNAPSHOT_RENDERED",
     namespace,
     syncedKotlinFiles,
-    renderedPng: opts.outPng || renderedPng,
+    renderedPng: finalRenderedPng,
   };
 }
 

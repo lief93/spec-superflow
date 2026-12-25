@@ -994,13 +994,22 @@ async function main() {
   let failNonTextTiles = 0;
   const failures = [];
 
+  const figmaDir = path.dirname(path.resolve(figmaPath));
+  const resolvedRenderedPath = path.resolve(renderedPath);
+  const expectedRenderedPath = path.join(figmaDir, "rendered.png");
+  const expectedStatePath = path.join(figmaDir, "rendered_<state>.png");
+  const pxW2x = Math.round(vpW * 2);
+  const pxH2x = Math.round(vpH * 2);
+  const remediationHint = `Do NOT report BLOCKED and do NOT alter the repository's committed snapshot tests/goldens: render a dedicated full-height [${vpW}, ${vpH}]dp (@2x: ${pxW2x}x${pxH2x}px) stateless component snapshot writing PNG bytes directly to '${expectedRenderedPath}' (or '${expectedStatePath}' for multi-state captures, using the 'rendered' prefix inside '${figmaDir}/'; e.g., Paparazzi with DeviceConfig.PIXEL_5.copy(screenWidth = ${pxW2x}, screenHeight = ${pxH2x}, density = Density.XHIGH, softButtons = false), renderingMode = SessionParams.RenderingMode.NORMAL, showSystemUi = false, and custom snapshotHandler calling ImageIO.write(image, "PNG", File("${expectedRenderedPath}")) via testDebugUnitTest; Roborazzi @Config(qualifiers = "w${vpW}dp-h${vpH}dp-xhdpi") + captureRoboImage("${expectedRenderedPath}"); iOS UIGraphicsImageRenderer(size: CGSize(width: ${vpW}, height: ${vpH})) writing to "${expectedRenderedPath}"; HarmonyOS .width(${vpW}).height(${vpH}) + ImagePacker writing to "${expectedRenderedPath}"), move/archive that temporary capture test file into '${figmaDir}/' after the snapshot PNG is written so git status is clean, and re-run verify_dual_gate.mjs with that 'rendered*.png' file inside '${figmaDir}/'.`;
+
   const LIVE_SCREENCAP_RE =
     /(?:^|[\\/._-])(?:screencap|snapshot_display|simctl[_-]?screenshot|emulator[_-]?screen(?:shot)?|device[_-]?screen(?:shot)?)(?:[\\/._-]|$)|(?:^|[\\/])sdcard(?:[\\/]|$)/i;
-  if (LIVE_SCREENCAP_RE.test(String(renderedPath || ""))) {
+  const isLiveScreencap = LIVE_SCREENCAP_RE.test(String(renderedPath || ""));
+  if (isLiveScreencap) {
     failSnapshotSource++;
     const baseName = path.basename(renderedPath);
     console.log(
-      `  [FAIL][SnapshotSource] Live device/emulator screen capture '${baseName}' is forbidden; render a stateless full-height [${vpW}, ${vpH}] component snapshot instead.`
+      `  [FAIL][SnapshotSource] Live device/emulator screen capture '${baseName}' is forbidden. ${remediationHint}`
     );
     failures.push({
       gate: "snapshot_source",
@@ -1010,8 +1019,43 @@ async function main() {
       px: 0,
       ssim: 0,
       diagnostics: [
-        `[Snapshot:LiveScreencapForbidden] Live device/emulator screen capture '${baseName}' cannot be used for Figma visual parity; render a deterministic stateless full-height [${vpW}, ${vpH}] component snapshot.`,
+        `[Snapshot:LiveScreencapForbidden] Live device/emulator screen capture '${baseName}' cannot be used for Figma visual parity. ${remediationHint}`,
       ],
+    });
+  }
+
+  const isColocated = path.dirname(resolvedRenderedPath) === figmaDir;
+  if (!isColocated) {
+    failSnapshotSource++;
+    const baseName = path.basename(renderedPath);
+    const colocationMsg = `[Snapshot:MustColocateWithGroundTruth] Rendered image '${renderedPath}' is outside the Figma audit directory '${figmaDir}' (never pass the repository's own committed regression/golden screenshots such as src/test/snapshots/, __Snapshots__/, or roborazzi/). ${remediationHint}`;
+    console.log(`  [FAIL][SnapshotSource] ${colocationMsg}`);
+    failures.push({
+      gate: "snapshot_source",
+      id: "snapshot_colocation",
+      label: baseName,
+      box_dp: [0, 0, vpW, vpH],
+      px: 0,
+      ssim: 0,
+      diagnostics: [colocationMsg],
+    });
+  } else if (
+    !isLiveScreencap &&
+    /(?:^|[\\/])\.audit(?:[\\/]|$)/.test(figmaDir) &&
+    !/^rendered(?:[._-].+)?\.png$/i.test(path.basename(resolvedRenderedPath))
+  ) {
+    failSnapshotSource++;
+    const baseName = path.basename(resolvedRenderedPath);
+    const prefixMsg = `[Snapshot:MustUseRenderedPrefix] Rendered image '${baseName}' inside '${figmaDir}' must use the 'rendered' filename prefix (e.g. 'rendered.png' or 'rendered_<state>.png', never 'ground_truth.png' or an arbitrary filename). ${remediationHint}`;
+    console.log(`  [FAIL][SnapshotSource] ${prefixMsg}`);
+    failures.push({
+      gate: "snapshot_source",
+      id: "snapshot_rendered_prefix",
+      label: baseName,
+      box_dp: [0, 0, vpW, vpH],
+      px: 0,
+      ssim: 0,
+      diagnostics: [prefixMsg],
     });
   }
 
@@ -1026,7 +1070,7 @@ async function main() {
     failViewportAspect++;
     const pct = (maxAspectDeltaRatio * 100).toFixed(1);
     console.log(
-      `  [FAIL][ViewportAspect] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (max 2.0%)`
+      `  [FAIL][ViewportAspect] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (max 2.0%). ${remediationHint}`
     );
     failures.push({
       gate: "viewport_aspect",
@@ -1036,7 +1080,7 @@ async function main() {
       px: 0,
       ssim: 0,
       diagnostics: [
-        `[Viewport:AspectMismatch] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (> 2.0% max; render a full-height [${vpW}, ${vpH}] stateless component snapshot instead of a single-screen or SHRINK-cropped capture)`,
+        `[Viewport:AspectMismatch] Figma (${fgOrig.bitmap.width}x${fgOrig.bitmap.height}) vs Rendered (${cpRaw.bitmap.width}x${cpRaw.bitmap.height}) aspect ratio differs by ${pct}% (> 2.0% max). ${remediationHint}`,
       ],
     });
   }

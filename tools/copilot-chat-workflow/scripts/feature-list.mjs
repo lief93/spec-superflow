@@ -772,7 +772,7 @@ function validateFigmaWaiverEligibility(report) {
     return {
       eligible: false,
       reason:
-        "[FIGMA_UNWAIVABLE_DEFECT] Live device/emulator screen capture is forbidden for Figma visual parity; render a deterministic full-height stateless component snapshot.",
+        "[FIGMA_UNWAIVABLE_DEFECT] Invalid snapshot source ([Snapshot:LiveScreencapForbidden], [Snapshot:MustColocateWithGroundTruth], or [Snapshot:MustUseRenderedPrefix]): live device/emulator screencaps, out-of-directory repository golden snapshots, and non-'rendered*.png' files are forbidden; write a dedicated full-height stateless component snapshot ('rendered.png' or 'rendered_<state>.png') directly inside the .audit/<issue>/figma-<nodeId>/ directory.",
     };
   }
   if (Number(counts.viewportAspect || 0) > 0 || failures.some((f) => f?.gate === "viewport_aspect")) {
