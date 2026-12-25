@@ -22,6 +22,8 @@ Apply when integrating a new requirement into an existing design. Don't bolt it 
 - **Propagate the change through every reference: types, docs, examples, rationale sections.**
 - Think about the whole redesign, then deliver it incrementally while leaving existing consumers no worse than base.
 
+This is the method for preserving option value when integrating changes into an existing design.
+
 ## 2. Laziness Protocol
 
 Apply when refactoring, evaluating diff size, or tempted to add abstractions, layers, or signal threading. Bias toward deletion and the smallest change that solves the problem:
@@ -37,7 +39,7 @@ Encode the domain in a data structure instead of scattering it across conditiona
 - **A table, registry, or discriminated union over branching** — when items or operations have distinct structural/behavioral variants, model each variant as its own union case carrying only its valid fields, and route via one thin dispatch table/match to cohesive per-variant units rather than multiplexing distinct shapes through `if/else` or `switch` cascades inside one monolithic function.
 - **A typed model, reducer, or access-matched collection** — replace loose optional bags of parameters or repeated tuple/map assumptions across files, reach for a reducer instead of ad hoc mutations, and use an index, queue, or normalized collection where the access pattern calls for it.
 
-Do not force indirection: keep boring code when the shape is single-variant, clear, local, and unlikely to grow. The sign you skipped domain modeling: a feature that grows an `if/else` chain by another branch, or adds a second boolean that must stay in sync with the first.
+Do not force indirection: **one adapter means a hypothetical seam; two adapters means a real one** (*don't introduce a seam unless something actually varies across it*—keep boring code when the shape is single-variant, clear, local, and unlikely to grow, but once a second variant or adapter exists, isolate at a real seam rather than bolting branches, hardcoded shortcuts, or extra parameters onto the first). **Stress-test candidate shapes with specific scenarios:** invent scenarios that probe unstated edge cases, repository cross-cutting contracts, and the next variant/consumer before locking the shape. The sign you skipped domain modeling: a feature that grows an `if/else` chain by another branch, or adds a second boolean that must stay in sync with the first.
 
 ## 4. Minimize Reader Load & Deep Modules
 
