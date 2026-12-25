@@ -380,9 +380,13 @@ export function gradeLayer3Transcript({ caseSpec, transcriptSummary }) {
   }
 
   // 3. Context-Window Guard & Subagent Isolation check
-  if (subagentsSpawned < 2) {
+  const minSubagents =
+    Number.isFinite(Number(caseSpec.minSubagentsSpawned)) && Number(caseSpec.minSubagentsSpawned) > 0
+      ? Number(caseSpec.minSubagentsSpawned)
+      : 2;
+  if (subagentsSpawned < minSubagents) {
     failures.push(
-      `[Subagent Isolation Skipped] Coordinator spawned only ${subagentsSpawned} subagent(s) (expected >= 2 fresh subagents for coding/testing/review separation).`
+      `[Subagent Isolation Skipped] Coordinator spawned only ${subagentsSpawned} subagent(s) (expected >= ${minSubagents} fresh subagents for coding/testing/review separation).`
     );
   }
   if (coordinatorPeakInputTokens > 95_000) {

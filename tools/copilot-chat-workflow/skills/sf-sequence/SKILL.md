@@ -11,6 +11,9 @@ In a sweep, migration, or multi-step feature, each unit is a bracket: known-good
 
 Deliver in the order that proves the work: write the failing test first, then the fix. Keep them in one green commit when splitting would leave a failing revision. Core types and scaffold before the feature. The subtraction before the reshape. The baseline before the treatment. Each commit lands on its own.
 
+- **Prefactoring & wide refactors (`Make the change easy, then make the easy change`):** Any prefactoring (behavior pins, shared-type/config scaffolding, or non-destructive shared-module extension) should be done first in its own green unit before feature logic builds on it. Wide refactors whose blast radius spans many call sites sequence as **expand-contract** (expand: add the new form beside the old so nothing breaks -> migrate call sites in green batches -> contract: delete the old form once no caller remains).
+- **Single-window sizing (`Each slice is sized to fit in a single fresh context window`):** Size phases and cap scope—limit files per phase, set turn budgets, and **account for mechanism costs** (compiles, snapshot rendering, iterative visual-diff loops, device runs) so no single delegated unit bundles multi-layer backend/state plumbing with a heavy visual-restoration or live-device E2E loop.
+
 ## Routine client probes
 
 For every client behavior change, including small fixes, the implementer tries to break each affected flow as part of its normal verification. No extra agents needed. Skip device work only for non-runtime changes that do not alter production runtime code or configuration (documentation, comments, or test-only edits).

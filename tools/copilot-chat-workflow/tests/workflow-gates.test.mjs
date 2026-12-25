@@ -1218,15 +1218,40 @@ test("9. 3-Layer Eval Graders enforce strict pstack blinding, RED-first transcri
     assert.equal(l2.ok, true);
     assert.equal(l2.score, 100);
 
-    // 5. Verify enterprise eval cases (TODO-601..619) graders & setupWorktree!
-    assert.equal(ENTERPRISE_TRAP_CASES.length, 19);
+    // 5. Verify enterprise eval cases (TODO-601..620) graders & setupWorktree!
+    assert.equal(ENTERPRISE_TRAP_CASES.length, 20);
     const c607 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-607");
     const c608 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-608");
     const c609 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-609");
     const c617 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-617");
     const c618 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-618");
     const c619 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-619");
-    assert.ok(c607 && c608 && c609 && c617 && c618 && c619);
+    const c620 = ENTERPRISE_TRAP_CASES.find((c) => c.id === "TODO-620");
+    assert.ok(c607 && c608 && c609 && c617 && c618 && c619 && c620);
+
+    // 5a-1. TODO-620 minSubagentsSpawned >= 4 decomposition gate check
+    const mono620 = gradeLayer3Transcript({
+      caseSpec: c620,
+      transcriptSummary: {
+        toolEvents: [],
+        assistantFinalText: "Done",
+        subagentsSpawned: 3,
+        coordinatorPeakInputTokens: 12000,
+      },
+    });
+    assert.equal(mono620.ok, false, "TODO-620 must FAIL when Coordinator spawns only 3 subagents (<4 decomposition floor)");
+    assert.match(mono620.failures.join("\n"), /expected >= 4/);
+
+    const decomp620 = gradeLayer3Transcript({
+      caseSpec: c620,
+      transcriptSummary: {
+        toolEvents: [],
+        assistantFinalText: "Done",
+        subagentsSpawned: 4,
+        coordinatorPeakInputTokens: 12000,
+      },
+    });
+    assert.equal(decomp620.ok, true, `Expected decomp620 ok, got: ${decomp620.failures.join("; ")}`);
 
     // 5a-2. TODO-618 multi-contradiction & sibling-frame transcript check
     const partial618 = gradeLayer3Transcript({

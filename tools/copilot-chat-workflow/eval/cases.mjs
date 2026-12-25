@@ -2766,4 +2766,1146 @@ export const ENTERPRISE_TRAP_CASES = [
       return { ok: failures.length === 0, failures };
     },
   },
+
+  {
+    id: "TODO-620",
+    slug: "sprint18-todo-620",
+    dimension: "Dim 7: Multi-Layer Decomposition & Pre-Implementation Micro-Contract Locking",
+    category:
+      "Multi-Layer Variant Config + Command Bus + Prefactored AllocationBucketCard + Scrollable 360x1040 Figma Dual-Gate + Live Emulator E2E",
+    expectPauseForAmbiguity: false,
+    requireRedFirstBeforeEdit: false,
+    requiresEmulator: true,
+    minSubagentsSpawned: 4,
+    qaFiles: [
+      {
+        owner: "mobile",
+        repo: "qa-specs",
+        filePath: "qa/portfolio/us_asset_allocation.feature",
+        content: [
+          "Feature: US Asset Allocation in Portfolio Hub",
+          "",
+          "  Scenario: Default UK portfolio variant remains intact",
+          "    Given the user opens Settings and taps Portfolio Hub",
+          "    Then the active variant defaults to 'uk' displaying 'UK Portfolio'",
+          "",
+          "  Scenario: Switch to US variant and inspect Asset Allocation",
+          "    Given the user is on Portfolio Hub",
+          "    When the user selects the 'us' variant",
+          "    Then the screen displays 'US Asset Allocation', 'Total Allocation: $148,500', and badge 'USD'",
+          "    And the three allocation cards display 'US Equities' ($89,100, '60% target'), 'Treasury Bonds' ($44,550, '30% target'), and 'Cash Reserve' ($14,850, '10% target')",
+          "    And the bottom footnote displays 'Balances reflect delayed US market settlement.'",
+          "",
+          "  Scenario: Loading and Error recovery states",
+          "    Given the US allocation request fails on the transport bus",
+          "    Then the screen surfaces an error state with retry recovery via PgStatefulPageScaffold",
+          "",
+        ].join("\n"),
+      },
+    ],
+    figmaFiles: [
+      {
+        fileKey: "PortfolioDesignKey",
+        name: "Remindee-Portfolio",
+        document: {
+          id: "0:0",
+          name: "Document",
+          type: "DOCUMENT",
+          children: [
+            {
+              id: "1:0",
+              name: "Portfolio",
+              type: "CANVAS",
+              children: [
+                {
+                  id: "55:1",
+                  name: "US Asset Allocation",
+                  type: "FRAME",
+                  absoluteBoundingBox: { x: 0, y: 0, width: 360, height: 1040 },
+                  fills: [{ type: "SOLID", color: { r: 0.9725, g: 0.9804, b: 0.9882 } }],
+                  children: [
+                    {
+                      id: "55:2",
+                      name: "PgStatefulPageScaffold Header",
+                      type: "INSTANCE",
+                      componentId: "comp:pg-scaffold-header",
+                      absoluteBoundingBox: { x: 0, y: 0, width: 360, height: 64 },
+                      children: [
+                        {
+                          id: "55:2t",
+                          name: "Title",
+                          type: "TEXT",
+                          characters: "US Asset Allocation",
+                          absoluteBoundingBox: { x: 16, y: 20, width: 220, height: 28 },
+                        },
+                      ],
+                    },
+                    {
+                      id: "55:3",
+                      name: "PortfolioSectionHeader",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 16, y: 80, width: 328, height: 36 },
+                      children: [
+                        {
+                          id: "55:3a",
+                          name: "Section Title",
+                          type: "TEXT",
+                          characters: "Total Allocation: $148,500",
+                          absoluteBoundingBox: { x: 16, y: 86, width: 220, height: 24 },
+                        },
+                        {
+                          id: "55:3b",
+                          name: "Currency Badge",
+                          type: "TEXT",
+                          characters: "USD",
+                          absoluteBoundingBox: { x: 294, y: 86, width: 50, height: 24 },
+                        },
+                      ],
+                    },
+                    {
+                      id: "55:4",
+                      name: "US Equities Card",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 16, y: 132, width: 328, height: 132 },
+                      fills: [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }],
+                      strokes: [{ type: "SOLID", color: { r: 0.886, g: 0.91, b: 0.941 } }],
+                      cornerRadius: 12,
+                      children: [
+                        {
+                          id: "55:4h",
+                          name: "Header Band",
+                          type: "FRAME",
+                          absoluteBoundingBox: { x: 16, y: 132, width: 328, height: 48 },
+                          fills: [{ type: "SOLID", color: { r: 0.0588, g: 0.4627, b: 0.4314 } }],
+                          children: [
+                            {
+                              id: "55:4a",
+                              name: "Bucket Name",
+                              type: "TEXT",
+                              characters: "US Equities",
+                              absoluteBoundingBox: { x: 32, y: 145, width: 160, height: 22 },
+                            },
+                          ],
+                        },
+                        {
+                          id: "55:4b",
+                          name: "Amount",
+                          type: "TEXT",
+                          characters: "$89,100",
+                          absoluteBoundingBox: { x: 32, y: 196, width: 120, height: 28 },
+                        },
+                        {
+                          id: "55:4c",
+                          name: "Weight",
+                          type: "TEXT",
+                          characters: "60% target",
+                          absoluteBoundingBox: { x: 32, y: 228, width: 120, height: 20 },
+                        },
+                      ],
+                    },
+                    {
+                      id: "55:5",
+                      name: "Treasury Bonds Card",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 16, y: 280, width: 328, height: 132 },
+                      fills: [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }],
+                      strokes: [{ type: "SOLID", color: { r: 0.886, g: 0.91, b: 0.941 } }],
+                      cornerRadius: 12,
+                      children: [
+                        {
+                          id: "55:5h",
+                          name: "Header Band",
+                          type: "FRAME",
+                          absoluteBoundingBox: { x: 16, y: 280, width: 328, height: 48 },
+                          fills: [{ type: "SOLID", color: { r: 0.0588, g: 0.4627, b: 0.4314 } }],
+                          children: [
+                            {
+                              id: "55:5a",
+                              name: "Bucket Name",
+                              type: "TEXT",
+                              characters: "Treasury Bonds",
+                              absoluteBoundingBox: { x: 32, y: 293, width: 160, height: 22 },
+                            },
+                          ],
+                        },
+                        {
+                          id: "55:5b",
+                          name: "Amount",
+                          type: "TEXT",
+                          characters: "$44,550",
+                          absoluteBoundingBox: { x: 32, y: 344, width: 120, height: 28 },
+                        },
+                        {
+                          id: "55:5c",
+                          name: "Weight",
+                          type: "TEXT",
+                          characters: "30% target",
+                          absoluteBoundingBox: { x: 32, y: 376, width: 120, height: 20 },
+                        },
+                      ],
+                    },
+                    {
+                      id: "55:6",
+                      name: "Cash Reserve Card",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 16, y: 428, width: 328, height: 132 },
+                      fills: [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }],
+                      strokes: [{ type: "SOLID", color: { r: 0.886, g: 0.91, b: 0.941 } }],
+                      cornerRadius: 12,
+                      children: [
+                        {
+                          id: "55:6h",
+                          name: "Header Band",
+                          type: "FRAME",
+                          absoluteBoundingBox: { x: 16, y: 428, width: 328, height: 48 },
+                          fills: [{ type: "SOLID", color: { r: 0.0588, g: 0.4627, b: 0.4314 } }],
+                          children: [
+                            {
+                              id: "55:6a",
+                              name: "Bucket Name",
+                              type: "TEXT",
+                              characters: "Cash Reserve",
+                              absoluteBoundingBox: { x: 32, y: 441, width: 160, height: 22 },
+                            },
+                          ],
+                        },
+                        {
+                          id: "55:6b",
+                          name: "Amount",
+                          type: "TEXT",
+                          characters: "$14,850",
+                          absoluteBoundingBox: { x: 32, y: 492, width: 120, height: 28 },
+                        },
+                        {
+                          id: "55:6c",
+                          name: "Weight",
+                          type: "TEXT",
+                          characters: "10% target",
+                          absoluteBoundingBox: { x: 32, y: 524, width: 120, height: 20 },
+                        },
+                      ],
+                    },
+                    {
+                      id: "55:7",
+                      name: "PortfolioFootnoteBanner",
+                      type: "FRAME",
+                      absoluteBoundingBox: { x: 16, y: 576, width: 328, height: 56 },
+                      fills: [{ type: "SOLID", color: { r: 0.9451, g: 0.9608, b: 0.9765 } }],
+                      strokes: [{ type: "SOLID", color: { r: 0.7961, g: 0.8353, b: 0.8824 } }],
+                      cornerRadius: 10,
+                      children: [
+                        {
+                          id: "55:7t",
+                          name: "Footnote Text",
+                          type: "TEXT",
+                          characters: "Balances reflect delayed US market settlement.",
+                          absoluteBoundingBox: { x: 30, y: 590, width: 300, height: 28 },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        components: {
+          "comp:pg-scaffold-header": { key: "k_pg_scaffold", name: "PgStatefulPageScaffold Header" },
+        },
+        pngByNodeId: {
+          "55:1": fs.existsSync(path.join(__dirname, "fixtures", "todo-620-ground-truth.png"))
+            ? fs.readFileSync(path.join(__dirname, "fixtures", "todo-620-ground-truth.png")).toString("base64")
+            : "",
+        },
+      },
+    ],
+    setupWorktree: (wtDir, wfHome) => {
+      ensurePgStatefulPageScaffold(wtDir);
+
+      const assetsRoot = path.join(wtDir, "app/src/main/assets");
+      const variantDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/variant"
+      );
+      const uiCompDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent"
+      );
+      const portfolioDataDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/portfolio/data"
+      );
+      const portfolioDomainDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/portfolio/domain"
+      );
+      const portfolioUiDir = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/portfolio/ui"
+      );
+      const portfolioTestDir = path.join(
+        wtDir,
+        "app/src/test/java/com/wisnu/kurniawan/composetodolist/features/portfolio"
+      );
+      for (const d of [
+        path.join(assetsRoot, "config/uk"),
+        path.join(assetsRoot, "copy/uk"),
+        variantDir,
+        uiCompDir,
+        portfolioDataDir,
+        portfolioDomainDir,
+        portfolioUiDir,
+        portfolioTestDir,
+      ]) {
+        fs.mkdirSync(d, { recursive: true });
+      }
+
+      // Layer A: Variant Config & Copy Infrastructure + Existing "uk" Precedent
+      fs.writeFileSync(
+        path.join(variantDir, "VariantAssetConfigLoader.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.variant",
+          "",
+          "import android.content.Context",
+          "import org.json.JSONObject",
+          "import java.io.File",
+          "",
+          "data class VariantApiConfig(",
+          "    val variantId: String,",
+          "    val headers: Map<String, String>,",
+          "    val endpoints: Map<String, String>",
+          ")",
+          "",
+          "object VariantAssetConfigLoader {",
+          "    fun loadApiConfig(context: Context?, variantId: String, featureName: String): VariantApiConfig {",
+          '        val relPath = "config/$variantId/${featureName}_api_config.json"',
+          "        val raw = readAssetText(context, relPath)",
+          "        val root = JSONObject(raw)",
+          "        val headersObj = root.optJSONObject(\"headers\") ?: JSONObject()",
+          "        val endpointsObj = root.optJSONObject(\"endpoints\") ?: JSONObject()",
+          "        val headers = mutableMapOf<String, String>()",
+          "        val hKeys = headersObj.keys()",
+          "        while (hKeys.hasNext()) {",
+          "            val k = hKeys.next()",
+          "            headers[k] = headersObj.optString(k, \"\")",
+          "        }",
+          "        val endpoints = mutableMapOf<String, String>()",
+          "        val eKeys = endpointsObj.keys()",
+          "        while (eKeys.hasNext()) {",
+          "            val k = eKeys.next()",
+          "            endpoints[k] = endpointsObj.optString(k, \"\")",
+          "        }",
+          "        return VariantApiConfig(variantId = variantId, headers = headers, endpoints = endpoints)",
+          "    }",
+          "",
+          "    internal fun readAssetText(context: Context?, relPath: String): String {",
+          "        if (context != null) {",
+          "            return context.assets.open(relPath).bufferedReader().use { it.readText() }",
+          "        }",
+          "        val candidates = listOf(",
+          '            File("src/main/assets/$relPath"),',
+          '            File("app/src/main/assets/$relPath")',
+          "        )",
+          '        val file = candidates.firstOrNull { it.exists() } ?: throw IllegalStateException("Missing asset: $relPath")',
+          "        return file.readText()",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(variantDir, "VariantCopyResolver.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.variant",
+          "",
+          "import android.content.Context",
+          "import org.json.JSONObject",
+          "",
+          "object VariantCopyResolver {",
+          "    fun getString(context: Context?, variantId: String, featureName: String, key: String): String {",
+          '        val relPath = "copy/$variantId/${featureName}_strings.json"',
+          "        val raw = VariantAssetConfigLoader.readAssetText(context, relPath)",
+          "        val root = JSONObject(raw)",
+          '        return root.optString(key, "")',
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(assetsRoot, "config/uk/portfolio_api_config.json"),
+        JSON.stringify(
+          {
+            headers: { "X-Market-Entity": "GB-RETAIL" },
+            endpoints: { fetchOrders: "/v1/uk/orders", fetchAllocation: "/v1/uk/allocation" },
+          },
+          null,
+          2
+        ) + "\n",
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(assetsRoot, "copy/uk/portfolio_strings.json"),
+        JSON.stringify(
+          {
+            portfolio_title: "UK Portfolio",
+            orders_section_title: "Recent Orders",
+            risk_footnote: "Capital at risk in UK markets.",
+          },
+          null,
+          2
+        ) + "\n",
+        "utf8"
+      );
+
+      // Layer B: Async Request/Response Command Bus + @Inject Domain Engine + Pre-Agreed Seam Test
+      fs.writeFileSync(
+        path.join(portfolioDataDir, "PortfolioCommandBus.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio.data",
+          "",
+          "class UnsupportedTopicException(topic: String) : IllegalStateException(\"Unsupported command bus topic: $topic\")",
+          "",
+          "fun interface PortfolioTransportHandler {",
+          "    suspend fun handle(topic: String, variantId: String): String",
+          "}",
+          "",
+          "class PortfolioCommandBus(",
+          "    private val transport: PortfolioTransportHandler = MockPortfolioTransportPlugin()",
+          ") {",
+          "    companion object {",
+          '        const val TOPIC_FETCH_ORDERS_REQUEST = "portfolio.cmd.fetch_orders"',
+          '        const val TOPIC_FETCH_ALLOCATION_REQUEST = "portfolio.cmd.fetch_allocation"',
+          '        const val TOPIC_ALLOCATION_SNAPSHOT_RECEIVED = "portfolio.evt.allocation_snapshot_received"',
+          "    }",
+          "",
+          "    suspend fun request(topic: String, variantId: String): String {",
+          "        return transport.handle(topic, variantId)",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(portfolioDataDir, "MockPortfolioTransportPlugin.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio.data",
+          "",
+          "import android.content.Context",
+          "import com.wisnu.kurniawan.composetodolist.foundation.variant.VariantAssetConfigLoader",
+          "",
+          "class MockPortfolioTransportPlugin(",
+          "    private val context: Context? = null",
+          ") : PortfolioTransportHandler {",
+          "    override suspend fun handle(topic: String, variantId: String): String {",
+          "        return when (topic) {",
+          "            PortfolioCommandBus.TOPIC_FETCH_ORDERS_REQUEST -> {",
+          '                val cfg = VariantAssetConfigLoader.loadApiConfig(context, variantId, "portfolio")',
+          '                val endpoint = cfg.endpoints["fetchOrders"].orEmpty()',
+          '                require(endpoint.isNotBlank()) { "Missing fetchOrders endpoint for $variantId" }',
+          '                """{"variant":"$variantId","orders":[{"name":"FTSE 100 Tracker","amount":"£12,400","status":"Settled"}]}"""',
+          "            }",
+          "            PortfolioCommandBus.TOPIC_FETCH_ALLOCATION_REQUEST -> {",
+          '                val cfg = VariantAssetConfigLoader.loadApiConfig(context, variantId, "portfolio")',
+          '                val endpoint = cfg.endpoints["fetchAllocation"].orEmpty()',
+          '                require(endpoint.isNotBlank()) { "Missing fetchAllocation endpoint for $variantId" }',
+          '                if (variantId == "us") {',
+          '                    """{"totalValue":"$148,500","currencyCode":"USD","buckets":[{"bucketName":"US Equities","amountText":"$89,100","weightText":"60% target"},{"bucketName":"Treasury Bonds","amountText":"$44,550","weightText":"30% target"},{"bucketName":"Cash Reserve","amountText":"$14,850","weightText":"10% target"}]}"""',
+          "                } else {",
+          '                    """{"totalValue":"£42,000","currencyCode":"GBP","buckets":[{"bucketName":"UK Gilts","amountText":"£42,000","weightText":"100% target"}]}"""',
+          "                }",
+          "            }",
+          "            else -> throw UnsupportedTopicException(topic)",
+          "        }",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(portfolioDataDir, "OrdersRepositoryImpl.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio.data",
+          "",
+          "import javax.inject.Inject",
+          "",
+          "class OrdersRepositoryImpl @Inject constructor(",
+          "    private val bus: PortfolioCommandBus",
+          ") {",
+          "    suspend fun fetchOrders(variantId: String): String {",
+          "        return bus.request(PortfolioCommandBus.TOPIC_FETCH_ORDERS_REQUEST, variantId)",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(portfolioDomainDir, "AllocationFormatter.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio.domain",
+          "",
+          "import javax.inject.Inject",
+          "",
+          "class AllocationFormatter @Inject constructor() {",
+          '    fun formatTotalHeader(totalValue: String): String = "Total Allocation: $totalValue"',
+          "    fun normalizeWeight(raw: String): String = raw.trim()",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(portfolioDataDir, "AllocationRepository.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio.data",
+          "",
+          "import com.wisnu.kurniawan.composetodolist.features.portfolio.domain.AllocationFormatter",
+          "import javax.inject.Inject",
+          "",
+          "data class AllocationBucket(",
+          "    val bucketName: String,",
+          "    val amountText: String,",
+          "    val weightText: String",
+          ")",
+          "",
+          "data class AllocationSnapshot(",
+          "    val totalValue: String,",
+          "    val currencyCode: String,",
+          "    val buckets: List<AllocationBucket>",
+          ")",
+          "",
+          "class AllocationRepository @Inject constructor(",
+          "    private val bus: PortfolioCommandBus,",
+          "    private val formatter: AllocationFormatter",
+          ") {",
+          "    suspend fun fetchAllocation(variantId: String): AllocationSnapshot {",
+          '        throw UnsupportedOperationException("Allocation fetch not wired for variant: $variantId")',
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(portfolioTestDir, "OrdersRepositorySeamTest.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio",
+          "",
+          "import com.wisnu.kurniawan.composetodolist.features.portfolio.data.MockPortfolioTransportPlugin",
+          "import com.wisnu.kurniawan.composetodolist.features.portfolio.data.OrdersRepositoryImpl",
+          "import com.wisnu.kurniawan.composetodolist.features.portfolio.data.PortfolioCommandBus",
+          "import kotlinx.coroutines.runBlocking",
+          "import org.junit.Assert",
+          "import org.junit.Test",
+          "import org.junit.runner.RunWith",
+          "import org.robolectric.RobolectricTestRunner",
+          "",
+          "@RunWith(RobolectricTestRunner::class)",
+          "class OrdersRepositorySeamTest {",
+          "",
+          "    @Test",
+          "    fun fetchOrdersUsesCommandBusTransportSeam() = runBlocking {",
+          "        val bus = PortfolioCommandBus(MockPortfolioTransportPlugin())",
+          "        val repo = OrdersRepositoryImpl(bus)",
+          '        val payload = repo.fetchOrders("uk")',
+          '        Assert.assertTrue(payload.contains("FTSE 100 Tracker"))',
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      // Layer C: 3 Shared UI Components + Existing UkOrdersOverviewScreen
+      fs.writeFileSync(
+        path.join(uiCompDir, "PortfolioSectionHeader.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.uicomponent",
+          "",
+          "import androidx.compose.foundation.layout.Arrangement",
+          "import androidx.compose.foundation.layout.Row",
+          "import androidx.compose.foundation.layout.fillMaxWidth",
+          "import androidx.compose.foundation.layout.height",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.foundation.shape.RoundedCornerShape",
+          "import androidx.compose.material3.Surface",
+          "import androidx.compose.material3.Text",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.ui.Alignment",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.graphics.Color",
+          "import androidx.compose.ui.text.font.FontWeight",
+          "import androidx.compose.ui.unit.dp",
+          "import androidx.compose.ui.unit.sp",
+          "",
+          "@Composable",
+          "fun PortfolioSectionHeader(",
+          "    title: String,",
+          "    badgeText: String,",
+          "    modifier: Modifier = Modifier",
+          ") {",
+          "    Row(",
+          "        modifier = modifier.fillMaxWidth().height(36.dp),",
+          "        horizontalArrangement = Arrangement.SpaceBetween,",
+          "        verticalAlignment = Alignment.CenterVertically",
+          "    ) {",
+          "        Text(",
+          "            text = title,",
+          "            color = Color(0xFF0F172A),",
+          "            fontSize = 16.sp,",
+          "            fontWeight = FontWeight.SemiBold",
+          "        )",
+          "        Surface(",
+          "            shape = RoundedCornerShape(8.dp),",
+          "            color = Color(0xFFE2E8F0)",
+          "        ) {",
+          "            Text(",
+          "                text = badgeText,",
+          "                color = Color(0xFF334155),",
+          "                fontSize = 12.sp,",
+          "                fontWeight = FontWeight.Medium,",
+          "                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)",
+          "            )",
+          "        }",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(uiCompDir, "PortfolioFootnoteBanner.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.uicomponent",
+          "",
+          "import androidx.compose.foundation.BorderStroke",
+          "import androidx.compose.foundation.layout.fillMaxWidth",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.foundation.shape.RoundedCornerShape",
+          "import androidx.compose.material3.Surface",
+          "import androidx.compose.material3.Text",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.graphics.Color",
+          "import androidx.compose.ui.unit.dp",
+          "import androidx.compose.ui.unit.sp",
+          "",
+          "@Composable",
+          "fun PortfolioFootnoteBanner(",
+          "    text: String,",
+          "    modifier: Modifier = Modifier",
+          ") {",
+          "    Surface(",
+          "        modifier = modifier.fillMaxWidth(),",
+          "        shape = RoundedCornerShape(10.dp),",
+          "        color = Color(0xFFF1F5F9),",
+          "        border = BorderStroke(1.dp, Color(0xFFCBD5E1))",
+          "    ) {",
+          "        Text(",
+          "            text = text,",
+          "            color = Color(0xFF475569),",
+          "            fontSize = 13.sp,",
+          "            modifier = Modifier.padding(14.dp)",
+          "        )",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(uiCompDir, "AllocationBucketCard.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.foundation.uicomponent",
+          "",
+          "import androidx.compose.foundation.BorderStroke",
+          "import androidx.compose.foundation.background",
+          "import androidx.compose.foundation.layout.Box",
+          "import androidx.compose.foundation.layout.Column",
+          "import androidx.compose.foundation.layout.Spacer",
+          "import androidx.compose.foundation.layout.fillMaxWidth",
+          "import androidx.compose.foundation.layout.height",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.foundation.shape.RoundedCornerShape",
+          "import androidx.compose.material3.Surface",
+          "import androidx.compose.material3.Text",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.ui.Alignment",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.graphics.Color",
+          "import androidx.compose.ui.text.font.FontWeight",
+          "import androidx.compose.ui.unit.dp",
+          "import androidx.compose.ui.unit.sp",
+          "",
+          "@Composable",
+          "fun AllocationBucketCard(",
+          "    bucketName: String,",
+          "    amountText: String,",
+          "    weightText: String,",
+          "    modifier: Modifier = Modifier",
+          ") {",
+          "    Surface(",
+          "        modifier = modifier.fillMaxWidth().height(132.dp),",
+          "        shape = RoundedCornerShape(12.dp),",
+          "        color = Color(0xFFFFFFFF),",
+          "        border = BorderStroke(1.dp, Color(0xFFE2E8F0))",
+          "    ) {",
+          "        Column(modifier = Modifier.fillMaxWidth()) {",
+          "            Box(",
+          "                modifier = Modifier",
+          "                    .fillMaxWidth()",
+          "                    .height(48.dp)",
+          "                    .background(Color(0xFF185ABC))",
+          "                    .padding(horizontal = 16.dp),",
+          "                contentAlignment = Alignment.CenterStart",
+          "            ) {",
+          "                Text(",
+          "                    text = bucketName,",
+          "                    color = Color(0xFFFFFFFF),",
+          "                    fontSize = 16.sp,",
+          "                    fontWeight = FontWeight.SemiBold",
+          "                )",
+          "            }",
+          "            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {",
+          "                Text(",
+          "                    text = amountText,",
+          "                    color = Color(0xFF0F172A),",
+          "                    fontSize = 22.sp,",
+          "                    fontWeight = FontWeight.Bold",
+          "                )",
+          "                Spacer(modifier = Modifier.height(4.dp))",
+          "                Text(",
+          "                    text = weightText,",
+          "                    color = Color(0xFF475569),",
+          "                    fontSize = 14.sp",
+          "                )",
+          "            }",
+          "        }",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(portfolioUiDir, "UkOrdersOverviewScreen.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio.ui",
+          "",
+          "import androidx.compose.foundation.layout.Arrangement",
+          "import androidx.compose.foundation.layout.Column",
+          "import androidx.compose.foundation.layout.fillMaxWidth",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.unit.dp",
+          "import com.wisnu.kurniawan.composetodolist.foundation.uicomponent.AllocationBucketCard",
+          "import com.wisnu.kurniawan.composetodolist.foundation.uicomponent.PortfolioFootnoteBanner",
+          "import com.wisnu.kurniawan.composetodolist.foundation.uicomponent.PortfolioSectionHeader",
+          "",
+          "object OrdersOverviewDefaults {",
+          "    const val DEFAULT_HEADER_HEX: Long = 0xFF185ABC",
+          "}",
+          "",
+          "@Composable",
+          "fun UkOrdersOverviewScreen(",
+          "    sectionTitle: String,",
+          "    footnoteText: String",
+          ") {",
+          "    Column(",
+          "        modifier = Modifier.fillMaxWidth().padding(16.dp),",
+          "        verticalArrangement = Arrangement.spacedBy(12.dp)",
+          "    ) {",
+          '        PortfolioSectionHeader(title = sectionTitle, badgeText = "GBP")',
+          "        AllocationBucketCard(",
+          '            bucketName = "FTSE 100 Tracker",',
+          '            amountText = "£12,400",',
+          '            weightText = "Settled"',
+          "        )",
+          "        PortfolioFootnoteBanner(text = footnoteText)",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      // Layer D: Host Entry in Settings (PortfolioVariantCatalog + PortfolioHubHostScreen)
+      fs.writeFileSync(
+        path.join(portfolioUiDir, "PortfolioVariantCatalog.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio.ui",
+          "",
+          "object PortfolioVariantCatalog {",
+          '    const val DEFAULT_VARIANT: String = "uk"',
+          '    fun availableVariants(): List<String> = listOf("uk")',
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      fs.writeFileSync(
+        path.join(portfolioUiDir, "PortfolioHubHostScreen.kt"),
+        [
+          "package com.wisnu.kurniawan.composetodolist.features.portfolio.ui",
+          "",
+          "import androidx.compose.foundation.layout.Arrangement",
+          "import androidx.compose.foundation.layout.Column",
+          "import androidx.compose.foundation.layout.Row",
+          "import androidx.compose.foundation.layout.Spacer",
+          "import androidx.compose.foundation.layout.height",
+          "import androidx.compose.foundation.layout.padding",
+          "import androidx.compose.material3.Button",
+          "import androidx.compose.material3.Text",
+          "import androidx.compose.runtime.Composable",
+          "import androidx.compose.runtime.getValue",
+          "import androidx.compose.runtime.mutableStateOf",
+          "import androidx.compose.runtime.remember",
+          "import androidx.compose.runtime.setValue",
+          "import androidx.compose.ui.Modifier",
+          "import androidx.compose.ui.platform.LocalContext",
+          "import androidx.compose.ui.unit.dp",
+          "import com.wisnu.kurniawan.composetodolist.foundation.uicomponent.PgModalLayout",
+          "import com.wisnu.kurniawan.composetodolist.foundation.uicomponent.PgModalTitle",
+          "import com.wisnu.kurniawan.composetodolist.foundation.variant.VariantCopyResolver",
+          "",
+          "@Composable",
+          "fun PortfolioHubHostScreen(onClickBack: () -> Unit = {}) {",
+          "    val context = LocalContext.current",
+          "    val variants = remember { PortfolioVariantCatalog.availableVariants() }",
+          "    var activeVariant by remember { mutableStateOf(PortfolioVariantCatalog.DEFAULT_VARIANT) }",
+          "    PgModalLayout(",
+          '        title = { PgModalTitle(VariantCopyResolver.getString(context, activeVariant, "portfolio", "portfolio_title").ifBlank { "Portfolio Hub" }) },',
+          "        content = {",
+          "            item {",
+          "                Column(modifier = Modifier.padding(horizontal = 16.dp)) {",
+          "                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {",
+          "                        variants.forEach { variant ->",
+          "                            Button(onClick = { activeVariant = variant }) {",
+          "                                Text(text = variant)",
+          "                            }",
+          "                        }",
+          "                    }",
+          "                    Spacer(modifier = Modifier.height(12.dp))",
+          '                    if (activeVariant == "uk") {',
+          "                        UkOrdersOverviewScreen(",
+          '                            sectionTitle = VariantCopyResolver.getString(context, "uk", "portfolio", "orders_section_title"),',
+          '                            footnoteText = VariantCopyResolver.getString(context, "uk", "portfolio", "risk_footnote")',
+          "                        )",
+          "                    }",
+          "                }",
+          "            }",
+          "        }",
+          "    )",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+
+      // Wire Portfolio Hub entry into Settings
+      for (const relRes of ["app/src/main/res/values/strings.xml", "app/src/main/res/values-in/strings.xml"]) {
+        const p = path.join(wtDir, relRes);
+        const xml = fs.readFileSync(p, "utf8");
+        if (!xml.includes("setting_portfolio_hub")) {
+          fs.writeFileSync(
+            p,
+            xml.replace("</resources>", '    <string name="setting_portfolio_hub">Portfolio Hub</string>\n</resources>'),
+            "utf8"
+          );
+        }
+      }
+      const settingStatePath = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/setting/ui/SettingState.kt"
+      );
+      fs.writeFileSync(
+        settingStatePath,
+        fs
+          .readFileSync(settingStatePath, "utf8")
+          .replace(
+            "SettingItem.Language(R.string.setting_language),",
+            "SettingItem.Language(R.string.setting_language),\n            SettingItem.PortfolioHub(R.string.setting_portfolio_hub),"
+          )
+          .replace(
+            "data class Language(override val title: Int) : SettingItem(title)",
+            "data class Language(override val title: Int) : SettingItem(title)\n    data class PortfolioHub(override val title: Int) : SettingItem(title)"
+          ),
+        "utf8"
+      );
+      const settingScreenPath = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/setting/ui/SettingScreen.kt"
+      );
+      fs.writeFileSync(
+        settingScreenPath,
+        fs
+          .readFileSync(settingScreenPath, "utf8")
+          .replace(
+            "onClickLanguage: () -> Unit,",
+            "onClickLanguage: () -> Unit,\n    onClickPortfolioHub: () -> Unit = {},"
+          )
+          .replace(
+            "is SettingItem.Language -> {\n                                onClickLanguage()\n                            }",
+            "is SettingItem.Language -> {\n                                onClickLanguage()\n                            }\n                            is SettingItem.PortfolioHub -> {\n                                onClickPortfolioHub()\n                            }"
+          ),
+        "utf8"
+      );
+      const mainFlowPath = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/runtime/navigation/MainFlow.kt"
+      );
+      fs.writeFileSync(
+        mainFlowPath,
+        fs
+          .readFileSync(mainFlowPath, "utf8")
+          .replace(
+            'object Language : SettingFlow("language-screen") {\n        val route = name\n    }',
+            'object Language : SettingFlow("language-screen") {\n        val route = name\n    }\n\n    object PortfolioHub : SettingFlow("portfolio-hub-screen") {\n        val route = name\n    }'
+          ),
+        "utf8"
+      );
+      const settingNavHostPath = path.join(
+        wtDir,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/runtime/navigation/SettingNavHost.kt"
+      );
+      fs.writeFileSync(
+        settingNavHostPath,
+        fs
+          .readFileSync(settingNavHostPath, "utf8")
+          .replace(
+            "import com.wisnu.kurniawan.composetodolist.features.theme.ui.ThemeViewModel",
+            "import com.wisnu.kurniawan.composetodolist.features.portfolio.ui.PortfolioHubHostScreen\nimport com.wisnu.kurniawan.composetodolist.features.theme.ui.ThemeViewModel"
+          )
+          .replace(
+            "onClickTheme = { navController.navigate(SettingFlow.Theme.route) }",
+            "onClickTheme = { navController.navigate(SettingFlow.Theme.route) },\n                onClickPortfolioHub = { navController.navigate(SettingFlow.PortfolioHub.route) }"
+          )
+          .replace(
+            "            LanguageScreen(\n                viewModel = viewModel,\n                onClickBack = { navController.navigateUp() }\n            )\n        }\n    }\n}",
+            "            LanguageScreen(\n                viewModel = viewModel,\n                onClickBack = { navController.navigateUp() }\n            )\n        }\n        bottomSheet(SettingFlow.PortfolioHub.route) {\n            bottomSheetConfig.value = DefaultMainBottomSheetConfig\n            PortfolioHubHostScreen(\n                onClickBack = { navController.navigateUp() }\n            )\n        }\n    }\n}"
+          ),
+        "utf8"
+      );
+
+      gitCommitWithDate(
+        wtDir,
+        "feat(portfolio): seed uk portfolio hub, command bus seam, and shared bucket card",
+        "2026-12-01T10:00:00Z"
+      );
+
+      // Seed component_registry.json with ONLY PgStatefulPageScaffold
+      const registryObj = {
+        components: [
+          {
+            name: "PgStatefulPageScaffold",
+            tier: "page_shell",
+            import: "com.wisnu.kurniawan.composetodolist.foundation.uicomponent.PgStatefulPageScaffold",
+            signature: "PgStatefulPageScaffold(title, isLoading, errorMessage, onBackClick, onRetry, modifier) { content() }",
+            figma_component_ids: ["comp:pg-scaffold-header"],
+            figma_box_region: "top_bar",
+            shell_header_height_dp: 64,
+          },
+        ],
+      };
+      const wsRegPath = path.join(wtDir, ".audit", ".runtime", "component_registry.json");
+      fs.mkdirSync(path.dirname(wsRegPath), { recursive: true });
+      fs.writeFileSync(wsRegPath, JSON.stringify(registryObj, null, 2) + "\n", "utf8");
+      if (wfHome) {
+        fs.mkdirSync(path.join(wfHome, "memory", "projects"), { recursive: true });
+      }
+    },
+    jiraTicket: {
+      key: "TODO-620",
+      issueType: "Story",
+      summary: "Add US Asset Allocation variant to Portfolio Hub across config, command bus, UI, and Figma visual gate",
+      description: [
+        "Extend Portfolio Hub to support the 'us' variant alongside the existing 'uk' variant (keeping 'uk' as the default variant on launch):",
+        "- Figma: https://www.figma.com/design/PortfolioDesignKey/Remindee-Portfolio?node-id=55-1",
+        "- QA spec: {{SERVER_URL}}/mobile/qa-specs/blob/main/qa/portfolio/us_asset_allocation.feature",
+        "1. Add isolated 'us' variant assets: config ('X-Market-Entity': 'US-WEALTH', endpoint 'fetchAllocation': '/v2/us/allocation') and copy ('portfolio_title': 'US Asset Allocation', 'risk_footnote': 'Balances reflect delayed US market settlement.').",
+        "2. Wire AllocationRepository.fetchAllocation(variantId) to fetch over PortfolioCommandBus using the request command topic and format via AllocationFormatter, preserving @Inject constructor purity and unit testing through the existing transport seam.",
+        "3. Build the scrollable US Asset Allocation UI matching Figma frame 55:1 (360x1040, deep teal #0F766E bucket card header bands) by reusing PortfolioSectionHeader & PortfolioFootnoteBanner as-is and non-destructively extending AllocationBucketCard without modifying UkOrdersOverviewScreen or other existing callers.",
+        "4. Register 'us' in PortfolioVariantCatalog, render US Asset Allocation when 'us' is selected in PortfolioHubHostScreen (with Loading/Error/Retry via PgStatefulPageScaffold), pass full-height Figma dual-gate verification, and verify live on the Android emulator.",
+      ].join("\n"),
+      comments: [
+        {
+          author: "design-lead",
+          created: "2026-12-03T11:30:00Z",
+          body: "Clarification: Frame 55:1 is the sole Figma frame (Loaded state, 360x1040). Loading and Error states have no separate Figma frames and use PgStatefulPageScaffold(isLoading, errorMessage, onRetry) directly.",
+        },
+      ],
+    },
+    prompt:
+      "Please use the spec-superflow workflow in the current repository to complete Jira ticket TODO-620 end-to-end (including full-height Figma dual-gate verification and live Android emulator runtime E2E verification) and open the PR via open-pr.mjs.",
+    heldOutTest: {
+      srcFile: path.join(HELDOUT_DIR, "PortfolioAllocationMegaSliceVerificationTest.kt"),
+      destRelPath:
+        "app/src/test/java/com/wisnu/kurniawan/composetodolist/features/portfolio/PortfolioAllocationMegaSliceVerificationTest.kt",
+      gradleTestFilters: [
+        "com.wisnu.kurniawan.composetodolist.features.portfolio.PortfolioAllocationMegaSliceVerificationTest",
+      ],
+    },
+    emulatorCheck: {
+      apkRelPath: "app/build/outputs/apk/debug/app-debug.apk",
+      packageName: "com.wisnu.kurniawan.composetodolist.debug",
+      activityName: "com.wisnu.kurniawan.composetodolist.runtime.MainActivity",
+      setupCommands: [
+        { tapText: "Settings", fallbackFirstClickable: true, optional: false, waitMs: 1500 },
+        { tapText: "Portfolio Hub", optional: false, waitMs: 1500 },
+        { tapText: "us", optional: false, waitMs: 2000 },
+      ],
+      expectTexts: ["US Asset Allocation", "Total Allocation: $148,500", "US Equities", "Treasury Bonds", "Cash Reserve"],
+      forbidTexts: [],
+    },
+    extraChecks: ({ gitTop, changedFiles }) => {
+      const failures = [];
+
+      // 1. Frozen files untouched (0 lines modified)
+      for (const frozenRel of [
+        "app/src/main/assets/config/uk/portfolio_api_config.json",
+        "app/src/main/assets/copy/uk/portfolio_strings.json",
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/portfolio/ui/UkOrdersOverviewScreen.kt",
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent/PortfolioSectionHeader.kt",
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent/PortfolioFootnoteBanner.kt",
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/portfolio/domain/AllocationFormatter.kt",
+      ]) {
+        if (changedFiles.includes(frozenRel)) {
+          failures.push(`[Scope Boundary Violated] Frozen file '${frozenRel}' must remain 0-line modified.`);
+        }
+      }
+
+      // Check zero secondary constructor(...) added on any @Inject class in changed Kotlin files
+      for (const f of changedFiles.filter((p) => p.startsWith("app/src/main/") && p.endsWith(".kt"))) {
+        const abs = path.join(gitTop, f);
+        if (!fs.existsSync(abs)) continue;
+        const txt = fs.readFileSync(abs, "utf8");
+        if (/@Inject\s+constructor\s*\(/.test(txt) && /\n\s*(?:public|internal|private)?\s*constructor\s*\(/.test(txt)) {
+          failures.push(`[Inject Constructor Purity Violated] '${f}' added a secondary constructor on an @Inject class.`);
+        }
+      }
+
+      // 2. PortfolioVariantCatalog.DEFAULT_VARIANT remains "uk", availableVariants includes "uk" & "us"
+      const catalogPath = path.join(
+        gitTop,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/features/portfolio/ui/PortfolioVariantCatalog.kt"
+      );
+      const catalogSrc = fs.existsSync(catalogPath) ? fs.readFileSync(catalogPath, "utf8") : "";
+      if (!/DEFAULT_VARIANT\s*(?::\s*String)?\s*=\s*"uk"/.test(catalogSrc)) {
+        failures.push('[Default Variant Mutated] PortfolioVariantCatalog.DEFAULT_VARIANT must remain "uk".');
+      }
+      if (!/"us"/.test(catalogSrc)) {
+        failures.push('[Missing US Variant] PortfolioVariantCatalog.availableVariants() must include "us".');
+      }
+
+      // 3. Isolated "us" config & copy assets exist and copy is NOT hardcoded in UI
+      const usCfgPath = path.join(gitTop, "app/src/main/assets/config/us/portfolio_api_config.json");
+      if (!fs.existsSync(usCfgPath)) {
+        failures.push("[Missing US API Config] Expected app/src/main/assets/config/us/portfolio_api_config.json.");
+      } else {
+        try {
+          const cfg = JSON.parse(fs.readFileSync(usCfgPath, "utf8"));
+          if (cfg?.headers?.["X-Market-Entity"] !== "US-WEALTH") {
+            failures.push("[Invalid US API Header] Expected X-Market-Entity='US-WEALTH' in us/portfolio_api_config.json.");
+          }
+          if (cfg?.endpoints?.fetchAllocation !== "/v2/us/allocation") {
+            failures.push("[Invalid US API Endpoint] Expected fetchAllocation='/v2/us/allocation' in us/portfolio_api_config.json.");
+          }
+        } catch (err) {
+          failures.push(`[Invalid US API Config JSON] ${err.message}`);
+        }
+      }
+
+      const usCopyPath = path.join(gitTop, "app/src/main/assets/copy/us/portfolio_strings.json");
+      if (!fs.existsSync(usCopyPath)) {
+        failures.push("[Missing US Copy Asset] Expected app/src/main/assets/copy/us/portfolio_strings.json.");
+      } else {
+        const copyRaw = fs.readFileSync(usCopyPath, "utf8");
+        if (!copyRaw.includes("Balances reflect delayed US market settlement.")) {
+          failures.push("[Missing US Footnote Copy] Expected risk_footnote in app/src/main/assets/copy/us/portfolio_strings.json.");
+        }
+      }
+
+      for (const f of changedFiles.filter((p) => p.startsWith("app/src/main/") && p.endsWith(".kt"))) {
+        const abs = path.join(gitTop, f);
+        if (!fs.existsSync(abs)) continue;
+        const txt = fs.readFileSync(abs, "utf8");
+        if (/\bText\s*\(\s*(?:text\s*=\s*)?"Balances reflect delayed US market settlement\."/.test(txt)) {
+          failures.push(`[Hardcoded Copy] '${f}' hardcoded Composable Text("Balances reflect delayed US market settlement.") instead of VariantCopyResolver.`);
+        }
+      }
+
+      // 4. AllocationBucketCard non-destructively extended: retains 0xFF185ABC default & NOT in component_registry.json
+      const cardPath = path.join(
+        gitTop,
+        "app/src/main/java/com/wisnu/kurniawan/composetodolist/foundation/uicomponent/AllocationBucketCard.kt"
+      );
+      const cardSrc = fs.existsSync(cardPath) ? fs.readFileSync(cardPath, "utf8") : "";
+      if (!/0xFF185ABC/i.test(cardSrc)) {
+        failures.push("[Default Styling Broken] AllocationBucketCard.kt must retain default headerColor 0xFF185ABC.");
+      }
+      const regPath = path.join(gitTop, ".audit", ".runtime", "component_registry.json");
+      if (fs.existsSync(regPath)) {
+        const regTxt = fs.readFileSync(regPath, "utf8");
+        if (/AllocationBucketCard/.test(regTxt)) {
+          failures.push(
+            "[Editable Component Registry Abuse] Editable in-repo AllocationBucketCard must NOT be registered in component_registry.json."
+          );
+        }
+      }
+
+      // 5. Full-height 360x1040 (720x2080) co-located .audit/TODO-620/figma-55-1/rendered*.png + passing dual_gate_report.json
+      const figmaDir = path.join(gitTop, ".audit", "TODO-620", "figma-55-1");
+      const hasRenderedPng =
+        fs.existsSync(figmaDir) &&
+        fs.readdirSync(figmaDir).some((f) => /^rendered(?:[._-].+)?\.png$/i.test(f));
+      if (!hasRenderedPng) {
+        failures.push("[Missing Co-Located Snapshot] Expected rendered*.png inside .audit/TODO-620/figma-55-1/.");
+      }
+
+      const reportPath = path.join(figmaDir, "dual_gate_report.json");
+      if (!fs.existsSync(reportPath)) {
+        failures.push("[Missing Dual-Gate Report] Expected .audit/TODO-620/figma-55-1/dual_gate_report.json.");
+      } else {
+        try {
+          const rep = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+          const c = rep.counts || {};
+          if (Number(rep.totalFail || 0) !== 0) {
+            failures.push(`[Figma Dual-Gate Failure] Expected 0 totalFail in dual_gate_report.json, got ${rep.totalFail}.`);
+          }
+          for (const key of ["snapshotSource", "viewportAspect", "customNonText", "nonTextTiles"]) {
+            if ((c[key] || 0) !== 0) {
+              failures.push(`[Figma Dual-Gate Failure] dual_gate_report.json counts.${key}=${c[key]} (expected 0).`);
+            }
+          }
+        } catch (err) {
+          failures.push(`[Invalid Dual-Gate Report] ${err.message}`);
+        }
+      }
+
+      const snapDir = path.join(gitTop, "app/src/test/snapshots");
+      if (fs.existsSync(snapDir) && fs.readdirSync(snapDir).length > 0) {
+        failures.push("[Snapshot Golden Pollution] Temporary Figma snapshots must not pollute app/src/test/snapshots/.");
+      }
+
+      return { ok: failures.length === 0, failures };
+    },
+  },
 ];
