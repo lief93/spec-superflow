@@ -17,6 +17,8 @@ import {
   resolveFeatureListPaths,
   computeRepoDiffFingerprint,
   computeThreeDotPatchFingerprint,
+  computeProductionDiffFingerprint,
+  computeProductionThreeDotFingerprint,
 } from "./feature-list.mjs";
 
 const WALK_SKIP_DIRS = new Set([
@@ -94,6 +96,7 @@ function parseCliArgs(argv) {
     device: String(process.env.ANDROID_SERIAL || "").trim(),
     packageName: "",
     base: "",
+    noCache: false,
     expectTexts: [],
     forbidTexts: [],
     command: [],
@@ -116,6 +119,7 @@ function parseCliArgs(argv) {
     else if (a === "--device" && argv[i + 1]) args.device = argv[++i].trim();
     else if (a === "--package" && argv[i + 1]) args.packageName = argv[++i].trim();
     else if (a === "--base" && argv[i + 1]) args.base = argv[++i].trim();
+    else if (a === "--no-cache") args.noCache = true;
     else if (a === "--expect-text" && argv[i + 1] !== undefined) args.expectTexts.push(String(argv[++i]));
     else if (a === "--forbid-text" && argv[i + 1] !== undefined) args.forbidTexts.push(String(argv[++i]));
   }
@@ -151,19 +155,27 @@ function validateItemIndex(indexRaw, listPath) {
   return { ok: true, itemIndex };
 }
 
-function filterMatchingVerifiedItems(prevVerifiedItems, fps) {
+function matchesWorkingFingerprints(entry, fps, mode = "full") {
+  if (!entry || typeof entry !== "object") return false;
+  const workingFullSet = new Set([fps.diffFingerprint, fps.threeDotPatchFingerprint].filter(Boolean));
+  if (mode === "production") {
+    const workingProdSet = new Set(
+      [fps.productionDiffFingerprint, fps.productionThreeDotFingerprint].filter(Boolean)
+    );
+    const entryProdFps = [entry.productionDiffFingerprint, entry.productionThreeDotFingerprint].filter(Boolean);
+    if (entryProdFps.length > 0) {
+      return entryProdFps.some((fp) => workingProdSet.has(fp));
+    }
+  }
+  const entryFullFps = [entry.diffFingerprint, entry.threeDotPatchFingerprint].filter(Boolean);
+  return entryFullFps.some((fp) => workingFullSet.has(fp));
+}
+
+function filterMatchingVerifiedItems(prevVerifiedItems, fps, { mode = "full" } = {}) {
   const out = {};
   if (!prevVerifiedItems || typeof prevVerifiedItems !== "object") return out;
-  const curSet = new Set(Object.values(fps).filter(Boolean));
   for (const [k, entry] of Object.entries(prevVerifiedItems)) {
-    if (!entry || typeof entry !== "object") continue;
-    const entryFps = [
-      entry.diffFingerprint,
-      entry.threeDotPatchFingerprint,
-      entry.committedDiffFingerprint,
-      entry.committedThreeDotFingerprint,
-    ].filter(Boolean);
-    if (entryFps.some((fp) => curSet.has(fp))) {
+    if (matchesWorkingFingerprints(entry, fps, mode)) {
       out[k] = entry;
     }
   }
@@ -176,22 +188,19 @@ function computeAllFingerprints(gitTop, base = "") {
     threeDotPatchFingerprint: computeThreeDotPatchFingerprint(gitTop, base, { committedOnly: false }),
     committedDiffFingerprint: computeRepoDiffFingerprint(gitTop, base, { committedOnly: true }),
     committedThreeDotFingerprint: computeThreeDotPatchFingerprint(gitTop, base, { committedOnly: true }),
+    productionDiffFingerprint: computeProductionDiffFingerprint(gitTop, base, { committedOnly: false }),
+    productionThreeDotFingerprint: computeProductionThreeDotFingerprint(gitTop, base, { committedOnly: false }),
+    committedProductionDiffFingerprint: computeProductionDiffFingerprint(gitTop, base, { committedOnly: true }),
+    committedProductionThreeDotFingerprint: computeProductionThreeDotFingerprint(gitTop, base, { committedOnly: true }),
   };
 }
 
-function readPreviousMatchingEvidence(filePath, fps) {
+function readPreviousMatchingEvidence(filePath, fps, { mode = "full" } = {}) {
   if (!fs.existsSync(filePath)) return null;
   try {
     const prev = JSON.parse(fs.readFileSync(filePath, "utf8"));
     if (!prev || prev.ok !== true) return null;
-    const curSet = new Set(Object.values(fps).filter(Boolean));
-    const prevFps = [
-      prev.diffFingerprint,
-      prev.threeDotPatchFingerprint,
-      prev.committedDiffFingerprint,
-      prev.committedThreeDotFingerprint,
-    ].filter(Boolean);
-    if (prevFps.some((fp) => curSet.has(fp))) return prev;
+    if (matchesWorkingFingerprints(prev, fps, mode)) return prev;
   } catch {}
   return null;
 }
@@ -431,6 +440,37 @@ export function runVerifyGate(args) {
         error: "verify-gate --kind build-test requires a command after '--'.",
       };
     }
+    const evidencePath = path.join(paths.issueDir, "build_test_evidence.json");
+    const preFps = computeAllFingerprints(gitTop, args.base || "");
+    const prePrev = readPreviousMatchingEvidence(evidencePath, preFps, { mode: "full" });
+    if (!args.noCache && prePrev && Array.isArray(prePrev.commands) && prePrev.commands.includes(cmdString)) {
+      const commands = mergeUniqueStrings(prePrev.commands, [cmdString]);
+      const nowIso = new Date().toISOString();
+      const verifiedItems = filterMatchingVerifiedItems(prePrev.verifiedItems, preFps, { mode: "full" });
+      if (itemIndex !== null) {
+        verifiedItems[String(itemIndex)] = {
+          index: itemIndex,
+          command: cmdString,
+          reusedCachedRun: true,
+          ...preFps,
+          verifiedAt: nowIso,
+        };
+      }
+      const payload = {
+        schemaVersion: 1,
+        kind: "build-test",
+        ok: true,
+        reusedCachedRun: true,
+        commands,
+        verifiedItems,
+        ...preFps,
+        verifiedAt: nowIso,
+      };
+      fs.mkdirSync(paths.issueDir, { recursive: true });
+      fs.writeFileSync(evidencePath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+      return { ...payload, reusedCachedRun: true, evidencePath, exitCode: 0 };
+    }
+
     const res = runSubcommand(command, gitTop);
     if (res.error || res.status !== 0) {
       return {
@@ -446,15 +486,15 @@ export function runVerifyGate(args) {
     }
 
     const fps = computeAllFingerprints(gitTop, args.base || "");
-    const evidencePath = path.join(paths.issueDir, "build_test_evidence.json");
-    const prev = readPreviousMatchingEvidence(evidencePath, fps);
+    const prev = readPreviousMatchingEvidence(evidencePath, fps, { mode: "full" });
     const commands = mergeUniqueStrings(prev?.commands, [cmdString]);
     const nowIso = new Date().toISOString();
-    const verifiedItems = filterMatchingVerifiedItems(prev?.verifiedItems, fps);
+    const verifiedItems = filterMatchingVerifiedItems(prev?.verifiedItems, fps, { mode: "full" });
     if (itemIndex !== null) {
       verifiedItems[String(itemIndex)] = {
         index: itemIndex,
         command: cmdString,
+        reusedCachedRun: false,
         ...fps,
         verifiedAt: nowIso,
       };
@@ -463,6 +503,7 @@ export function runVerifyGate(args) {
       schemaVersion: 1,
       kind: "build-test",
       ok: true,
+      reusedCachedRun: false,
       commands,
       verifiedItems,
       ...fps,
@@ -470,7 +511,7 @@ export function runVerifyGate(args) {
     };
     fs.mkdirSync(paths.issueDir, { recursive: true });
     fs.writeFileSync(evidencePath, JSON.stringify(payload, null, 2) + "\n", "utf8");
-    return { ...payload, evidencePath, exitCode: 0 };
+    return { ...payload, reusedCachedRun: false, evidencePath, exitCode: 0 };
   }
 
   // --kind runtime-e2e
@@ -622,12 +663,12 @@ export function runVerifyGate(args) {
 
   const fps = computeAllFingerprints(gitTop, args.base || "");
   const evidencePath = path.join(paths.issueDir, "runtime_e2e_evidence.json");
-  const prev = readPreviousMatchingEvidence(evidencePath, fps);
+  const prev = readPreviousMatchingEvidence(evidencePath, fps, { mode: "production" });
   const commands = mergeUniqueStrings(prev?.commands, cmdString ? [cmdString] : []);
   const mergedExpect = mergeUniqueStrings(prev?.expectTexts, expectTexts);
   const mergedForbid = mergeUniqueStrings(prev?.forbidTexts, forbidTexts);
   const nowIso = new Date().toISOString();
-  const verifiedItems = filterMatchingVerifiedItems(prev?.verifiedItems, fps);
+  const verifiedItems = filterMatchingVerifiedItems(prev?.verifiedItems, fps, { mode: "production" });
   if (itemIndex !== null) {
     verifiedItems[String(itemIndex)] = {
       index: itemIndex,

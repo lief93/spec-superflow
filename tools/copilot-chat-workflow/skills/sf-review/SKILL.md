@@ -59,7 +59,7 @@ Because `sf-review` gates automated PR publication (`open-pr.mjs`), any repo-sta
 
 ### 4. Spawn both read-only sub-agents in parallel
 
-Coordinator only: launch **two parallel read-only sub-agents**. Pass **file pointers, not inlined context**—each reviewer's kickoff prompt MUST be a **closed 3-part pointer brief**:
+Coordinator only: launch **two parallel read-only sub-agents**. On initial review (or whenever any production file changed since the last review) both `Spec` and `Standards` run in parallel, whereas when `Spec` already stamped `PASS` and a post-review fix touched strictly test files (`productionDiffFingerprint` unchanged in `feature-list.mjs --mode=verify --require-review`), re-running `Standards` alone suffices. Pass **file pointers, not inlined context**—each reviewer's kickoff prompt MUST be a **closed 3-part pointer brief**:
 1. `Read .audit/.runtime/skills/sf-review/SKILL.md in full before anything else.`
 2. Assigned axis (`spec` or `standards`), pinned `<fixed-point>`, and the diff/commit commands (`git diff <fixed-point>...HEAD`, `git log <fixed-point>..HEAD --oneline`, plus `--committed-only` when applicable).
 3. File/command pointers only (`node .audit/.runtime/scripts/feature-list.mjs --mode=show --repo .` or raw spec path for `spec`; standards file paths for `standards`) — **never** inline implementation summaries, explanations of failures, or waiver rationalizations.

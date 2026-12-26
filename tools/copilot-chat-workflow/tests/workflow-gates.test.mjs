@@ -73,6 +73,10 @@ import {
   recordReviewVerdict,
   recordFigmaReviewVerdict,
   verifyFeatureList,
+  computeRepoDiffFingerprint,
+  computeThreeDotPatchFingerprint,
+  computeProductionDiffFingerprint,
+  computeProductionThreeDotFingerprint,
 } from "../scripts/feature-list.mjs";
 import { EnterpriseWorkflowPlugin } from "../plugins/opencode/enterprise-workflow.js";
 import {
@@ -6989,6 +6993,347 @@ exit 0
     ]) {
       assert.ok(figmaSkillMd.includes(token), `skills/figma-to-ui/SKILL.md missing '${token}'`);
     }
+  } finally {
+    if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
+    else process.env.AGENT_WORKFLOW_HOME = prevWf;
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(wfHome, { recursive: true, force: true });
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+  }
+});
+
+test("31. Differential Re-Verification & Touched-Path Build-Test Reuse: same-fingerprint build-test command deduplication, productionDiffFingerprint preservation on test-only edits, and full invalidation on production asset/code edits", () => {
+  const repo = makeTempGitRepo();
+  const wfHome = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-diff-reverify-"));
+  const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "ewf-diff-bin-"));
+  const prevWf = process.env.AGENT_WORKFLOW_HOME;
+  const verifyGateScript = path.join(WORKFLOW_ROOT, "scripts", "verify-gate.mjs");
+  const featureListScript = path.join(WORKFLOW_ROOT, "scripts", "feature-list.mjs");
+
+  try {
+    process.env.AGENT_WORKFLOW_HOME = wfHome;
+
+    // Base Android-like project on `main`
+    fs.mkdirSync(path.join(repo, "app/src/main/res/drawable"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "app/src/test"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "build.gradle.kts"), "plugins {}\n", "utf8");
+    fs.writeFileSync(
+      path.join(repo, "app/src/main/AndroidManifest.xml"),
+      '<manifest package="com.acme.diff" />\n',
+      "utf8"
+    );
+    fs.writeFileSync(path.join(repo, "app/src/main/Screen.kt"), "package com.acme.diff\nclass Screen { fun v() = 1 }\n", "utf8");
+    fs.writeFileSync(path.join(repo, "app/src/main/res/drawable/icon.png"), Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]));
+    fs.writeFileSync(path.join(repo, "app/src/test/ScreenTest.kt"), "package com.acme.diff\nclass ScreenTest { fun ok() = true }\n", "utf8");
+    commitWithDate(repo, "init base repo", "2026-12-20T00:00:00Z");
+
+    execSync("git checkout -b feat/diff-31", { cwd: repo, stdio: "ignore" });
+
+    // Feature branch production changes (code + drawable asset)
+    fs.writeFileSync(path.join(repo, "app/src/main/Screen.kt"), "package com.acme.diff\nclass Screen { fun v() = 2 }\n", "utf8");
+    fs.writeFileSync(path.join(repo, "app/src/main/res/drawable/icon.png"), Buffer.from([137, 80, 78, 71, 1, 2, 3, 5]));
+    fs.writeFileSync(
+      path.join(repo, "app/src/test/ScreenTest.kt"),
+      "package com.acme.diff\nclass ScreenTest { fun ok() = Screen().v() == 2 }\n",
+      "utf8"
+    );
+    commitWithDate(repo, "feat: update screen and icon", "2026-12-21T00:00:00Z");
+
+    const issueKey = "DIFF-31";
+    initFeatureList({
+      repo,
+      issueKey,
+      qaMissingConfirmed: false,
+      items: [
+        { category: "functional", source: "qa", description: "Render updated screen value", steps: ["Open screen -> shows v2"] },
+        { category: "ui", source: "ai-supplement", description: "Render updated icon asset", steps: ["Inspect icon -> updated asset"] },
+      ],
+    });
+
+    // Fake adb for deterministic runtime-e2e execution
+    const fakeAdbPath = path.join(fakeBinDir, "adb");
+    fs.writeFileSync(
+      fakeAdbPath,
+      `#!/bin/sh
+if [ "$1" = "devices" ]; then
+  echo "List of devices attached"
+  echo "emulator-5554\tdevice"
+  exit 0
+fi
+if [ "$1" = "logcat" ]; then
+  echo "12-21 01:00:00.000 I/ActivityTaskManager: Displayed com.acme.diff/.MainActivity"
+  exit 0
+fi
+if [ "$1" = "shell" ] && [ "$2" = "uiautomator" ]; then
+  echo "UI hierchary dumped to: /sdcard/sf_uidump.xml"
+  exit 0
+fi
+if [ "$1" = "shell" ] && [ "$2" = "cat" ]; then
+  echo '<hierarchy><node text="Screen v2" content-desc="Updated icon" /></hierarchy>'
+  exit 0
+fi
+exit 0
+`,
+      { mode: 0o755 }
+    );
+
+    const counterFile = path.join(fakeBinDir, "build-counter.txt");
+    const counterScript = path.join(fakeBinDir, "bump-counter.mjs");
+    fs.writeFileSync(
+      counterScript,
+      `import fs from "node:fs";
+const f = process.argv[2];
+const prev = fs.existsSync(f) ? Number(fs.readFileSync(f, "utf8").trim() || "0") : 0;
+fs.writeFileSync(f, String(prev + 1), "utf8");
+`,
+      "utf8"
+    );
+    const readCount = () => (fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, "utf8").trim() || "0") : 0);
+
+    const env = {
+      ...process.env,
+      AGENT_WORKFLOW_HOME: wfHome,
+      PATH: fakeBinDir + path.delimiter + process.env.PATH,
+    };
+
+    const runBuildTest = (idx) => {
+      const res = spawnSync(
+        process.execPath,
+        [
+          verifyGateScript,
+          "--kind",
+          "build-test",
+          "--repo",
+          repo,
+          "--issue",
+          issueKey,
+          "--base",
+          "main",
+          "--index",
+          String(idx),
+          "--",
+          process.execPath,
+          counterScript,
+          counterFile,
+        ],
+        { encoding: "utf8", env }
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      return JSON.parse(res.stdout);
+    };
+
+    // 1. Same-fingerprint build-test command deduplication across --index 1 and --index 2
+    const bt1 = runBuildTest(1);
+    assert.equal(readCount(), 1);
+    assert.equal(bt1.reusedCachedRun, false);
+
+    const bt2 = runBuildTest(2);
+    assert.equal(readCount(), 1, "Identical build-test command on same diff fingerprint must reuse cached run");
+    assert.equal(bt2.reusedCachedRun, true);
+
+    for (const idx of ["1", "2"]) {
+      const passRes = spawnSync(
+        process.execPath,
+        [featureListScript, "--mode=pass", "--repo", repo, "--issue", issueKey, "--base", "main", "--index", idx],
+        { encoding: "utf8", env }
+      );
+      assert.equal(passRes.status, 0, passRes.stderr || passRes.stdout);
+    }
+
+    // 2. Dirty uncommitted 1-line edit must NOT falsely match committedDiffFingerprint
+    fs.writeFileSync(
+      path.join(repo, "app/src/test/ScreenTest.kt"),
+      "package com.acme.diff\nclass ScreenTest { fun ok() = Screen().v() == 2 /* dirty */ }\n",
+      "utf8"
+    );
+    const btDirty = runBuildTest(1);
+    assert.equal(readCount(), 2, "Uncommitted working-tree edit must invalidate build-test cache and re-execute");
+    assert.equal(btDirty.reusedCachedRun, false);
+
+    // Restore clean committed state and re-establish fresh build-test for items #1 and #2
+    execSync("git checkout -- app/src/test/ScreenTest.kt", { cwd: repo, stdio: "ignore" });
+    runBuildTest(1);
+    runBuildTest(2);
+
+    // 3. Record green runtime_e2e_evidence.json (items #1 and #2), dual_gate_report.json + PASS_WITH_NOTES, Spec: PASS, Standards: FAIL
+    for (const idx of ["1", "2"]) {
+      const e2eRes = spawnSync(
+        process.execPath,
+        [
+          verifyGateScript,
+          "--kind",
+          "runtime-e2e",
+          "--repo",
+          repo,
+          "--issue",
+          issueKey,
+          "--base",
+          "main",
+          "--index",
+          idx,
+          "--expect-text",
+          "Screen v2",
+        ],
+        { encoding: "utf8", env }
+      );
+      assert.equal(e2eRes.status, 0, e2eRes.stderr || e2eRes.stdout);
+    }
+
+    const figmaDir = path.join(repo, ".audit", issueKey, "figma-31-1");
+    fs.mkdirSync(figmaDir, { recursive: true });
+    fs.writeFileSync(path.join(figmaDir, "ground_truth.png"), Buffer.from([137, 80, 78, 71, 0, 0, 0, 1]));
+    const reportPayload = {
+      schemaVersion: 1,
+      verdict: "FAIL",
+      totalFail: 1,
+      counts: {
+        snapshotSource: 0,
+        viewportAspect: 0,
+        customNonText: 0,
+        repoComponents: 1,
+        textContract: 0,
+        nonTextTiles: 0,
+      },
+      diffFingerprint: computeRepoDiffFingerprint(repo, "main", { committedOnly: false }),
+      threeDotPatchFingerprint: computeThreeDotPatchFingerprint(repo, "main", { committedOnly: false }),
+      committedDiffFingerprint: computeRepoDiffFingerprint(repo, "main", { committedOnly: true }),
+      committedThreeDotFingerprint: computeThreeDotPatchFingerprint(repo, "main", { committedOnly: true }),
+      productionDiffFingerprint: computeProductionDiffFingerprint(repo, "main", { committedOnly: false }),
+      productionThreeDotFingerprint: computeProductionThreeDotFingerprint(repo, "main", { committedOnly: false }),
+      committedProductionDiffFingerprint: computeProductionDiffFingerprint(repo, "main", { committedOnly: true }),
+      committedProductionThreeDotFingerprint: computeProductionThreeDotFingerprint(repo, "main", { committedOnly: true }),
+      failures: [
+        {
+          gate: "registered_component",
+          id: "c1",
+          label: "LockedButton",
+          px: 85,
+          ssim: 0.78,
+          diagnostics: ["Minor locked design-system glyph kerning delta"],
+        },
+      ],
+    };
+    fs.writeFileSync(path.join(figmaDir, "dual_gate_report.json"), JSON.stringify(reportPayload, null, 2) + "\n", "utf8");
+    const figmaSignoff = recordFigmaReviewVerdict({
+      repo,
+      issueKey,
+      figmaDir,
+      verdict: "PASS_WITH_NOTES",
+      summary: "Residual diff is strictly inside locked design-system button component",
+      base: "main",
+    });
+    assert.equal(figmaSignoff.ok, true);
+
+    recordReviewVerdict({
+      repo,
+      issueKey,
+      reviewer: "spec",
+      verdict: "PASS",
+      summary: "All screen and icon requirements verified against spec",
+      base: "main",
+    });
+    recordReviewVerdict({
+      repo,
+      issueKey,
+      reviewer: "standards",
+      verdict: "FAIL",
+      summary: "ScreenTest should use repository test helper naming",
+      base: "main",
+    });
+
+    // 4. Modify ONLY test files (tracked + new untracked) and commit
+    fs.writeFileSync(
+      path.join(repo, "app/src/test/ScreenTest.kt"),
+      "package com.acme.diff\nclass ScreenTest { fun verifiesScreenVersionTwo() = Screen().v() == 2 }\n",
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(repo, "app/src/test/NewHelperTest.kt"),
+      "package com.acme.diff\nclass NewHelperTest { fun helperWorks() = true }\n",
+      "utf8"
+    );
+    commitWithDate(repo, "test: align ScreenTest with repo conventions", "2026-12-22T00:00:00Z");
+
+    const afterTestEdit = verifyFeatureList({
+      repo,
+      issueKey,
+      requireReviewSignoff: true,
+      base: "main",
+      enforceCliGates: true,
+    });
+    assert.equal(afterTestEdit.ok, false);
+    const testEditViolations = afterTestEdit.violations.join("\n");
+    assert.match(testEditViolations, /\[BUILD_TEST_STALE_DIFF\]/);
+    assert.match(testEditViolations, /\[REVIEW_SIGNOFF_STALE_DIFF\]/);
+    assert.match(testEditViolations, /Standards-Reviewer/);
+    assert.match(testEditViolations, /Spec-Reviewer PASS remains fresh/);
+    assert.equal(testEditViolations.includes("[CLIENT_RUNTIME_E2E_STALE_DIFF]"), false);
+    assert.equal(testEditViolations.includes("[FIGMA_DUAL_GATE_STALE_DIFF]"), false);
+
+    // Re-run ONLY build-test (--index 1 & --index 2, spawning command once!) and Standards-Reviewer PASS
+    const countBeforeTestOnlyReverify = readCount();
+    const btRe1 = runBuildTest(1);
+    const btRe2 = runBuildTest(2);
+    assert.equal(readCount(), countBeforeTestOnlyReverify + 1, "Build-test should spawn only once across indices 1 and 2");
+    assert.equal(btRe1.reusedCachedRun, false);
+    assert.equal(btRe2.reusedCachedRun, true);
+
+    recordReviewVerdict({
+      repo,
+      issueKey,
+      reviewer: "standards",
+      verdict: "PASS",
+      summary: "ScreenTest and NewHelperTest follow repository sibling test conventions",
+      base: "main",
+    });
+
+    const afterTestOnlyReverify = verifyFeatureList({
+      repo,
+      issueKey,
+      requireReviewSignoff: true,
+      base: "main",
+      enforceCliGates: true,
+    });
+    assert.equal(
+      afterTestOnlyReverify.ok,
+      true,
+      `Expected ok: true after test-only differential re-verification, got: ${afterTestOnlyReverify.violations.join("; ")}`
+    );
+
+    // 5. Modify 1 byte of production drawable asset `icon.png` -> ALL 4 gates must invalidate immediately!
+    fs.writeFileSync(path.join(repo, "app/src/main/res/drawable/icon.png"), Buffer.from([137, 80, 78, 71, 1, 2, 3, 6]));
+    commitWithDate(repo, "chore: tweak production icon byte", "2026-12-23T00:00:00Z");
+
+    const afterAssetEdit = verifyFeatureList({
+      repo,
+      issueKey,
+      requireReviewSignoff: true,
+      base: "main",
+      enforceCliGates: true,
+    });
+    assert.equal(afterAssetEdit.ok, false);
+    const assetViolations = afterAssetEdit.violations.join("\n");
+    assert.match(assetViolations, /\[BUILD_TEST_STALE_DIFF\]/);
+    assert.match(assetViolations, /\[CLIENT_RUNTIME_E2E_STALE_DIFF\]/);
+    assert.match(assetViolations, /\[FIGMA_DUAL_GATE_STALE_DIFF\]/);
+    assert.match(assetViolations, /\[REVIEW_SIGNOFF_STALE_DIFF\].*Spec-Reviewer and Standards-Reviewer/);
+
+    // 6. Skill ordering & lockstep assertions
+    const superflowSkillMd = fs.readFileSync(path.join(WORKFLOW_ROOT, "skills/spec-superflow/SKILL.md"), "utf8");
+    const superflowAgentMd = fs.readFileSync(path.join(WORKFLOW_ROOT, "agents/spec-superflow.agent.md"), "utf8");
+    const step5Idx = superflowSkillMd.indexOf("### 5.");
+    assert.ok(step5Idx >= 0);
+    const noCommentsIdx = superflowSkillMd.indexOf("sf-no-comments", step5Idx);
+    const buildTestIdx = superflowSkillMd.indexOf("verify-gate.mjs --kind build-test", step5Idx);
+    assert.ok(noCommentsIdx > step5Idx, "sf-no-comments must appear in Step 5");
+    assert.ok(buildTestIdx > noCommentsIdx, "sf-no-comments must appear before verify-gate.mjs --kind build-test in Step 5");
+
+    const marker = "## Non-Negotiable Principles";
+    assert.equal(
+      superflowSkillMd.slice(superflowSkillMd.indexOf(marker)),
+      superflowAgentMd.slice(superflowAgentMd.indexOf(marker)),
+      "spec-superflow/SKILL.md and spec-superflow.agent.md must remain 100% byte-identical from ## Non-Negotiable Principles onward"
+    );
   } finally {
     if (prevWf === undefined) delete process.env.AGENT_WORKFLOW_HOME;
     else process.env.AGENT_WORKFLOW_HOME = prevWf;

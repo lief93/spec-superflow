@@ -23,7 +23,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { computeWorkspaceRunRoot, getRecordedBaseBranch } from "./jira-fetch.mjs";
 import { ensureWorkflowAuthorization } from "./auth-guard.mjs";
 import { isTestFile } from "./file-classify.mjs";
@@ -114,6 +114,113 @@ function computeDiffPayload(repoDir, base = "", { committedOnly = false } = {}) 
     } catch {}
   }
   return { baseSha, diffText, untrackedPayload };
+}
+
+const IGNORED_DIFF_DIR_RE =
+  /^(\.audit|\.agents|\.gradle|\.kotlin|\.idea|node_modules|build|dist|target|__pycache__)\/|\/build\//;
+const PURE_PROSE_EXT_RE = /\.(?:md|mdx|rst|adoc|drawio)$/i;
+const PURE_PROSE_BASENAME_RE = /(^|\/)(?:README|CHANGELOG|CONTRIBUTING|LICENSE|NOTICE)(?:\.[a-z0-9]+)?$/i;
+
+export function isProductionDiffFile(relPath) {
+  const norm = String(relPath || "").replace(/\\/g, "/").trim();
+  if (!norm) return false;
+  if (IGNORED_DIFF_DIR_RE.test(norm)) return false;
+  if (isTestFile(norm)) return false;
+  if (PURE_PROSE_EXT_RE.test(norm)) return false;
+  if (PURE_PROSE_BASENAME_RE.test(norm)) return false;
+  if (/^docs\//i.test(norm)) return false;
+  return true;
+}
+
+function computeProductionDiffPayload(repoDir, base = "", { committedOnly = false } = {}) {
+  const gitTop = getGitTop(repoDir);
+  const baseSha = resolveBaseSha(gitTop, base);
+  const diffRange = committedOnly ? `${baseSha}..HEAD` : baseSha;
+
+  let prodTracked = [];
+  const nameRes = spawnSync("git", ["diff", "--name-only", "-z", diffRange, "--"], {
+    cwd: gitTop,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (!nameRes.error && nameRes.status === 0 && typeof nameRes.stdout === "string") {
+    prodTracked = nameRes.stdout
+      .split("\0")
+      .filter((f) => isProductionDiffFile(f))
+      .sort();
+  }
+
+  let diffText = "";
+  if (prodTracked.length > 0) {
+    const CHUNK_SIZE = 200;
+    for (let i = 0; i < prodTracked.length; i += CHUNK_SIZE) {
+      const chunk = prodTracked.slice(i, i + CHUNK_SIZE);
+      const diffRes = spawnSync("git", ["diff", diffRange, "--", ...chunk], {
+        cwd: gitTop,
+        encoding: "utf8",
+        maxBuffer: 32 * 1024 * 1024,
+      });
+      if (!diffRes.error && diffRes.status === 0 && typeof diffRes.stdout === "string") {
+        diffText += diffRes.stdout;
+      }
+    }
+  }
+
+  let untrackedPayload = "";
+  if (!committedOnly) {
+    const lsRes = spawnSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
+      cwd: gitTop,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (!lsRes.error && lsRes.status === 0 && typeof lsRes.stdout === "string") {
+      const untracked = lsRes.stdout
+        .split("\0")
+        .filter((f) => isProductionDiffFile(f))
+        .sort();
+      for (const rel of untracked) {
+        const abs = path.join(gitTop, rel);
+        try {
+          if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+            const buf = fs.readFileSync(abs);
+            const h = crypto.createHash("sha256").update(buf).digest("hex");
+            untrackedPayload += `\nUNTRACKED:${rel}:${h}`;
+          }
+        } catch {}
+      }
+    }
+  }
+
+  return {
+    baseSha,
+    diffText,
+    untrackedPayload,
+    hasProductionDiff: prodTracked.length > 0 || Boolean(untrackedPayload),
+  };
+}
+
+/**
+ * Computes a SHA-256 fingerprint of production-only repository changes against `base`.
+ * Excludes test files and pure prose documentation so test-only edits preserve runtime/UI evidence
+ * while any 1-byte change to production code, drawables, resources, or configs invalidates it.
+ */
+export function computeProductionDiffFingerprint(repoDir, base = "", { committedOnly = false } = {}) {
+  const { baseSha, diffText, untrackedPayload } = computeProductionDiffPayload(repoDir, base, { committedOnly });
+  return crypto
+    .createHash("sha256")
+    .update(`PROD_BASE:${baseSha}\n${diffText}\n${untrackedPayload}`, "utf8")
+    .digest("hex");
+}
+
+/**
+ * Computes a base-SHA-independent SHA-256 fingerprint of the production-only net patch.
+ */
+export function computeProductionThreeDotFingerprint(repoDir, base = "", { committedOnly = false } = {}) {
+  const { diffText, untrackedPayload } = computeProductionDiffPayload(repoDir, base, { committedOnly });
+  return crypto
+    .createHash("sha256")
+    .update(`PROD_PATCH:\n${diffText}\n${untrackedPayload}`, "utf8")
+    .digest("hex");
 }
 
 /**
@@ -265,8 +372,8 @@ export function inspectChangedFilesAgainstBase(gitTop, base = "", { committedOnl
     } catch {}
   }
   const fileList = [...files].sort();
-  const hasCodeOrTestChanges = fileList.some((f) => !PURE_DOC_FILE_RE.test(f));
-  const hasProductionRuntimeChanges = fileList.some((f) => !PURE_DOC_FILE_RE.test(f) && !isTestFile(f));
+  const hasCodeOrTestChanges = fileList.some((f) => isProductionDiffFile(f) || !PURE_DOC_FILE_RE.test(f));
+  const hasProductionRuntimeChanges = fileList.some((f) => isProductionDiffFile(f));
   return { files: fileList, hasCodeOrTestChanges, hasProductionRuntimeChanges };
 }
 
@@ -290,6 +397,34 @@ function isRecordFingerprintsFresh(rec, validFingerprintsSet) {
     rec.committedThreeDotFingerprint,
   ].filter(Boolean);
   return recorded.some((fp) => validFingerprintsSet.has(fp));
+}
+
+export function isProductionEvidenceFresh(evidenceObj, validProdFpSet, validFullFpSet) {
+  if (!evidenceObj || evidenceObj.ok !== true) return false;
+  const recordedProd = [
+    evidenceObj.productionDiffFingerprint,
+    evidenceObj.productionThreeDotFingerprint,
+    evidenceObj.committedProductionDiffFingerprint,
+    evidenceObj.committedProductionThreeDotFingerprint,
+  ].filter(Boolean);
+  if (recordedProd.length > 0) {
+    return validProdFpSet instanceof Set && recordedProd.some((fp) => validProdFpSet.has(fp));
+  }
+  return isEvidenceFresh(evidenceObj, validFullFpSet);
+}
+
+function isProductionRecordFresh(rec, validProdFpSet, validFullFpSet) {
+  if (!rec || typeof rec !== "object") return false;
+  const recordedProd = [
+    rec.productionDiffFingerprint,
+    rec.productionThreeDotFingerprint,
+    rec.committedProductionDiffFingerprint,
+    rec.committedProductionThreeDotFingerprint,
+  ].filter(Boolean);
+  if (recordedProd.length > 0) {
+    return validProdFpSet instanceof Set && recordedProd.some((fp) => validProdFpSet.has(fp));
+  }
+  return isRecordFingerprintsFresh(rec, validFullFpSet);
 }
 
 function normalizeItemSource(rawSource, idx, { defaultSource } = {}) {
@@ -537,9 +672,15 @@ export function markFeaturePassed({
       computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false }),
       computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: false }),
     ]);
+    const validProdFpSet = new Set([
+      computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly: false }),
+      computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly: false }),
+    ]);
     if (allowDirty) {
       validFpSet.add(computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true }));
       validFpSet.add(computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true }));
+      validProdFpSet.add(computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly: true }));
+      validProdFpSet.add(computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly: true }));
     }
     let e2eEv = null;
     if (fs.existsSync(paths.runtimeE2eEvidencePath)) {
@@ -561,7 +702,7 @@ export function markFeaturePassed({
             "' before marking an 'ai-e2e' item passed."
         );
       }
-      if (!isEvidenceFresh(e2eEv, validFpSet)) {
+      if (!isProductionEvidenceFresh(e2eEv, validProdFpSet, validFpSet)) {
         throw new Error(
           "[CLIENT_RUNTIME_E2E_STALE_DIFF] Source files changed after runtime_e2e_evidence.json was recorded. Re-run 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo . --index " +
             k +
@@ -569,7 +710,7 @@ export function markFeaturePassed({
         );
       }
       const itemEv = e2eEv?.verifiedItems?.[kKey];
-      if (!itemEv || !isRecordFingerprintsFresh(itemEv, validFpSet)) {
+      if (!itemEv || !isProductionRecordFresh(itemEv, validProdFpSet, validFpSet)) {
         throw new Error(
           `[ITEM_E2E_EVIDENCE_MISSING] Item #${k} ("${item?.description || ""}") has no dedicated runtime-e2e proof in runtime_e2e_evidence.json (verifiedItems["${k}"]). Run 'verify-gate.mjs --kind runtime-e2e --repo . --index ${k} --expect-text ...' specifically for item #${k}.`
         );
@@ -577,8 +718,8 @@ export function markFeaturePassed({
     } else {
       const e2eItemOk =
         e2eEv?.ok === true &&
-        isEvidenceFresh(e2eEv, validFpSet) &&
-        isRecordFingerprintsFresh(e2eEv?.verifiedItems?.[kKey], validFpSet);
+        isProductionEvidenceFresh(e2eEv, validProdFpSet, validFpSet) &&
+        isProductionRecordFresh(e2eEv?.verifiedItems?.[kKey], validProdFpSet, validFpSet);
       const btItemOk =
         btEv?.ok === true &&
         isEvidenceFresh(btEv, validFpSet) &&
@@ -649,6 +790,11 @@ export function recordReviewVerdict({
   fs.mkdirSync(paths.issueDir, { recursive: true });
   const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly });
   const curThreeDotFingerprint = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly });
+  const curProdFingerprint = computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly });
+  const curProdThreeDotFingerprint = computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly });
+  const hasProdChanges = inspectChangedFilesAgainstBase(paths.gitTop, base, {
+    committedOnly: Boolean(committedOnly),
+  }).hasProductionRuntimeChanges;
 
   const normalizedFailed = failedIndices
     .map((x) => Number(x))
@@ -682,6 +828,8 @@ export function recordReviewVerdict({
   const roleRecord = {
     diffFingerprint: curFingerprint,
     threeDotPatchFingerprint: curThreeDotFingerprint,
+    productionDiffFingerprint: curProdFingerprint,
+    productionThreeDotFingerprint: curProdThreeDotFingerprint,
     verdict: normVerdict,
     failedIndices: role === "spec" ? normalizedFailed : [],
     revokedIndices: role === "spec" ? revokedIndices : [],
@@ -691,15 +839,27 @@ export function recordReviewVerdict({
   const rolePath = role === "spec" ? paths.specSignoffPath : paths.standardsSignoffPath;
   fs.writeFileSync(rolePath, JSON.stringify(roleRecord, null, 2) + "\n", "utf8");
 
-  const readRoleIfFresh = (p) => {
+  const readRoleIfFresh = (p, roleName) => {
     if (!fs.existsSync(p)) return null;
     try {
       const obj = JSON.parse(fs.readFileSync(p, "utf8"));
-      return obj &&
-        (obj.diffFingerprint === curFingerprint ||
-          (obj.threeDotPatchFingerprint && obj.threeDotPatchFingerprint === curThreeDotFingerprint))
-        ? obj
-        : null;
+      if (!obj) return null;
+      if (
+        obj.diffFingerprint === curFingerprint ||
+        (obj.threeDotPatchFingerprint && obj.threeDotPatchFingerprint === curThreeDotFingerprint)
+      ) {
+        return obj;
+      }
+      if (
+        roleName === "spec" &&
+        hasProdChanges === true &&
+        obj.verdict === "PASS" &&
+        ((obj.productionDiffFingerprint && obj.productionDiffFingerprint === curProdFingerprint) ||
+          (obj.productionThreeDotFingerprint && obj.productionThreeDotFingerprint === curProdThreeDotFingerprint))
+      ) {
+        return obj;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -707,8 +867,10 @@ export function recordReviewVerdict({
   const signoff = {
     diffFingerprint: curFingerprint,
     threeDotPatchFingerprint: curThreeDotFingerprint,
-    spec: readRoleIfFresh(paths.specSignoffPath),
-    standards: readRoleIfFresh(paths.standardsSignoffPath),
+    productionDiffFingerprint: curProdFingerprint,
+    productionThreeDotFingerprint: curProdThreeDotFingerprint,
+    spec: readRoleIfFresh(paths.specSignoffPath, "spec"),
+    standards: readRoleIfFresh(paths.standardsSignoffPath, "standards"),
   };
   fs.writeFileSync(paths.signoffPath, JSON.stringify(signoff, null, 2) + "\n", "utf8");
 
@@ -719,6 +881,8 @@ export function recordReviewVerdict({
     revokedIndices,
     diffFingerprint: curFingerprint,
     threeDotPatchFingerprint: curThreeDotFingerprint,
+    productionDiffFingerprint: curProdFingerprint,
+    productionThreeDotFingerprint: curProdThreeDotFingerprint,
     signoffPath: paths.signoffPath,
     signoff,
   };
@@ -868,13 +1032,25 @@ export function recordFigmaReviewVerdict({
 
   const curFingerprint = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly });
   const curThreeDotFingerprint = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly });
+  const curProdFingerprint = computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly });
+  const curProdThreeDotFingerprint = computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly });
+  const recordedProdFps = [
+    report?.productionDiffFingerprint,
+    report?.productionThreeDotFingerprint,
+    report?.committedProductionDiffFingerprint,
+    report?.committedProductionThreeDotFingerprint,
+  ].filter(Boolean);
   const recordedFps = [
     report?.diffFingerprint,
     report?.threeDotPatchFingerprint,
     report?.committedDiffFingerprint,
     report?.committedThreeDotFingerprint,
   ].filter(Boolean);
-  if (recordedFps.length > 0 && !recordedFps.includes(curFingerprint) && !recordedFps.includes(curThreeDotFingerprint)) {
+  const reportFresh =
+    recordedProdFps.length > 0
+      ? recordedProdFps.includes(curProdFingerprint) || recordedProdFps.includes(curProdThreeDotFingerprint)
+      : recordedFps.length === 0 || recordedFps.includes(curFingerprint) || recordedFps.includes(curThreeDotFingerprint);
+  if (!reportFresh) {
     throw new Error(
       `[FIGMA_DUAL_GATE_STALE_DIFF] Cannot sign off stale dual_gate_report.json in '${path.basename(absFigmaDir)}': repository diff changed after verify_dual_gate.mjs ran.`
     );
@@ -903,6 +1079,8 @@ export function recordFigmaReviewVerdict({
     reportSha256,
     diffFingerprint: curFingerprint,
     threeDotPatchFingerprint: curThreeDotFingerprint,
+    productionDiffFingerprint: curProdFingerprint,
+    productionThreeDotFingerprint: curProdThreeDotFingerprint,
     totalResidualFailures: Number(report?.totalFail || 0),
     summary: cleanSummary,
     reviewedAt: new Date().toISOString(),
@@ -1031,12 +1209,26 @@ export function verifyFeatureList({
     } else {
       const workingFingerprint = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false });
       const workingThreeDot = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: false });
+      const workingProdFingerprint = computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly: false });
+      const workingProdThreeDot = computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly: false });
       const validFingerprints = allowDirty
         ? new Set([workingFingerprint, computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true })])
         : new Set([workingFingerprint]);
       const validThreeDotFingerprints = allowDirty
         ? new Set([workingThreeDot, computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true })])
         : new Set([workingThreeDot]);
+      const validProdFingerprints = allowDirty
+        ? new Set([workingProdFingerprint, computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly: true })])
+        : new Set([workingProdFingerprint]);
+      const validProdThreeDotFingerprints = allowDirty
+        ? new Set([
+            workingProdThreeDot,
+            computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly: true }),
+          ])
+        : new Set([workingProdThreeDot]);
+      const hasProdChanges = inspectChangedFilesAgainstBase(paths.gitTop, base, {
+        committedOnly: Boolean(allowDirty),
+      }).hasProductionRuntimeChanges;
       const readRole = (rolePath, fallbackKey) => {
         if (fs.existsSync(rolePath)) {
           try {
@@ -1050,6 +1242,8 @@ export function verifyFeatureList({
               return {
                 diffFingerprint: m.diffFingerprint,
                 threeDotPatchFingerprint: m.threeDotPatchFingerprint,
+                productionDiffFingerprint: m.productionDiffFingerprint,
+                productionThreeDotFingerprint: m.productionThreeDotFingerprint,
                 ...m[fallbackKey],
               };
             }
@@ -1057,21 +1251,38 @@ export function verifyFeatureList({
         }
         return null;
       };
-      const isFreshRecord = (rec) => {
+      const isFreshRecord = (rec, roleName) => {
         if (!rec) return true;
         if (rec.diffFingerprint && validFingerprints.has(rec.diffFingerprint)) return true;
         if (rec.threeDotPatchFingerprint && validThreeDotFingerprints.has(rec.threeDotPatchFingerprint)) return true;
+        if (
+          roleName === "spec" &&
+          hasProdChanges === true &&
+          rec.verdict === "PASS" &&
+          ((rec.productionDiffFingerprint && validProdFingerprints.has(rec.productionDiffFingerprint)) ||
+            (rec.productionThreeDotFingerprint && validProdThreeDotFingerprints.has(rec.productionThreeDotFingerprint)))
+        ) {
+          return true;
+        }
         return !rec.diffFingerprint && !rec.threeDotPatchFingerprint;
       };
       const specRec = readRole(paths.specSignoffPath, "spec");
       const stdRec = readRole(paths.standardsSignoffPath, "standards");
-      const staleSpec = !isFreshRecord(specRec);
-      const staleStd = !isFreshRecord(stdRec);
+      const staleSpec = !isFreshRecord(specRec, "spec");
+      const staleStd = !isFreshRecord(stdRec, "standards");
 
       if (staleSpec || staleStd) {
-        violations.push(
-          `[REVIEW_SIGNOFF_STALE_DIFF] Repository diff changed after the last blind review. Re-run Spec-Reviewer and Standards-Reviewer on the updated diff.`
-        );
+        if (!staleSpec && staleStd) {
+          violations.push(
+            "[REVIEW_SIGNOFF_STALE_DIFF] Test/non-production diff changed after Standards review (Spec-Reviewer PASS remains fresh because zero production files changed). Re-run Standards-Reviewer on the updated diff."
+          );
+        } else {
+          violations.push(
+            `[REVIEW_SIGNOFF_STALE_DIFF] Repository diff changed after the last blind review. Re-run ${
+              staleSpec && staleStd ? "Spec-Reviewer and Standards-Reviewer" : "Spec-Reviewer"
+            } on the updated diff.`
+          );
+        }
       } else {
         if (specRec?.verdict !== "PASS") {
           violations.push(
@@ -1104,6 +1315,15 @@ export function verifyFeatureList({
       const curFp = allowDirty ? computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true }) : workFp;
       const cur3Fp = allowDirty ? computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true }) : work3Fp;
       const activeFps = [curFp, cur3Fp, workFp, work3Fp];
+      const workProdFp = computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly: false });
+      const workProd3Fp = computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly: false });
+      const curProdFp = allowDirty
+        ? computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly: true })
+        : workProdFp;
+      const curProd3Fp = allowDirty
+        ? computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly: true })
+        : workProd3Fp;
+      const activeProdFps = [curProdFp, curProd3Fp, workProdFp, workProd3Fp];
 
       for (const figmaDir of figmaDirs) {
         const dirLabel = path.basename(figmaDir);
@@ -1124,13 +1344,23 @@ export function verifyFeatureList({
           continue;
         }
         const reportSha256 = sha256File(reportFile);
+        const recordedProdFps = [
+          report?.productionDiffFingerprint,
+          report?.productionThreeDotFingerprint,
+          report?.committedProductionDiffFingerprint,
+          report?.committedProductionThreeDotFingerprint,
+        ].filter(Boolean);
         const recordedFps = [
           report?.diffFingerprint,
           report?.threeDotPatchFingerprint,
           report?.committedDiffFingerprint,
           report?.committedThreeDotFingerprint,
         ].filter(Boolean);
-        if (recordedFps.length > 0 && !activeFps.some((fp) => recordedFps.includes(fp))) {
+        const reportFresh =
+          recordedProdFps.length > 0
+            ? activeProdFps.some((fp) => recordedProdFps.includes(fp))
+            : recordedFps.length === 0 || activeFps.some((fp) => recordedFps.includes(fp));
+        if (!reportFresh) {
           violations.push(
             `[FIGMA_DUAL_GATE_STALE_DIFF] Repository diff changed after verify_dual_gate.mjs ran in ${dirLabel}. Re-render the screenshot and re-run verify_dual_gate.mjs on the current code.`
           );
@@ -1145,14 +1375,18 @@ export function verifyFeatureList({
         if (fs.existsSync(signoffFile)) {
           try {
             const signoff = JSON.parse(fs.readFileSync(signoffFile, "utf8"));
-            if (
-              signoff?.verdict === "PASS_WITH_NOTES" &&
-              signoff?.reportSha256 === reportSha256 &&
-              (signoff?.diffFingerprint === curFp ||
-                signoff?.threeDotPatchFingerprint === cur3Fp ||
-                signoff?.diffFingerprint === workFp ||
-                signoff?.threeDotPatchFingerprint === work3Fp)
-            ) {
+            const signoffProdFps = [
+              signoff?.productionDiffFingerprint,
+              signoff?.productionThreeDotFingerprint,
+            ].filter(Boolean);
+            const signoffFpFresh =
+              signoffProdFps.length > 0
+                ? activeProdFps.some((fp) => signoffProdFps.includes(fp))
+                : signoff?.diffFingerprint === curFp ||
+                  signoff?.threeDotPatchFingerprint === cur3Fp ||
+                  signoff?.diffFingerprint === workFp ||
+                  signoff?.threeDotPatchFingerprint === work3Fp;
+            if (signoff?.verdict === "PASS_WITH_NOTES" && signoff?.reportSha256 === reportSha256 && signoffFpFresh) {
               const elig = validateFigmaWaiverEligibility(report);
               if (elig.eligible) {
                 signoffValid = true;
@@ -1176,9 +1410,15 @@ export function verifyFeatureList({
     const gateWorkFp = computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: false });
     const gateWork3Fp = computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: false });
     const validEvidenceFpSet = new Set([gateWorkFp, gateWork3Fp]);
+    const validProdEvidenceFpSet = new Set([
+      computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly: false }),
+      computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly: false }),
+    ]);
     if (allowDirty) {
       validEvidenceFpSet.add(computeRepoDiffFingerprint(paths.gitTop, base, { committedOnly: true }));
       validEvidenceFpSet.add(computeThreeDotPatchFingerprint(paths.gitTop, base, { committedOnly: true }));
+      validProdEvidenceFpSet.add(computeProductionDiffFingerprint(paths.gitTop, base, { committedOnly: true }));
+      validProdEvidenceFpSet.add(computeProductionThreeDotFingerprint(paths.gitTop, base, { committedOnly: true }));
     }
     const changedInfo = enforceCliGates
       ? inspectChangedFilesAgainstBase(paths.gitTop, base, { committedOnly: Boolean(allowDirty) })
@@ -1204,7 +1444,7 @@ export function verifyFeatureList({
         violations.push(
           "[CLIENT_RUNTIME_E2E_NOT_RUN] Missing runtime_e2e_evidence.json. Run real device/emulator E2E verification via 'node .audit/.runtime/scripts/verify-gate.mjs --kind runtime-e2e --repo .' before marking complete or opening a PR."
         );
-      } else if (!isEvidenceFresh(e2eEv, validEvidenceFpSet)) {
+      } else if (!isProductionEvidenceFresh(e2eEv, validProdEvidenceFpSet, validEvidenceFpSet)) {
         violations.push(
           "[CLIENT_RUNTIME_E2E_STALE_DIFF] Source files changed after runtime_e2e_evidence.json was recorded. Re-run 'verify-gate.mjs --kind runtime-e2e' on the current code."
         );
@@ -1226,14 +1466,15 @@ export function verifyFeatureList({
     }
 
     if (enforceCliGates && hasList && Array.isArray(currentList)) {
-      const e2eTopFresh = e2eEv?.ok === true && isEvidenceFresh(e2eEv, validEvidenceFpSet);
+      const e2eTopFresh =
+        e2eEv?.ok === true && isProductionEvidenceFresh(e2eEv, validProdEvidenceFpSet, validEvidenceFpSet);
       const btTopFresh = btEv?.ok === true && isEvidenceFresh(btEv, validEvidenceFpSet);
       if (requireRuntimeE2e && e2eTopFresh) {
         for (let i = 0; i < currentList.length; i++) {
           const item = currentList[i];
           if (item?.source === "ai-e2e") {
             const kKey = String(i + 1);
-            if (!isRecordFingerprintsFresh(e2eEv?.verifiedItems?.[kKey], validEvidenceFpSet)) {
+            if (!isProductionRecordFresh(e2eEv?.verifiedItems?.[kKey], validProdEvidenceFpSet, validEvidenceFpSet)) {
               violations.push(
                 `[ITEM_E2E_EVIDENCE_MISSING] Item #${i + 1} ("${item?.description || ""}") has no dedicated runtime-e2e proof in runtime_e2e_evidence.json (verifiedItems["${kKey}"]).`
               );
@@ -1246,7 +1487,8 @@ export function verifyFeatureList({
           const item = currentList[i];
           if (item?.passes !== true) continue;
           const kKey = String(i + 1);
-          const e2eItemOk = e2eTopFresh && isRecordFingerprintsFresh(e2eEv?.verifiedItems?.[kKey], validEvidenceFpSet);
+          const e2eItemOk =
+            e2eTopFresh && isProductionRecordFresh(e2eEv?.verifiedItems?.[kKey], validProdEvidenceFpSet, validEvidenceFpSet);
           const btItemOk = btTopFresh && isRecordFingerprintsFresh(btEv?.verifiedItems?.[kKey], validEvidenceFpSet);
           if (!e2eItemOk && !btItemOk) {
             violations.push(
@@ -1466,13 +1708,19 @@ if (isDirectCliRun(import.meta.url)) {
       computeRepoDiffFingerprint(paths.gitTop, args.base, { committedOnly: true }),
       computeThreeDotPatchFingerprint(paths.gitTop, args.base, { committedOnly: true }),
     ]);
+    const showProdFpSet = new Set([
+      computeProductionDiffFingerprint(paths.gitTop, args.base, { committedOnly: false }),
+      computeProductionThreeDotFingerprint(paths.gitTop, args.base, { committedOnly: false }),
+      computeProductionDiffFingerprint(paths.gitTop, args.base, { committedOnly: true }),
+      computeProductionThreeDotFingerprint(paths.gitTop, args.base, { committedOnly: true }),
+    ]);
     const e2eEv = readJsonIfExists(paths.runtimeE2eEvidencePath);
     const btEv = readJsonIfExists(paths.buildTestEvidencePath);
     const runtimeE2eGate = {
       evidencePath: paths.runtimeE2eEvidencePath,
       exists: Boolean(e2eEv),
       ok: Boolean(e2eEv?.ok),
-      fresh: isEvidenceFresh(e2eEv, showFpSet),
+      fresh: isProductionEvidenceFresh(e2eEv, showProdFpSet, showFpSet),
       platform: e2eEv?.platform || null,
       commands: e2eEv?.commands || [],
       observedUiTexts: e2eEv?.observedUiTexts || [],

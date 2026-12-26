@@ -115,6 +115,10 @@ async function computeRepoFingerprints(gitTop) {
     threeDotPatchFingerprint: "",
     committedDiffFingerprint: "",
     committedThreeDotFingerprint: "",
+    productionDiffFingerprint: "",
+    productionThreeDotFingerprint: "",
+    committedProductionDiffFingerprint: "",
+    committedProductionThreeDotFingerprint: "",
   };
   if (!gitTop) return empty;
   const candidates = [
@@ -133,6 +137,22 @@ async function computeRepoFingerprints(gitTop) {
           threeDotPatchFingerprint: mod.computeThreeDotPatchFingerprint(gitTop, "", { committedOnly: false }) || "",
           committedDiffFingerprint: mod.computeRepoDiffFingerprint(gitTop, "", { committedOnly: true }) || "",
           committedThreeDotFingerprint: mod.computeThreeDotPatchFingerprint(gitTop, "", { committedOnly: true }) || "",
+          productionDiffFingerprint:
+            typeof mod.computeProductionDiffFingerprint === "function"
+              ? mod.computeProductionDiffFingerprint(gitTop, "", { committedOnly: false }) || ""
+              : "",
+          productionThreeDotFingerprint:
+            typeof mod.computeProductionThreeDotFingerprint === "function"
+              ? mod.computeProductionThreeDotFingerprint(gitTop, "", { committedOnly: false }) || ""
+              : "",
+          committedProductionDiffFingerprint:
+            typeof mod.computeProductionDiffFingerprint === "function"
+              ? mod.computeProductionDiffFingerprint(gitTop, "", { committedOnly: true }) || ""
+              : "",
+          committedProductionThreeDotFingerprint:
+            typeof mod.computeProductionThreeDotFingerprint === "function"
+              ? mod.computeProductionThreeDotFingerprint(gitTop, "", { committedOnly: true }) || ""
+              : "",
         };
       }
     } catch {}

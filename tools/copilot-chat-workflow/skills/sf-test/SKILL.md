@@ -44,7 +44,8 @@ For each behavior and branch:
 - **Judge each test against two imagined edits:**
   1. **Break the behavior** (return a wrong value, skip or double an effect, flip a branch condition): if the test still passes, it proves nothing—rewrite or delete it.
   2. **Change the internals** while keeping every observable result identical: if the test fails, it is coupled to implementation—re-anchor it to the public seam.
-- Run the repository's real test command and confirm GREEN before advancing.
+- **Inner loop (`single test files regularly`):** While implementing or fixing a unit, run typechecking and target the specific test file/class under edit (plus affected consumer contract test files when touching shared code) rather than running the entire repository's test suite on every iteration.
+- **Unit / pre-PR verification (`Run the repo's checks for the touched paths on the committed head`):** Execute the real test targets for the touched modules/paths and confirm GREEN before advancing (leaving untouched modules' full cross-repository suites to remote CI).
 - For bug fixes, report the failing-before test or executable check (and the failure it produced) alongside the passing-after test run; if failing-before evidence could not be demonstrated, state why and describe the closest executable regression check used instead.
 
 ## Guardrails
